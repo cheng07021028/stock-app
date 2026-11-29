@@ -135,6 +135,10 @@ def publish(root=ROOT,now=None):
     from godpick_h208_recall_review import build as recall_build, VERSION as recall_version
     try:b['h208']=recall_build(root,b,perf.stamp(b['asof']))
     except Exception as e:b['h208']={'version':recall_version,'day':b['day'],'asof':b['asof'],'status':'DATA_PENDING','rows':[],'coverage':{},'reasons':{},'errors':[type(e).__name__+': '+str(e)[:180]],'trade_authority_changed':False}
+    # H252 uses the same publication time and sealed public-only snapshot.
+    from godpick_h252_rotation import build as rotation_build, VERSION as rotation_version
+    try:b['h252']=rotation_build(root,perf.stamp(b['asof']))
+    except Exception as e:b['h252']={'version':rotation_version,'day':b['day'],'status':'DATA_PENDING','rows':[],'errors':[type(e).__name__+': '+str(e)[:160]],'trade_authority_changed':False}
     if p.exists():
         old=ar._read(p)
         if perf.stamp(old['asof'])>perf.stamp(b['asof']):raise ValueError('refuse H206 rollback')
@@ -214,6 +218,13 @@ def append_sheet(wb,b,comparison=None):
         for name in ('H208_潛力召回','H208_漏選複核'):
             if name in wb.sheetnames:del wb[name]
         wb.create_sheet('H208_潛力召回').append(['H208暫不可用；原報表不受影響',type(e).__name__])
+    # Separate research appendix; same-day only, never amend original authority.
+    try:
+        from godpick_h252_rotation import append as rotation_append, from_snapshot
+        rotation_append(wb,from_snapshot(b,day=c.get('day','') if comparison is not None else None),compact=True)
+    except Exception as e:
+        if 'H252_每日主流研究' in wb.sheetnames:del wb['H252_每日主流研究']
+        wb.create_sheet('H252_每日主流研究').append(['H252 證據待核；原報表不受影響',type(e).__name__])
     return ws
 
 def workbook(b):
@@ -236,4 +247,8 @@ def render(root=ROOT):
         from godpick_h208_recall_review import render as recall_render
         recall_render(b)
     except Exception as e:st.caption('H208 暫不可用：'+type(e).__name__)
+    try:
+        from godpick_h252_rotation import render as rotation_render
+        rotation_render(b)
+    except Exception as e:st.caption('H252 暫不可用：'+type(e).__name__)
     st.download_button('下載 H206／H208 市場差異 Excel',workbook(b),'H206_MarketGap.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
