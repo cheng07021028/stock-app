@@ -5,8 +5,8 @@
       "sha256": "62697b0c563791cdc00f72b0eef8130e7c77fadb878bcc694bce200fff7dcf15"
     },
     ".github/workflows/h250_acceptance.yml": {
-      "git_blob": "14bce18693b7ef9f7be38bfa99710062972b8485",
-      "sha256": "b2adadcd7c85202555f785a2037a9b7d7d7b1c3e9198c24352e2aa21dba0a23b"
+      "git_blob": "e0160e21190fd1a412e2d33ff1448951aea96354",
+      "sha256": "a356a46466eed3ece2159556abe7f9cd0d73a435b5d05981e7937095a11cc1fc"
     },
     "godpick_auto_scheduler.py": {
       "git_blob": "57c95f0f476452832fe22718c964ecf961757167",
@@ -76,6 +76,10 @@
       "git_blob": "707479a10e679ebeebf98a77029b62513cae1bdf",
       "sha256": "a57f88bca9a0ae9277b5ff17d3ec56d54cc90e3515ae2ba915379f64a51a6b4e"
     },
+    "godpick_h251_shadow_learning.py": {
+      "git_blob": "560a3efaeb2fca99d543f2887589c57a85bc0273",
+      "sha256": "100bab3cb414006e54b20245609121057a949559e537624bbb6b2f11d69f9a0e"
+    },
     "godpick_persistence_service.py": {
       "git_blob": "da63f758516b50ff9a385c071698ce6b3435ac0f",
       "sha256": "59082bd47e6d905a262cb1babe242a8f3047023fbdc2b6cc6d1dd916cbda80a1"
@@ -87,6 +91,10 @@
     "pages/17_系統健康檢查.py": {
       "git_blob": "c9e671ab7b792a17ae45238a639d773449aadc25",
       "sha256": "d03ca5fe69f3b480f8c042c2fff042412506f09f7898fc0a8fd1c59838710e58"
+    },
+    "pages/32_隔日預測與AI績效學習.py": {
+      "git_blob": "c19d9dcdda7f606a646ca3509ca733a57ecd82da",
+      "sha256": "4f4f201d7e29c697bb94154e25fc91ac313c80012e726a9d80e69715bfe15674"
     },
     "requirements.txt": {
       "git_blob": "9db58f5627183eacac57d74ed7916bdb715b1100",
@@ -128,19 +136,27 @@
       "git_blob": "0dd1ef76cf862be2abe29159d8c8de2791b5ffc1",
       "sha256": "5cfb1d27b685be79a648d7fc678c0b0d5350c331a7fab937ca9a29492359f6fe"
     },
+    "tests/test_h251_shadow_learning.py": {
+      "git_blob": "befd26ad9d44c84f0cd30b4c13b6bd31438b1756",
+      "sha256": "37134c5519821dcb9e354558c7969c01846106ada33858a074d730b7aeb5ded7"
+    },
     "tools/h159_manual_verdict.py": {
       "git_blob": "0876a7d9d26f5b5acb988d835ea1d4e4c9914686",
       "sha256": "1df2d84adf413522c3946025c41f7fa23af7b291ccedd2d2c28809736f51c2ac"
     },
     "tools/h250_acceptance.py": {
-      "git_blob": "8380a3398a47303501336e2e9105cce145f5ea52",
-      "sha256": "f6defe4862a9f662a3ab2865578207351e6960e6f42b9359877a3360f6894edf"
+      "git_blob": "f962c8f52943c1a950017ac0f700ccd604fc0ef9",
+      "sha256": "2668798fd147b43a3182fd4b1e73b96b184642a807d04611a50e74a0ba92383f"
+    },
+    "tools/h251_review.py": {
+      "git_blob": "55f0ad24ebcfcb28ef6ac5c9e90613e9afaa3570",
+      "sha256": "330327954991e6a662e1aaaade524cf1ecbb037cf1afcda8912594ece5cd33bd"
     },
     "tools/run_godpick_auto_scheduler_v191.py": {
       "git_blob": "a72865d048d57625a3072c478d201c680cc8a7e7",
       "sha256": "2b91bc24ca51fa2ce772f9451d811299862c89077f14e6c9e25fd2190f769009"
     }
   },
-  "release": "V191-H250-R15",
+  "release": "V191-H251",
   "version": "V191-H250"
 }

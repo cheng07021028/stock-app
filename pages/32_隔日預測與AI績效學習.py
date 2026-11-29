@@ -655,3 +655,21 @@ if st.checkbox('載入 H239 同市場同分級反證'):
         if st.checkbox('產生 H239 反證 Excel'):
             st.download_button('下載 H239 主流輪動反證',rotation_excel(h239),'H239_RotationCounterproof.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     except Exception as ex:st.error('H239 驗收失敗：'+type(ex).__name__)
+
+
+st.subheader('H251｜真實績效證據與樣本外影子策略審查')
+if st.checkbox('載入 H251 多期間策略影子驗證（唯讀）',key='h251_shadow_review'):
+    try:
+        from godpick_h251_shadow_learning import run as shadow_review,excel as shadow_excel
+        with st.spinner('核對前瞻封存、交易日、原價、權息及含成本績效…'):
+            h251=shadow_review(Path(root))
+        st.caption(h251['version']+'｜'+h251['asof']+'｜'+h251['status'])
+        st.info('H194/H209 及原研究分級；T+1/3/5/10/20 分開驗證。固定20訓練、10留出非重疊窗；樣本不足或證據衝突不調權。影子倍率僅供人工審查，不變更正式推薦。')
+        st.dataframe(pd.DataFrame([h251['counts']]),hide_index=True,use_container_width=True)
+        st.dataframe(pd.DataFrame(h251['reviews']),hide_index=True,use_container_width=True)
+        with st.expander('逐日證據、未完成樣本及異常'):
+            st.dataframe(pd.DataFrame(h251['windows']),hide_index=True,use_container_width=True)
+            if h251['errors']:st.write(h251['errors'])
+        if st.checkbox('產生 H251 影子策略 Excel',key='h251_shadow_export'):
+            st.download_button('下載 H251 影子策略審查',shadow_excel(h251),'H251_ShadowLearning.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    except Exception as ex:st.error('H251 證據驗收失敗：'+type(ex).__name__)
