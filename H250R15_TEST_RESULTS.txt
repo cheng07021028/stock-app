@@ -1,0 +1,53 @@
+=== CORE ===
+........................................................................ [ 43%]
+........................................................................ [ 86%]
+.......................                                                  [100%]
+167 passed in 0.62s
+
+=== REGRESSION ===
+........................................................................ [ 15%]
+........................................................................ [ 30%]
+........................................................................ [ 45%]
+........................................................................ [ 61%]
+...........................ssssss....................................... [ 76%]
+....................................................................F... [ 91%]
+........................................                                 [100%]
+=================================== FAILURES ===================================
+_______ test_page17_real_buttons_dispatch_to_worker_without_local_force ________
+
+    def test_page17_real_buttons_dispatch_to_worker_without_local_force():
+        tree = ast.parse((ROOT / "pages/17_系統健康檢查.py").read_text(encoding="utf-8"))
+        funcs = {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert "_h159_dispatch_central" in funcs
+        src = (ROOT / "pages/17_系統健康檢查.py").read_text(encoding="utf-8")
+        assert '_h159_dispatch_central(manual_job="", wake_source="page17_h159_due_only")' in src
+>       assert 'manual_job="full_refresh_and_recommend"' in src
+E       assert 'manual_job="full_refresh_and_recommend"' in '# -*- coding: utf-8 -*-\nfrom __future__ import annotations\n\ntry:\n    from app_auth import require_login\n    requ...ttings):\n        st.code(json.dumps(load_auto_scheduler_settings(), ensure_ascii=False, indent=2), language="json")\n'
+
+tests/test_h159_worker_truth_and_page10.py:114: AssertionError
+=============================== warnings summary ===============================
+tests/test_h243_auto_pipeline.py: 429 warnings
+  /tmp/r15/stock-app-main/pages/10_推薦清單.py:1668: PerformanceWarning: DataFrame is highly fragmented.  This is usually the result of calling `frame.insert` many times, which has poor performance.  Consider joining all columns at once using pd.concat(axis=1) instead. To get a de-fragmented frame, use `newframe = frame.copy()`
+    def _ensure_record_columns(df: pd.DataFrame) -> pd.DataFrame:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/r15/stock-app-main/pages/10_推薦清單.py:1730: FutureWarning: Downcasting object dtype arrays on .fillna, .ffill, .bfill is deprecated and will change in a future version. Call result.infer_objects(copy=False) instead. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    for c in num_cols:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/r15/stock-app-main/pages/10_推薦清單.py:946: FutureWarning: Downcasting behavior in `replace` is deprecated and will be removed in a future version. To retain the old behavior, explicitly call `result.infer_objects(copy=False)`. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    if c in x.columns and _safe_str(x.at[idx, c]) in ["", "None", "nan", "NaN"]:
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_h159_worker_truth_and_page10.py::test_page17_real_buttons_dispatch_to_worker_without_local_force - assert 'manual_job="full_refresh_and_recommend"' in '# -*- coding: utf-8 -*-\nfrom __future__ import annotations\n\ntry:\n    from app_auth import require_login\n    requ...ttings):\n        st.code(json.dumps(load_auto_scheduler_settings(), ensure_ascii=False, indent=2), language="json")\n'
+1 failed, 465 passed, 6 skipped, 1 deselected, 434 warnings in 9.50s
+
+=== ISOLATED NATIVE ===
+...............s                                                         [100%]
+15 passed, 1 skipped in 0.11s
+
+Python compile: 871 passed; YAML: 2 parsed; manifest: 35 files verified.

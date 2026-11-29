@@ -17,10 +17,10 @@ VERSION='V191-H124.1-TPEx-TDCC-EVIDENCE'
 TDCC_URL='https://openapi.tdcc.com.tw/v1/opendata/1-5'
 # A report with only a requested date is NOT a dated exchange report.
 TPEX_FIELDS={
- 'code':('證券代號','股票代號','SecuritiesCode','代號'),
- 'foreign':('外資及陸資買賣超股數(不含外資自營商)','外資及陸資淨買賣超股數(不含自營商)','外資及陸資淨買股數(不含自營商)','外資及陸資不含外資自營商買賣超股數','外資及陸資買賣超股數'),
- 'trust':('投信買賣超股數','投信淨買賣超股數','投信淨買股數'),
- 'total':('三大法人買賣超股數合計','三大法人買賣超股數'),
+ 'code':('證券代號','股票代號','SecuritiesCode','代號','SecuritiesCompanyCode'),
+ 'foreign':('外資及陸資買賣超股數(不含外資自營商)','外資及陸資淨買賣超股數(不含自營商)','外資及陸資淨買股數(不含自營商)','外資及陸資不含外資自營商買賣超股數','Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Difference','外資及陸資買賣超股數'),
+ 'trust':('投信買賣超股數','投信淨買賣超股數','投信淨買股數','SecuritiesInvestmentTrustCompanies-Difference'),
+ 'total':('三大法人買賣超股數合計','三大法人買賣超股數','TotalDifference'),
  'day':('資料日期','交易日期','報表日期','Date'),
 }
 TDCC_FIELDS={

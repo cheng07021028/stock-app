@@ -8,7 +8,9 @@ from xml.etree import ElementTree as ET
 TZ=timezone(timedelta(hours=8))
 JOBS=('stock_master','macro_full','official_factors','super_ai_context','watchlist_runtime','record_latest_price','record_performance','recommend_list_performance','recommend_list_n_day','recommend_list_hits','t1_truth','feedback_learning','durability_retry','godpick_recommendation')
 REQUIRED={'godpick_auto_scheduler.py','pages/17_系統健康檢查.py','tools/run_godpick_auto_scheduler_v191.py','godpick_scheduler_wakeup_service.py','godpick_auto_update_tasks.py','godpick_h138_unattended_bridge.py','godpick_h124_ownership_flow.py','godpick_h222_financial_history.py','tools/h159_manual_verdict.py','.github/workflows/godpick_auto_scheduler_v191.yml','.github/workflows/h250_acceptance.yml','tools/h250_acceptance.py','tests/test_h250_acceptance.py',*(f'godpick_h{n}_{s}.py' for n,s in [(244,'dispatch_truth'),(245,'list_authority'),(246,'seal_consistency'),(247,'source_health'),(248,'retry_policy'),(249,'queue')])}
-REQUIRED_TESTS={'test_h247_source_contract.py','test_h248_scheduler_contract.py','test_h249_queue.py','test_h250_acceptance.py'}
+REQUIRED_TESTS={'test_h247_source_contract.py','test_h248_scheduler_contract.py','test_h249_queue.py','test_h250_acceptance.py','test_h250r12_durability.py','test_h250r13_convergence.py','test_h250r14_scheduler.py','test_h250r15_acceptance.py'}
+REQUIRED.update({'tests/'+n for n in REQUIRED_TESTS})
+REQUIRED.update({'tests/test_h250r3_table_guard.py','godpick_h250r3_table_guard.py','requirements.txt'})
 
 def check(name,ok,detail):return {'gate':name,'status':'PASS' if ok else 'PENDING','detail':detail}
 def digest(raw):return hashlib.sha256(raw).hexdigest()
@@ -52,6 +54,14 @@ def junit_gate(path):
         actual={x.get('name') for x in cases if 'ActualScheduler' in x.get('classname','') and all(x.find(t) is None for t in ('failure','error','skipped'))}
         return check('INSTALLED_INTEGRATION',bool(cases) and present==REQUIRED_TESTS and not bad and len(actual)>=6,{'cases':len(cases),'actual_scheduler_passed':len(actual),'missing_suites':sorted(REQUIRED_TESTS-present),'failed_or_skipped':bad[:40]})
     except Exception as e:return check('INSTALLED_INTEGRATION',False,{'error':type(e).__name__,'reason':'no valid installed-project JUnit'})
+
+def native_gate(path):
+    try:
+        cases=list(ET.parse(path).getroot().iter('testcase'))
+        bad=[x.get('name') for x in cases if any(x.find(t) is not None for t in ('failure','error','skipped'))]
+        real=[x for x in cases if x.get('name')=='test_real_streamlit_native' and 'test_h250r3_table_guard' in x.get('classname','').split('.')]
+        return check('NATIVE_STREAMLIT_RENDERER',len(real)==1 and not bad,{'cases':len(cases),'native_cases':len(real),'failed_or_skipped':bad})
+    except Exception as e:return check('NATIVE_STREAMLIT_RENDERER',False,{'reason':'isolated native JUnit unavailable','error':type(e).__name__})
 
 class Snapshot:
     def __init__(self,root,ref):
@@ -168,8 +178,9 @@ def actions(root,snapshot=None):
     return out
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--root',type=Path,default=Path(__file__).resolve().parents[1]);p.add_argument('--out',type=Path,required=True);p.add_argument('--junit',type=Path);p.add_argument('--runtime-ref');p.add_argument('--main-ref',default='HEAD');p.add_argument('--deep',action='store_true',help='invoke original H127/H246/H237 read-only verifiers');a=p.parse_args();start=time.monotonic();root=a.root.resolve();now=datetime.now(TZ)
+    p=argparse.ArgumentParser();p.add_argument('--root',type=Path,default=Path(__file__).resolve().parents[1]);p.add_argument('--out',type=Path,required=True);p.add_argument('--junit',type=Path);p.add_argument('--native-junit',type=Path);p.add_argument('--runtime-ref');p.add_argument('--main-ref',default='HEAD');p.add_argument('--deep',action='store_true',help='invoke original H127/H246/H237 read-only verifiers');a=p.parse_args();start=time.monotonic();root=a.root.resolve();now=datetime.now(TZ)
     gates=[local_manifest(root),compile_project(root),junit_gate(a.junit) if a.junit else check('INSTALLED_INTEGRATION',False,{'reason':'JUnit not supplied'})];metrics={};pins={}
+    gates.append(native_gate(a.native_junit))
     if a.runtime_ref:
         try:
             s=Snapshot(root,a.runtime_ref);m=Snapshot(root,a.main_ref);pins={'runtime_data':s.commit,'main':m.commit};g,metrics=runtime_gates(s,m,actions(root,s),now);gates+=g

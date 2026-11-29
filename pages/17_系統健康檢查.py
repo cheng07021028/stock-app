@@ -40,7 +40,7 @@ from godpick_global_update_service import (
 )
 
 try:
-    from godpick_scheduler_wakeup_service import dispatch_scheduler_wakeup as dispatch_auto_scheduler_wakeup
+    from godpick_h249_queue import dispatch_page17 as dispatch_auto_scheduler_wakeup
 except Exception:
     dispatch_auto_scheduler_wakeup = None
 
@@ -728,6 +728,22 @@ if callable(load_auto_scheduler_settings):
         if st.button("🔄 僅補跑目前符合安全條件的工作", disabled=not bool(_r14_candidates), use_container_width=True, key="h250r14_retry_due"):
             _h159_dispatch_central(manual_job="h248_retry_due", wake_source="page17_h250r14_retry")
         st.caption("Worker 會重新核對資格，零項符合不會轉為全模組執行。中斷且回執未確認的工作需查核，禁止盲目重跑。")
+        with st.expander("H250-R15｜永久派工回執（最近兩個台灣日期）", expanded=False):
+            from godpick_h249_queue import queue_view
+            if st.button("讀取最新永久派工清單", key="h250r15_queue_refresh"):
+                try:
+                    _rows,_err=queue_view(str(st.secrets.get("GITHUB_TOKEN", "") or ""),str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or ""),str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or ""))
+                    st.session_state["_r15_queue_snapshot"]={"rows":_rows,"error":_err,"at":time.strftime("%Y-%m-%d %H:%M:%S")}
+                except Exception as _exc:
+                    st.session_state["_r15_queue_snapshot"]={"error":type(_exc).__name__}
+            _r15_queue=st.session_state.get("_r15_queue_snapshot") or {}
+            if _r15_queue.get("error"): st.warning(_r15_queue["error"])
+            elif _r15_queue:
+                st.caption("查詢時間："+str(_r15_queue.get("at")))
+                if _r15_queue.get("rows"): st.dataframe(pd.DataFrame(_r15_queue["rows"]),hide_index=True,use_container_width=True)
+                else: st.caption("最近兩日無永久派工紀錄。")
+            else: st.caption("按上方按鈕取得遠端證據；不以本機快取冒充即時狀態。")
+            st.caption("QUEUED 已受理｜CLAIMED 已認領｜EXECUTION_RECORDED 待驗證｜VERIFIED 遠端驗收通過｜INCOMPLETE 未通過｜REVIEW_REQUIRED 不明副作用待人工核對｜EXPIRED 逾期。例行工作優先；不明結果禁止盲目重跑。")
         from godpick_h250r5_manual import render_button as _r5_render_button
         _r5_render_button(st,_auto_cfg,AUTO_JOB_LABELS,dispatch_auto_scheduler_wakeup)
         _h159_last_dispatch = st.session_state.get("h159_worker_dispatch")

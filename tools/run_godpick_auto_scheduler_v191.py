@@ -10,7 +10,7 @@ from godpick_auto_scheduler import (
 )
 
 
-def run_worker_dispatch(manual_job: str):
+def _run_worker_dispatch_original(manual_job: str):
     manual_job = str(manual_job or "").strip()
     # H250-R7: use the same verified historical tracking handlers for every central wake.
     import godpick_auto_update_tasks as _tasks
@@ -54,6 +54,11 @@ def run_worker_dispatch(manual_job: str):
         # H156: manual refresh still runs if its unattended schedule is disabled.
         return run_due_jobs(force_all_enabled=True, selected_jobs=[manual_job], temporary_enable_jobs=[manual_job])
     return run_due_jobs()
+
+
+def run_worker_dispatch(manual_job: str):
+    from godpick_h249_queue import worker_dispatch
+    return worker_dispatch(str(manual_job or "").strip(),_run_worker_dispatch_original)
 
 
 if __name__ == "__main__":

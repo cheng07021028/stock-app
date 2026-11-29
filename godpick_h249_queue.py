@@ -182,7 +182,7 @@ def scope_verified(mode,identity,rows,status):
 def verify_remote_execution(store,rid,identity,read_json):
     """Independent exact run/attempt and every job row; a green wake is insufficient."""
     d,_=store.read(reqpath(rid));r=queue_doc(d,rid[:8])['requests'].get(rid) or {}
-    if r.get('owner')!=identity or r.get('state')!='EXECUTION_RECORDED':return False
+    if r.get('owner')!=identity or r.get('state')!='EXECUTION_RECORDED' or r.get('execution_ok') is not True:return False
     status,_=read_json('godpick_auto_scheduler_status.json',{})
     hist,_=read_json('godpick_auto_scheduler_history.json',{})
     if not isinstance(status,dict):return False
@@ -205,7 +205,7 @@ def record_execution(store,rid,identity,res):
     clean=bool(compact and len(compact)==len(rows) and len({r['job'] for r in compact})==len(compact) and all(r['status']=='SUCCESS' for r in compact) and res.get('ok') is True and res.get('batch_id')==identity)
     def update(r):
         if r['state']!='CLAIMED' or r['owner']!=identity:raise GuardError('H249 claim ownership lost')
-        clean_jobs=all(r['jobs'].get(x['job'],{}).get('state')=='RETURNED' for x in compact)
+        clean_jobs=set(r['jobs'])=={x['job'] for x in compact} and all(r['jobs'].get(x['job'],{}).get('state')=='RETURNED' for x in compact)
         scope_ok=scope_verified(r['mode'],identity,compact,res.get('status') or {})
         r.update(state='EXECUTION_RECORDED',updated_at=stamp(),result=compact,execution_ok=clean and clean_jobs and scope_ok,verification='PENDING_EXISTING_REMOTE_VERIFIER');return True
     return change_request(store,rid,update)
@@ -213,7 +213,8 @@ def record_execution(store,rid,identity,res):
 def finalize(store,rid,identity,verified):
     def update(r):
         if r['owner']!=identity or r['state']!='EXECUTION_RECORDED':raise GuardError('H249 no matching execution receipt')
-        r.update(state='VERIFIED' if verified and r.get('execution_ok') is True else 'INCOMPLETE',verification='REMOTE_VERIFIER_PASS' if verified else 'REMOTE_VERIFIER_NOT_CONFIRMED',updated_at=stamp());return r['state']
+        passed=verified is True and r.get('execution_ok') is True
+        r.update(state='VERIFIED' if passed else 'INCOMPLETE',verification='REMOTE_VERIFIER_PASS' if passed else 'REMOTE_VERIFIER_NOT_CONFIRMED',updated_at=stamp());return r['state']
     return change_request(store,rid,update)
 
 def dispatch_page17(*,token,owner,repo,branch='main',manual_job='',wakeup_source='page17_auto_catchup',receipt=None,**kw):
@@ -256,7 +257,10 @@ def worker_dispatch(manual_job,direct,*,store=None):
     source=os.getenv('GODPICK_WAKEUP_SOURCE','');rid=source[5:] if source.startswith('h249_') else ''
     if source.startswith('h249_') and (not ID_RE.fullmatch(rid) or manual_job not in MODES):return {'ok':False,'message':'H249 invalid durable dispatch identity','executed':[]}
     if not rid and manual_job:return direct(manual_job) # existing GitHub manual / external clients
-    if not os.getenv('GITHUB_RUN_ID') and store is None:return direct(manual_job)
+    if os.getenv('GITHUB_ACTIONS')!='true' and store is None:
+        if rid:return {'ok':False,'message':'H249 durable dispatch requires GitHub Worker','executed':[]}
+        return direct(manual_job)
+    if not os.getenv('GITHUB_RUN_ID') and store is None:return {'ok':False,'message':'H249 missing Worker run identity','executed':[]}
     # Before a normal wake updates the latest status, try recovering interrupted
     # verification with existing remote evidence. Unavailable data never blocks
     # scheduled work merely because the manual queue cannot be read.
@@ -341,6 +345,14 @@ def guarded_execute(job,slot,force,identity,status,invoke):
     except GuardError as exc:
         return {**result,'ok':False,'warning':False,'message':str(result.get('message',''))+'｜H249 執行後永久回執未確認；禁止盲目重跑：'+str(exc)}
     return result
+
+def request_view(store,rid):
+    """Read exact durable request, including its owner attempt, not a recent arbitrary run."""
+    path=reqpath(rid);doc,_=store.read(path)
+    row=queue_doc(doc,rid[:8])['requests'].get(rid)
+    if row is None:raise GuardError('H249 request not found')
+    return row
+
 
 def queue_view(token,owner,repo):
     try:
