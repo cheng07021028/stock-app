@@ -20,7 +20,7 @@ import socket
 import threading
 import time
 
-VERSION = "godpick_auto_scheduler_v191_h243_retry_receipt"
+VERSION = "godpick_auto_scheduler_v191_h250r14_h243_retry_receipt"
 # Compatibility lineage marker retained for H11 smoke/contracts: hotfix11_dual_wakeup
 BASE_DIR = Path(__file__).resolve().parent
 TZ = ZoneInfo("Asia/Taipei")
@@ -432,15 +432,46 @@ def _already_done(status:dict[str,Any],run_key:str)->bool:
     return run_key in set(status.get("completed_run_keys",[]) or [])
 
 
-def _h243_due_allowed(status, job, slot, now):
-    # Bound same-slot warning retries, while a new scheduled slot is always due.
+def _h248_plan(status, job, slot, now, cfg=None):
+    from godpick_h248_retry_policy import decision, slot_record
     row = (status.get("jobs") or {}).get(job) or {}
-    if not isinstance(row, dict) or not _h243_retry_warning(job, row):
-        return True
-    if not _h243_same_due_warning(row, slot.strftime("%Y-%m-%d %H:%M")):
-        return True
-    last = _parse_status_datetime(row.get("last_run_at"))
-    return last is None or (now-last).total_seconds() >= 20*60
+    prior = slot_record(row, slot)
+    ready = False
+    if prior and prior.get("code")=="WAIT_DEPENDENCY" and cfg is not None:
+        jc = (cfg.get("jobs") or {}).get(job) or {}
+        # Re-evaluate blocked dependencies against the same authoritative state.
+        # The original execution gates still run immediately before each job.
+        ready, _ = _dependency_check(jc, status, now)
+        if ready:
+            ready, _ = _recommendation_final_gate(cfg, status, now, job, recommendation_slot=slot)
+    plan=decision(job, row, slot, now, dependency_ready=ready)
+    # H243 migration: an older completed key may have been reopened by a
+    # later same-day legacy warning. Respect its original cooldown, without
+    # lending its retry budget to a different formal slot.
+    if prior is None and not row.get("h248_scheduled") and not (row.get("h248_diagnostic") or {}).get("force") and _h243_retry_warning(job,row) and _h243_same_due_warning(row,slot.strftime("%Y-%m-%d %H:%M")):
+        last=_parse_status_datetime(row.get("last_run_at"))
+        if last is not None and (now-last).total_seconds()<20*60:
+            return {**plan,"allow":False,"retry":False,"reason":"COOLDOWN","next_at":now_text(last+timedelta(minutes=20))}
+    return plan
+
+
+def _h243_due_allowed(status, job, slot, now, cfg=None):
+    # Shared by actual Worker, Page17 wakeup preview and next-run table.
+    return _h248_plan(status, job, slot, now, cfg)["allow"]
+
+
+def _h248_retry_candidates(cfg, status, now):
+    if not cfg.get("enabled") or (cfg.get("weekdays_only", True) and now.weekday() >= 5):
+        return []
+    out=[]
+    for job in _ordered_job_keys(cfg):
+        jc=(cfg.get("jobs") or {}).get(job) or {}
+        if not jc.get("enabled"): continue
+        for slot in _due_slots(jc, now, int(cfg.get("grace_minutes",35)), catch_up_missed_same_day=bool(cfg.get("catch_up_missed_same_day",True))):
+            if not _already_done(status,_run_key(job,slot)) and _h248_plan(status,job,slot,now,cfg)["retry"]:
+                out.append(job)
+                break
+    return out
 
 
 
@@ -732,6 +763,8 @@ def _repair_failed_completed_keys(status: dict[str, Any]) -> int:
     for job, row in jobs.items():
         if not isinstance(row,dict) or row.get("last_status") == "SUCCESS" or (row.get("last_status") == "WARNING" and not _h243_retry_warning(job,row)):
             continue
+        if (row.get("h248_diagnostic") or {}).get("force") is True:
+            continue  # manual failure cannot invalidate a scheduled success key
         slot=str(row.get("last_slot") or "").strip()
         if slot:
             bad.add(f"{job}|{slot}")
@@ -820,7 +853,11 @@ def _execute_one(job:str, job_cfg:dict[str,Any], global_cfg:dict[str,Any]) -> di
         retry_count = 0 if job in {"record_latest_price", "record_performance", "recommend_list_performance", "recommend_list_n_day", "recommend_list_hits", "super_ai_context"} else int(global_cfg.get("retry_count",2) or 0)
     else:
         retry_count = max(0, min(int(retry_override or 0), 1 if job in {"record_latest_price", "record_performance", "recommend_list_performance", "recommend_list_n_day", "recommend_list_hits"} else 5))
-    attempts=max(1,retry_count+1); delay=int(global_cfg.get("retry_delay_seconds",20) or 20)
+    # H248: scheduled retries are spaced across wakes, not repeated expensive
+    # calls inside a single wake. Keep manual retry settings as an upper bound.
+    from godpick_h248_retry_policy import immediate_retry_allowed
+    attempts=1 if global_cfg.get("_h248_single_attempt") else max(1,retry_count+1)
+    delay=int(global_cfg.get("retry_delay_seconds",20) or 20)
     last={}
     for n in range(1,attempts+1):
         _touch_lock(job)
@@ -831,6 +868,7 @@ def _execute_one(job:str, job_cfg:dict[str,Any], global_cfg:dict[str,Any]) -> di
         if job in _H1533_REMOTE_FANOUT and _r12_remote_diagnostic(last) in {"PERMISSION", "REMOTE_RATE_LIMIT", "AUTHORITY_CONFLICT", "DURABILITY_ONLY"}:
             # Never replay a full history mutation after an unconfirmed write.
             break
+        if not immediate_retry_allowed(job,last): break
         if n<attempts:
             _touch_lock(f"{job}｜等待重試 {n+1}/{attempts}")
             time.sleep(delay)
@@ -890,8 +928,13 @@ def _emit_progress(progress_callback, event: dict[str, Any]) -> None:
         return
 
 
-def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simulate:bool=False, selected_jobs:list[str]|None=None, progress_callback=None, temporary_enable_jobs:list[str]|None=None, strict_same_run:bool=False, execution_order_override:list[str]|None=None, manual_batch_mode:str="") -> dict[str,Any]:
+def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simulate:bool=False, selected_jobs:list[str]|None=None, progress_callback=None, temporary_enable_jobs:list[str]|None=None, strict_same_run:bool=False, execution_order_override:list[str]|None=None, manual_batch_mode:str="", retry_only:bool=False) -> dict[str,Any]:
+    from godpick_h248_retry_policy import record_result
+    if retry_only and (force_all_enabled or temporary_enable_jobs or strict_same_run or manual_batch_mode or selected_jobs is not None or execution_order_override):
+        raise ValueError("H248 selective retry cannot combine with force or override")
     now=(now or now_tw()).astimezone(TZ); cfg=load_settings(); status=load_status(); history=load_history()
+    if simulate:
+        cfg,status,history=copy.deepcopy((cfg,status,history))
     _r5_manual=manual_batch_mode == "force_enabled_jobs"
     if _r5_manual:
         from godpick_h250r5_manual import plan_enabled, verify_restored_settings
@@ -945,7 +988,7 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
     # evidence, but let the normal scheduled due-check proceed independently.
     resumed_force=False
     prior_active=status.get("active_run") if isinstance(status.get("active_run"),dict) else {}
-    if not force_all_enabled and not selected_jobs and prior_active.get("mode")=="force_all":
+    if not force_all_enabled and selected_jobs is None and prior_active.get("mode")=="force_all":
         pending=[str(x) for x in (prior_active.get("pending_jobs") or []) if str(x) in JOB_LABELS]
         if pending:
             snapshot={**prior_active}
@@ -980,7 +1023,11 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
             _persist_runtime(STATUS_FILE,status,"V191-H27 wake heartbeat｜active lock")
         return {"ok":False,"skipped":True,"message":lock_msg,"executed":[],"settings":cfg,"status":status}
 
-    enabled_order=[job for job in _ordered_job_keys(cfg) if bool(((cfg.get("jobs") or {}).get(job) or {}).get("enabled",False)) and (not selected_jobs or job in selected_jobs)]
+    # H248: decide only after the existing lock. An empty selective plan must
+    # never fall through to the original 'all enabled' behavior.
+    if retry_only:
+        selected_jobs=_h248_retry_candidates(cfg,status,now)
+    enabled_order=[job for job in _ordered_job_keys(cfg) if bool(((cfg.get("jobs") or {}).get(job) or {}).get("enabled",False)) and (selected_jobs is None or job in selected_jobs)]
     planned_order=[]
     for _job in enabled_order:
         _jc=(cfg.get("jobs") or {}).get(_job) or {}
@@ -989,7 +1036,7 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
             force=force_all_enabled,
             catch_up_missed_same_day=bool(cfg.get("catch_up_missed_same_day",True)),
         )
-        if any(force_all_enabled or (not _already_done(status, _run_key(_job, _slot, force=force_all_enabled)) and _h243_due_allowed(status,_job,_slot,now)) for _slot in _slots):
+        if any(force_all_enabled or (not _already_done(status, _run_key(_job, _slot, force=force_all_enabled)) and _h243_due_allowed(status,_job,_slot,now,cfg)) for _slot in _slots):
             planned_order.append(_job)
     _progress_total=len(planned_order)
     _progress_counts={"success":0,"warning":0,"failed":0,"blocked":0}
@@ -1026,16 +1073,17 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
     try:
         for job in _ordered_job_keys(cfg):
             job_cfg=(cfg.get("jobs") or {}).get(job) or {}
-            if selected_jobs and job not in selected_jobs: continue
+            if selected_jobs is not None and job not in selected_jobs: continue
             if not bool(job_cfg.get("enabled",False)): continue
             due=_due_slots(job_cfg,now,int(cfg.get("grace_minutes",35)),force=force_all_enabled,catch_up_missed_same_day=bool(cfg.get("catch_up_missed_same_day",True)))
             job_had_slot=False
             for slot in due:
                 key=_run_key(job,slot,force=force_all_enabled)
                 if _r5_manual: key += "|" + batch_id
-                if not force_all_enabled and (_already_done(status,key) or not _h243_due_allowed(status,job,slot,now)): continue
+                if not force_all_enabled and (_already_done(status,key) or not _h243_due_allowed(status,job,slot,now,cfg)): continue
+                if retry_only and not _h248_plan(status,job,slot,now,cfg)["retry"]: continue
                 job_had_slot=True
-                _touch_lock(job)
+                if not simulate: _touch_lock(job)
                 try:
                     _progress_index=planned_order.index(job)+1
                 except Exception:
@@ -1095,7 +1143,9 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                 elif simulate:
                     result={"ok":True,"simulated":True,"message":"模擬：到期且前置條件已通過，未實際執行。","finished_at":now_text(now)}
                 else:
-                    result=_execute_one(job,job_cfg,cfg)
+                    from godpick_h249_queue import guarded_execute
+                    result=guarded_execute(job,slot,force_all_enabled,batch_id,status,
+                        lambda: _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":not force_all_enabled}))
                 if _h158_advisory_warning and result.get("ok") and not simulate:
                     result["warning"] = True
                     result["message"] = str(result.get("message") or "") + "｜" + _h158_advisory_warning
@@ -1110,8 +1160,11 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                 }
                 if _h1533_remote_failure(job, result):
                     _h1533_sync_breaker = job
-                executed.append(row); history.append({k:v for k,v in row.items() if k != "details"})
                 js=status["jobs"].setdefault(job,{})
+                record_result(job,js,result,row,slot,force=force_all_enabled,simulate=simulate)
+                if not simulate:
+                    row["h248_diagnostic"]=dict(js.get("h248_diagnostic") or {})
+                executed.append(row); history.append({k:v for k,v in row.items() if k != "details"})
                 js.update({"label":JOB_LABELS.get(job,job),"last_status":row["status"],"last_run_at":row["finished_at"],"last_message":row["message"],"last_duration_seconds":row.get("duration_seconds"),"last_slot":row["slot"]})
                 completed=list(status.get("completed_run_keys",[]) or [])
                 js["retry_pending"] = bool(row["status"] == "WARNING" and (job in H155_REQUIRED_REFRESH_JOBS or result.get("retry_pending") is True))
@@ -1192,10 +1245,16 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
             status["last_force_enabled_batch"]=copy.deepcopy(_r5_batch)
             status["jobs"]=_r5_scheduled_jobs
             status["completed_run_keys"]=_r5_scheduled_keys
+        if retry_only:
+            from godpick_h248_retry_policy import retry_receipt
+            status["last_h248_retry_batch"]=retry_receipt(batch_id,planned_order,executed,summary,now_text())
+            overall=bool(status["last_h248_retry_batch"]["all_success"])
         status["last_wakeup_result"]="COMPLETED" if overall else "COMPLETED_WITH_FAILURE"
         status["last_wakeup_message"]=(
             f"本輪完成：成功 {summary['success']}／警示 {summary['warning']}／失敗 {summary['failed']}／前置阻擋 {summary['blocked']}"
         )
+        if retry_only and not executed:
+            status["last_wakeup_message"]="H248：本輪沒有符合安全條件的到期補跑；未執行任何工作。"
         if not simulate:
             active=status.get("active_run") if isinstance(status.get("active_run"),dict) else {}
             remaining=[str(x) for x in (active.get("pending_jobs") or []) if str(x)] if isinstance(active,dict) else []
@@ -1273,7 +1332,7 @@ def scheduler_wakeup_decision(settings:dict[str,Any]|None=None,status:dict[str,A
                 jc or {}, now, int(cfg.get("grace_minutes",35) or 35),
                 force=False, catch_up_missed_same_day=bool(cfg.get("catch_up_missed_same_day",True)),
             )
-            if any(not _already_done(status,_run_key(job,slot)) and _h243_due_allowed(status,job,slot,now) for slot in slots):
+            if any(not _already_done(status,_run_key(job,slot)) and _h243_due_allowed(status,job,slot,now,cfg) for slot in slots):
                 due_jobs.append(job)
 
     active=status.get("active_run") if isinstance(status.get("active_run"),dict) else {}
@@ -1311,7 +1370,7 @@ def scheduler_wakeup_decision(settings:dict[str,Any]|None=None,status:dict[str,A
 
 
 def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=None,now:datetime|None=None)->list[dict[str,Any]]:
-    cfg=normalize_settings(settings or load_settings()); now=(now or now_tw()).astimezone(TZ); status=status or load_status(); rows=[]
+    cfg=normalize_settings(settings or load_settings()); now=(now or now_tw()).astimezone(TZ); status=status if isinstance(status,dict) else load_status(); rows=[]
     completed=set(status.get("completed_run_keys",[]) or []) if isinstance(status,dict) else set()
     catch_up=bool(cfg.get("catch_up_missed_same_day",True))
     grace=int(cfg.get("grace_minutes",35) or 35)
@@ -1339,9 +1398,9 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
         latest_past=max(past) if past else None
         overdue=False
         overdue_slot=None
-        if bool(jc.get("enabled")) and trading_day_today and latest_past is not None:
+        if bool(cfg.get("enabled")) and bool(jc.get("enabled")) and trading_day_today and latest_past is not None:
             key=_run_key(job,latest_past)
-            if not _already_done(status,key) and _h243_due_allowed(status,job,latest_past,now) and (catch_up or now<=latest_past+timedelta(minutes=grace)):
+            if not _already_done(status,key) and _h243_due_allowed(status,job,latest_past,now,cfg) and (catch_up or now<=latest_past+timedelta(minutes=grace)):
                 overdue=True; overdue_slot=latest_past
         candidates=[]
         for add in range(0,8):
@@ -1370,11 +1429,17 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
                 due_state="✓ 本輪完成"
             elif job in active_pending:
                 due_state="⏳ 本輪排隊"
+        from godpick_h248_retry_policy import display
+        _h248_due=bool(cfg.get("enabled") and jc.get("enabled") and trading_day_today and latest_past and not _already_done(status,_run_key(job,latest_past)) and (catch_up or now<=latest_past+timedelta(minutes=grace)))
+        _h248_plan_row=_h248_plan(status,job,latest_past,now,cfg) if latest_past else {}
+        _h248_cols=display(job,js,latest_past,now,dependency_ready=_h248_plan_row.get("reason")=="DEPENDENCY_READY",due=_h248_due)
+        if _h248_due and not _h248_plan_row.get("allow") and not (live_active and job in active_planned):
+            due_state="H248｜"+_h248_cols["H248補跑資格"]
         rows.append({
             "設定順位": configured_order.index(job)+1,
             "工作ID":job,"自動更新項目":JOB_LABELS.get(job,job),"啟用":bool(jc.get("enabled")),
             "每日時間":",".join(times),"到期狀態":due_state,"本輪順序":batch_order,"目前工作開始":current_started if current_job==job else "","下次預計":next_text,
-            "最後狀態":js.get("last_status","尚未執行"),"最後成功":js.get("last_success_at",""),"最後訊息":js.get("last_message","")
+            "最後狀態":js.get("last_status","尚未執行"),"最後成功":js.get("last_success_at",""),"最後訊息":js.get("last_message",""),**_h248_cols
         })
     return rows
 

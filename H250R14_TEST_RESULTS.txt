@@ -1,0 +1,332 @@
+R14 tests (offline)
+Core: 133 passed (H248/H249/R12/R13/R14), R14 new 9.
+Broader: 399 passed, 3 failed, 6 skipped. R13 same suite excluding R14 new tests: 385 passed, 8 failed, 6 skipped. Five H248 failures fixed, all three remaining failures reproduced on R13. Python compile: 870/870.
+Remaining failures: H247 English TDCC header, H247 H221 5-day gate, H250R3 real Streamlit native (test stub).
+No live GitHub/API mutations performed.
+
+--- R14 regression ---
+F........F.............................................................. [ 17%]
+........................................................................ [ 35%]
+........................................................................ [ 52%]
+..........F.........................................ssssss.............. [ 70%]
+........................................................................ [ 88%]
+................................................                         [100%]
+=================================== FAILURES ===================================
+________________ test_english_row_original_parser_and_readback _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-9/test_english_row_original_pars0')
+
+    def test_english_row_original_parser_and_readback(tmp_path):
+>       v=build(rows());assert own.verify_capture(v)
+          ^^^^^^^^^^^^^
+
+/tmp/r13/stock-app-main/tests/test_h247_source_contract.py:19: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/tmp/r13/stock-app-main/tests/test_h247_source_contract.py:16: in build
+    def build(v):return own.build_tpex(v,trade_day=DAY,collected_at=NOW.isoformat(),source_url=h.TPEX)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+godpick_h124_ownership_flow.py:125: in build_tpex
+    cols=list(raw[0]);mapping={k:_field(cols,names) for k,names in TPEX_FIELDS.items() if k not in ('day','foreign')}
+                                 ^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+headers = ['Date', 'SecuritiesCompanyCode', 'CompanyName', 'Foreign Investors include Mainland Area Investors (Foreign Dealers e...nce', 'ForeignInvestorsInclude MainlandAreaInvestors-Difference', 'SecuritiesInvestmentTrustCompanies-Difference', ...]
+names = ('證券代號', '股票代號', 'SecuritiesCode', '代號')
+
+    def _field(headers:Sequence[str],names:Sequence[str])->str:
+        available=[x for x in names if x in headers]
+        if len(available)!=1:
+>           raise ValueError('官方欄位缺失或重複，禁止猜測：'+ '/'.join(names) +
+                             '；TDCC實際欄名：' + _safe_header_list(headers))
+E           ValueError: 官方欄位缺失或重複，禁止猜測：證券代號/股票代號/SecuritiesCode/代號；TDCC實際欄名：Date、SecuritiesCompanyCode、CompanyName、Foreign Investors include Mainland Area Invest、ForeignInvestorsInclude MainlandAreaInvestors-、SecuritiesInvestmentTrustCompanies-Difference、TotalDifference
+
+godpick_h124_ownership_flow.py:66: ValueError
+__________________________ test_h221_keeps_5day_gate ___________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-9/test_h221_keeps_5day_gate0')
+
+    def test_h221_keeps_5day_gate(tmp_path):
+        calls=[]
+        def http(url,**kw):
+            calls.append(url)
+            if url==h.TPEX:return Response(url,rows())
+            date=kw['params']['date']; values={'證券代號':'2330','外陸資買賣超股數(不含外資自營商)':'123','投信買賣超股數':'12','三大法人買賣超股數':'135'}
+            return Response(url,{'stat':'OK','date':date,'fields':list(values),'data':[list(values.values())]})
+        result=h.collect(tmp_path,http=http,now=NOW,sessions=DAYS,min_rows={'TWSE':1,'TPEX':1})
+        assert len(calls)==6 and result['status']=='EVIDENCE_PENDING'
+>       assert result['sources'][1]['verified_days']==[DAY] and result['sources'][1]['missing_days']==DAYS[:-1]
+E       AssertionError: assert ([] == ['2026-11-26']
+E         
+E         Right contains one more item: '2026-11-26'
+E         
+E         Full diff:
+E         + []
+E         - [
+E         -     '2026-11-26',
+E         - ])
+
+/tmp/r13/stock-app-main/tests/test_h247_source_contract.py:54: AssertionError
+__________________________ test_real_streamlit_native __________________________
+
+    def test_real_streamlit_native():
+        st=pytest.importorskip('streamlit');import pandas as pd
+        # Native bare-mode call; CI installs the exact production version.
+>       before=(st.dataframe,st.data_editor)
+                ^^^^^^^^^^^^
+E       AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+
+/tmp/r13/stock-app-main/tests/test_h250r3_table_guard.py:117: AttributeError
+=============================== warnings summary ===============================
+tests/test_h243_auto_pipeline.py: 429 warnings
+  /tmp/r14/stock-app-main/pages/10_推薦清單.py:1668: PerformanceWarning: DataFrame is highly fragmented.  This is usually the result of calling `frame.insert` many times, which has poor performance.  Consider joining all columns at once using pd.concat(axis=1) instead. To get a de-fragmented frame, use `newframe = frame.copy()`
+    def _ensure_record_columns(df: pd.DataFrame) -> pd.DataFrame:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/r14/stock-app-main/pages/10_推薦清單.py:1730: FutureWarning: Downcasting object dtype arrays on .fillna, .ffill, .bfill is deprecated and will change in a future version. Call result.infer_objects(copy=False) instead. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    for c in num_cols:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/r14/stock-app-main/pages/10_推薦清單.py:946: FutureWarning: Downcasting behavior in `replace` is deprecated and will be removed in a future version. To retain the old behavior, explicitly call `result.infer_objects(copy=False)`. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    if c in x.columns and _safe_str(x.at[idx, c]) in ["", "None", "nan", "NaN"]:
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_h247_source_contract.py::test_english_row_original_parser_and_readback - ValueError: 官方欄位缺失或重複，禁止猜測：證券代號/股票代號/SecuritiesCode/代號；TDCC實際欄名：Date、SecuritiesCompanyCode、CompanyName、Foreign Investors include Mainland Area Invest、ForeignInvestorsInclude MainlandAreaInvestors-、SecuritiesInvestmentTrustCompanies-Difference、TotalDifference
+FAILED tests/test_h247_source_contract.py::test_h221_keeps_5day_gate - AssertionError: assert ([] == ['2026-11-26']
+  
+  Right contains one more item: '2026-11-26'
+  
+  Full diff:
+  + []
+  - [
+  -     '2026-11-26',
+  - ])
+FAILED tests/test_h250r3_table_guard.py::test_real_streamlit_native - AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+3 failed, 399 passed, 6 skipped, 434 warnings in 8.88s
+
+--- R13 baseline ---
+F........F.............................................FF.FFF........... [ 18%]
+........................................................................ [ 36%]
+........................................................................ [ 54%]
+.F.........................................ssssss....................... [ 72%]
+........................................................................ [ 90%]
+.......................................                                  [100%]
+=================================== FAILURES ===================================
+________________ test_english_row_original_parser_and_readback _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-10/test_english_row_original_pars0')
+
+    def test_english_row_original_parser_and_readback(tmp_path):
+>       v=build(rows());assert own.verify_capture(v)
+          ^^^^^^^^^^^^^
+
+tests/test_h247_source_contract.py:19: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_h247_source_contract.py:16: in build
+    def build(v):return own.build_tpex(v,trade_day=DAY,collected_at=NOW.isoformat(),source_url=h.TPEX)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+godpick_h124_ownership_flow.py:125: in build_tpex
+    cols=list(raw[0]);mapping={k:_field(cols,names) for k,names in TPEX_FIELDS.items() if k not in ('day','foreign')}
+                                 ^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+headers = ['Date', 'SecuritiesCompanyCode', 'CompanyName', 'Foreign Investors include Mainland Area Investors (Foreign Dealers e...nce', 'ForeignInvestorsInclude MainlandAreaInvestors-Difference', 'SecuritiesInvestmentTrustCompanies-Difference', ...]
+names = ('證券代號', '股票代號', 'SecuritiesCode', '代號')
+
+    def _field(headers:Sequence[str],names:Sequence[str])->str:
+        available=[x for x in names if x in headers]
+        if len(available)!=1:
+>           raise ValueError('官方欄位缺失或重複，禁止猜測：'+ '/'.join(names) +
+                             '；TDCC實際欄名：' + _safe_header_list(headers))
+E           ValueError: 官方欄位缺失或重複，禁止猜測：證券代號/股票代號/SecuritiesCode/代號；TDCC實際欄名：Date、SecuritiesCompanyCode、CompanyName、Foreign Investors include Mainland Area Invest、ForeignInvestorsInclude MainlandAreaInvestors-、SecuritiesInvestmentTrustCompanies-Difference、TotalDifference
+
+godpick_h124_ownership_flow.py:66: ValueError
+__________________________ test_h221_keeps_5day_gate ___________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-10/test_h221_keeps_5day_gate0')
+
+    def test_h221_keeps_5day_gate(tmp_path):
+        calls=[]
+        def http(url,**kw):
+            calls.append(url)
+            if url==h.TPEX:return Response(url,rows())
+            date=kw['params']['date']; values={'證券代號':'2330','外陸資買賣超股數(不含外資自營商)':'123','投信買賣超股數':'12','三大法人買賣超股數':'135'}
+            return Response(url,{'stat':'OK','date':date,'fields':list(values),'data':[list(values.values())]})
+        result=h.collect(tmp_path,http=http,now=NOW,sessions=DAYS,min_rows={'TWSE':1,'TPEX':1})
+        assert len(calls)==6 and result['status']=='EVIDENCE_PENDING'
+>       assert result['sources'][1]['verified_days']==[DAY] and result['sources'][1]['missing_days']==DAYS[:-1]
+E       AssertionError: assert ([] == ['2026-11-26']
+E         
+E         Right contains one more item: '2026-11-26'
+E         
+E         Full diff:
+E         + []
+E         - [
+E         -     '2026-11-26',
+E         - ])
+
+tests/test_h247_source_contract.py:54: AssertionError
+___________________ ActualScheduler.test_46_selected_not_all ___________________
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_46_selected_not_all>
+
+    def test_46_selected_not_all(self):
+>       r,calls=self.run_mock(retry_only=True);self.assertEqual(calls,['stock_master']);self.assertTrue(r['status']['last_h248_retry_batch']['all_success'])
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_h248_scheduler_contract.py:112: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_46_selected_not_all>
+kwargs = {'retry_only': True}
+s = <module 'godpick_auto_scheduler' from '/tmp/r13/stock-app-main/godpick_auto_scheduler.py'>
+m = <MagicMock name='_execute_one' id='139767114458384'>
+
+    def run_mock(self,**kwargs):
+        s=self.s
+        with patch.multiple(s,load_settings=lambda:self.cfg,load_status=lambda:self.status,load_history=lambda:[],_acquire_lock=lambda:(True,''),_release_lock=lambda:None,_touch_lock=lambda *a:None,_checkpoint_runtime=lambda *a:None,_persist_runtime=lambda *a:(True,'mock')):
+            with patch.object(s,'_execute_one',return_value={'ok':True,'message':'mock success','finished_at':NOW.isoformat(),'attempt':1}) as m:
+>               result=s.run_due_jobs(now=NOW,**kwargs)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+
+tests/test_h248_scheduler_contract.py:109: TypeError
+____________________ ActualScheduler.test_47_empty_not_all _____________________
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_47_empty_not_all>
+
+    def test_47_empty_not_all(self):
+>       self.status={'jobs':{},'completed_run_keys':[]};r,calls=self.run_mock(retry_only=True);self.assertEqual(calls,[]);self.assertFalse(r['status']['last_h248_retry_batch']['all_success'])
+                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_h248_scheduler_contract.py:114: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_47_empty_not_all>
+kwargs = {'retry_only': True}
+s = <module 'godpick_auto_scheduler' from '/tmp/r13/stock-app-main/godpick_auto_scheduler.py'>
+m = <MagicMock name='_execute_one' id='139767114460064'>
+
+    def run_mock(self,**kwargs):
+        s=self.s
+        with patch.multiple(s,load_settings=lambda:self.cfg,load_status=lambda:self.status,load_history=lambda:[],_acquire_lock=lambda:(True,''),_release_lock=lambda:None,_touch_lock=lambda *a:None,_checkpoint_runtime=lambda *a:None,_persist_runtime=lambda *a:(True,'mock')):
+            with patch.object(s,'_execute_one',return_value={'ok':True,'message':'mock success','finished_at':NOW.isoformat(),'attempt':1}) as m:
+>               result=s.run_due_jobs(now=NOW,**kwargs)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+
+tests/test_h248_scheduler_contract.py:109: TypeError
+___________________ ActualScheduler.test_49_same_slot_limit ____________________
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_49_same_slot_limit>
+
+    def test_49_same_slot_limit(self):
+>       self.status['jobs']['stock_master']=saved(attempts=3);_,calls=self.run_mock();self.assertEqual(calls,['macro_full'])
+                                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Lists differ: ['stock_master', 'macro_full'] != ['macro_full']
+E       
+E       First differing element 0:
+E       'stock_master'
+E       'macro_full'
+E       
+E       First list contains 1 additional elements.
+E       First extra element 1:
+E       'macro_full'
+E       
+E       - ['stock_master', 'macro_full']
+E       + ['macro_full']
+
+tests/test_h248_scheduler_contract.py:118: AssertionError
+______________ ActualScheduler.test_50_invalid_force_combination _______________
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_50_invalid_force_combination>
+
+    def test_50_invalid_force_combination(self):
+>       with self.assertRaises(ValueError):self.s.run_due_jobs(now=NOW,retry_only=True,force_all_enabled=True)
+                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+
+tests/test_h248_scheduler_contract.py:120: TypeError
+___________ ActualScheduler.test_51_preview_matches_retry_candidates ___________
+
+self = <test_h248_scheduler_contract.ActualScheduler testMethod=test_51_preview_matches_retry_candidates>
+
+    def test_51_preview_matches_retry_candidates(self):
+>       rows=self.s.next_run_rows(self.cfg,self.status,NOW);self.assertEqual([r['工作ID'] for r in rows if r.get('H248可選擇補跑')],['stock_master'])
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Lists differ: [] != ['stock_master']
+E       
+E       Second list contains 1 additional elements.
+E       First extra element 0:
+E       'stock_master'
+E       
+E       - []
+E       + ['stock_master']
+
+tests/test_h248_scheduler_contract.py:122: AssertionError
+__________________________ test_real_streamlit_native __________________________
+
+    def test_real_streamlit_native():
+        st=pytest.importorskip('streamlit');import pandas as pd
+        # Native bare-mode call; CI installs the exact production version.
+>       before=(st.dataframe,st.data_editor)
+                ^^^^^^^^^^^^
+E       AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+
+tests/test_h250r3_table_guard.py:117: AttributeError
+=============================== warnings summary ===============================
+tests/test_h243_auto_pipeline.py: 429 warnings
+  /tmp/r13/stock-app-main/pages/10_推薦清單.py:1668: PerformanceWarning: DataFrame is highly fragmented.  This is usually the result of calling `frame.insert` many times, which has poor performance.  Consider joining all columns at once using pd.concat(axis=1) instead. To get a de-fragmented frame, use `newframe = frame.copy()`
+    def _ensure_record_columns(df: pd.DataFrame) -> pd.DataFrame:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/r13/stock-app-main/pages/10_推薦清單.py:1730: FutureWarning: Downcasting object dtype arrays on .fillna, .ffill, .bfill is deprecated and will change in a future version. Call result.infer_objects(copy=False) instead. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    for c in num_cols:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/r13/stock-app-main/pages/10_推薦清單.py:946: FutureWarning: Downcasting behavior in `replace` is deprecated and will be removed in a future version. To retain the old behavior, explicitly call `result.infer_objects(copy=False)`. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    if c in x.columns and _safe_str(x.at[idx, c]) in ["", "None", "nan", "NaN"]:
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_h247_source_contract.py::test_english_row_original_parser_and_readback - ValueError: 官方欄位缺失或重複，禁止猜測：證券代號/股票代號/SecuritiesCode/代號；TDCC實際欄名：Date、SecuritiesCompanyCode、CompanyName、Foreign Investors include Mainland Area Invest、ForeignInvestorsInclude MainlandAreaInvestors-、SecuritiesInvestmentTrustCompanies-Difference、TotalDifference
+FAILED tests/test_h247_source_contract.py::test_h221_keeps_5day_gate - AssertionError: assert ([] == ['2026-11-26']
+  
+  Right contains one more item: '2026-11-26'
+  
+  Full diff:
+  + []
+  - [
+  -     '2026-11-26',
+  - ])
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_46_selected_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_47_empty_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_49_same_slot_limit - AssertionError: Lists differ: ['stock_master', 'macro_full'] != ['macro_full']
+
+First differing element 0:
+'stock_master'
+'macro_full'
+
+First list contains 1 additional elements.
+First extra element 1:
+'macro_full'
+
+- ['stock_master', 'macro_full']
++ ['macro_full']
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_50_invalid_force_combination - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_51_preview_matches_retry_candidates - AssertionError: Lists differ: [] != ['stock_master']
+
+Second list contains 1 additional elements.
+First extra element 0:
+'stock_master'
+
+- []
++ ['stock_master']
+FAILED tests/test_h250r3_table_guard.py::test_real_streamlit_native - AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+8 failed, 385 passed, 6 skipped, 434 warnings in 9.71s

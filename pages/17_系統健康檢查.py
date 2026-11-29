@@ -721,6 +721,13 @@ if callable(load_auto_scheduler_settings):
             _h159_dispatch_central(manual_job="", wake_source="page17_h159_due_only")
             st.caption("交易日到期排程由 GitHub worker 執行；若今日為週末，Worker 將依原設定安全略過。")
         _b3.caption("手動全啟用工作請使用下方獨立按鈕")
+        # R14: preview and worker share the same H248 policy; worker rechecks after lock.
+        _r14_rows=auto_next_run_rows(_auto_cfg,_auto_status) if callable(auto_next_run_rows) else []
+        _r14_candidates=[r for r in _r14_rows if r.get("H248可選擇補跑")]
+        st.caption(f"H250-R14｜目前符合安全補跑條件：{len(_r14_candidates)} 項；同一正式時段最多3次，間隔20分鐘。")
+        if st.button("🔄 僅補跑目前符合安全條件的工作", disabled=not bool(_r14_candidates), use_container_width=True, key="h250r14_retry_due"):
+            _h159_dispatch_central(manual_job="h248_retry_due", wake_source="page17_h250r14_retry")
+        st.caption("Worker 會重新核對資格，零項符合不會轉為全模組執行。中斷且回執未確認的工作需查核，禁止盲目重跑。")
         from godpick_h250r5_manual import render_button as _r5_render_button
         _r5_render_button(st,_auto_cfg,AUTO_JOB_LABELS,dispatch_auto_scheduler_wakeup)
         _h159_last_dispatch = st.session_state.get("h159_worker_dispatch")

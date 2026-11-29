@@ -65,6 +65,8 @@ def classify(job, result, *, status=None):
     if isinstance(sync,list):msg += ' ' + ' '.join(_str(x)[:600] for x in sync[:20]).lower()
     seal=_map(d.get('h138_auto_seal')); consistent=_map(d.get('h246_consistency'))
     cs=_str(consistent.get('status')).upper(); eod=_str(seal.get('eod_status')).upper()
+    if _any(msg,('h249 永久認領未通過','h249 執行後永久回執未確認')):
+        return _out('DURABILITY_ONLY')
     if _any(msg,('primary_rate_limit','secondary_rate_limit','rate_limit：')):
         return _out('REMOTE_RATE_LIMIT')
     if _any(msg,('repository_rule','sso_required','permission_denied','auth_invalid','forbidden_unclassified')):

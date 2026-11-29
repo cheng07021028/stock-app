@@ -35,6 +35,8 @@ def run_worker_dispatch(manual_job: str):
         finally:
             if _prior is None: os.environ.pop("GODPICK_PAGE17_FULL_REFRESH",None)
             else: os.environ["GODPICK_PAGE17_FULL_REFRESH"]=_prior
+    if manual_job == "h248_retry_due":
+        return run_due_jobs(retry_only=True)
     if manual_job in H156_MANUAL_BATCH_MODES:
         plan = h156_plan_manual_batch(load_settings(), manual_job)
         os.environ["GODPICK_PAGE17_FULL_REFRESH"] = "1"

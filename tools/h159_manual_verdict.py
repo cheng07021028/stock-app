@@ -14,6 +14,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 def verify_manual_dispatch(status: dict, run_id: str, manual_job: str) -> tuple[bool, str]:
     if not manual_job:
         return True, "routine wake: explicit-manual verdict not applicable"
+    if manual_job == "h248_retry_due":
+        from godpick_h248_retry_policy import verify_retry_receipt
+        return verify_retry_receipt(status.get("last_h248_retry_batch"),run_id,str(os.environ.get("GITHUB_RUN_ATTEMPT") or ""))
     if manual_job == "force_enabled_jobs":
         from godpick_h250r5_manual import verify_receipt
         return verify_receipt(status,run_id,str(os.environ.get("GITHUB_RUN_ATTEMPT") or ""))
@@ -64,6 +67,22 @@ def main() -> int:
             ok,detail=verify_receipt(remote,str(os.environ.get("H159_EXPECTED_RUN_ID") or ""),str(os.environ.get("GITHUB_RUN_ATTEMPT") or ""),history=hist if isinstance(hist,(dict,list)) else {})
         except Exception as exc:
             ok,detail=False,"R5 remote verification unavailable: "+type(exc).__name__
+    if ok and job == "h248_retry_due":
+        try:
+            from godpick_persistence_service import read_github_json
+            from godpick_h248_retry_policy import verify_retry_receipt
+            remote,_=read_github_json("godpick_auto_scheduler_status.json",{})
+            hist,_=read_github_json("godpick_auto_scheduler_history.json",{})
+            rid=str(os.environ.get("H159_EXPECTED_RUN_ID") or "")
+            attempt=str(os.environ.get("GITHUB_RUN_ATTEMPT") or "")
+            receipt=remote.get("last_h248_retry_batch",{})
+            ok,detail=verify_retry_receipt(receipt,rid,attempt)
+            rows=hist.get("records",[]) if isinstance(hist,dict) else hist
+            actual=[{"job":r.get("job"),"status":r.get("status")} for r in rows if isinstance(r,dict) and r.get("batch_id")==rid+"."+attempt] if isinstance(rows,list) else []
+            if ok and (receipt!=status.get("last_h248_retry_batch") or actual!=receipt.get("executed_jobs")):
+                ok,detail=False,"R14 remote receipt/history mismatch"
+        except Exception as exc:
+            ok,detail=False,"R14 remote verification unavailable: "+type(exc).__name__
     print(("H159 VERIFIED: " if ok else "::error::H159 MANUAL FAILED: ") + detail)
     return 0 if ok else 1
 

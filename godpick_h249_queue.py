@@ -329,8 +329,8 @@ def guarded_execute(job,slot,force,identity,status,invoke):
     rid=os.getenv('GODPICK_H249_REQUEST','')
     try:
         store=Store.worker();path=journal_path(job,slot,force,identity)
-        prior=((status.get('jobs') or {}).get(job) or {}).get('h248_scheduled') if not force else None
-        if prior and prior.get('slot')!=slot.strftime('%Y-%m-%d %H:%M'):prior=None
+        from godpick_h248_retry_policy import slot_record
+        prior=slot_record((status.get('jobs') or {}).get(job) or {},slot) if not force else None
         journal_begin(store,path,identity,prior,force=force)
         if rid:note_job(store,rid,identity,job,'STARTED')
     except GuardError as exc:return {'ok':False,'blocked':True,'message':'H249 永久認領未通過；未執行工作：'+str(exc)}
