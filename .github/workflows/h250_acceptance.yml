@@ -34,7 +34,17 @@ jobs:
           PYTHONPATH: .
         run: |
           mkdir -p h250_output
-          env -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT GITHUB_ACTIONS=false python -m pytest -q tests/test_h247_source_contract.py tests/test_h248_scheduler_contract.py tests/test_h249_queue.py tests/test_h250_acceptance.py --junitxml=h250_output/junit.xml
+          env -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT GITHUB_ACTIONS=false python -m pytest -q tests/test_h247_source_contract.py tests/test_h248_scheduler_contract.py tests/test_h249_queue.py tests/test_h250_acceptance.py tests/test_h250r12_durability.py tests/test_h250r13_convergence.py tests/test_h250r14_scheduler.py tests/test_h250r15_acceptance.py --junitxml=h250_output/junit.xml
+      - name: R15 real Streamlit native renderer (isolated process)
+        id: native
+        continue-on-error: true
+        env:
+          PYTHONPATH: .
+          GITHUB_ACTIONS: 'false'
+          GITHUB_TOKEN: ''
+        run: |
+          python -c "import streamlit; assert streamlit.__version__ == '1.59.2'"
+          python -m pytest -q tests/test_h250r3_table_guard.py --junitxml=h250_output/native.xml
       - name: Fetch runtime-data into separate read-only ref; never checkout or push
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -43,7 +53,7 @@ jobs:
       - name: H250 independent acceptance (pending evidence remains exit 2)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python tools/h250_acceptance.py --runtime-ref refs/remotes/origin/runtime-data --junit h250_output/junit.xml --deep --out h250_output
+        run: python tools/h250_acceptance.py --runtime-ref refs/remotes/origin/runtime-data --junit h250_output/junit.xml --native-junit h250_output/native.xml --deep --out h250_output
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: write
+  actions: read # H249 verify exact previous attempt terminal state
 
 concurrency:
   group: godpick-v191-central-auto-scheduler
@@ -106,6 +107,14 @@ jobs:
           GODPICK_EXPECTED_WAKEUP_RUN_ID: ${{ github.run_id }}
         run: python tools/verify_godpick_scheduler_remote_v191.py
 
+      - name: H249 finalize durable request from exact remote batch evidence
+        id: h249_finalize
+        if: always() && steps.checkout.outcome == 'success' && steps.deps.outcome == 'success'
+        continue-on-error: true
+        env:
+          H249_VERIFY: ${{ steps.verify.outcome }}
+        run: python godpick_h249_queue.py
+
       - name: H243 terminal wake receipt (separate from job success)
         id: wake_finish
         if: always() && steps.checkout.outcome == 'success'
@@ -160,3 +169,9 @@ jobs:
           H159_REMOTE_VERIFIER_OUTCOME: ${{ steps.verify.outcome }}
         shell: bash
         run: python tools/h159_manual_verdict.py
+
+      - name: H249 explicit durable dispatch verdict (routine wakes unaffected)
+        if: ${{ always() && startsWith(github.event.inputs.wakeup_source || '', 'h249_') && steps.h249_finalize.outcome != 'success' }}
+        run: |
+          echo '::error::H249 exact durable request receipt not verified'
+          exit 1
