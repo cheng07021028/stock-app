@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
+from bisect import bisect_left
 
 VERSION='H250R10_DIAGNOSTIC_V1'
 ATTEMPT='H250R10_還原查詢履歷'
@@ -24,6 +25,40 @@ def gap_days(a,ident,kind):
     return [{'market':m,'code':c,'day':x,'reason':'STOCK_QUOTE_MISSING' if x in a.markets.get(m,{}) else 'MARKET_PARTITION_MISSING'}
             for x in sorted(set(days)) if x not in a.bars.get((m,c),{})]
 
+
+
+def anchor_gaps(a,ident):
+    """Closed-day anchor recovery needs BOTH official markets, never a guessed date."""
+    _,_,c,d=ident
+    i=bisect_left(a.cal.days,d)
+    if not i or d>a.latest or d[:7] not in a.cal.cal:return []
+    anchor=a.cal.days[i-1]
+    from godpick_h250r2_nday import months
+    if any(m not in a.cal.cal for m in months(anchor,d)):return []
+    return [{'market':m,'code':c,'day':anchor,'reason':'MARKET_PARTITION_MISSING' if anchor not in a.markets.get(m,{}) else 'STOCK_QUOTE_MISSING'}
+            for m in ('TWSE','TPEX') if anchor not in a.markets.get(m,{}) or anchor not in a.bars.get((m,c),{})]
+
+
+def period_audit(row,a,ident):
+    """Fresh per-period evidence classification, not a legacy formula-only check."""
+    import godpick_h250r7_tracking as r
+    from godpick_h250r2_nday import proof, verified_value
+    _,m,c,d=ident; q=a.quotes.get((m,c),{});base=a.base(row,ident)
+    src=dict(row,**{k:row.get(raw) for k,raw in zip(r.COLS,r.N_COLS)})
+    src[r.PROOF]=row.get(r.NPROOF);p=proof(src,a.cal.now)
+    out={}
+    for n in r.PERIODS:
+        ds=a.cal.span(d,n)
+        if not ds:state=a.cal.reason(d)
+        elif not r.positive(base):state='BASE_PENDING'
+        elif any(not r.positive(q.get(x)) for x in ds):state='QUOTE_PENDING'
+        else:
+            entry=p.get('periods',{}).get(str(n),{})
+            valid=(isinstance(entry,dict) and p.get('base')==base and entry.get('target')==ds[-1]
+                   and entry.get('close')==q[ds[-1]] and verified_value(src,n,a.cal.now) is not None)
+            state='VERIFIED' if valid else 'PROOF_PENDING'
+        out[str(n)]=state
+    return out
 
 def prior_attempt(row,ident,now):
     import godpick_h250r7_tracking as r
@@ -61,18 +96,24 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     for row in rows:
         rid=r.text(row.get('record_id'));ident=r.identity(row,now)
         if not rid or ids[rid]!=1:continue  # no patch for ambiguous IDs
-        diag={'version':VERSION,'state':'READY','reasons':[],'missing':[]};diags[rid]=(row,diag)
+        diag={'version':VERSION,'audit_revision':'R13','state':'READY','reasons':[],'missing':[]};diags[rid]=(row,diag)
         if not ident:
             diag.update(state='IDENTITY_PENDING',reasons=r.identity_reasons(row,now,ids));continue
         eff,mapping,state=resolve(row,a);eid=r.identity(eff,now)
         mappings[rid]=mapping
         if state in ('AMBIGUOUS_OFFICIAL_MARKET','CLOSED_REFERENCE_PRICE_UNCORROBORATED','CLOSED_ANCHOR_QUOTE_PENDING','NOT_DUE'):
-            diag.update(state='NOT_DUE' if state=='NOT_DUE' else 'QUOTE_PENDING',reasons=[state]);continue
+            diag.update(state='NOT_DUE' if state=='NOT_DUE' else 'QUOTE_PENDING',reasons=[state])
+            if state=='CLOSED_ANCHOR_QUOTE_PENDING':diag['missing']=anchor_gaps(a,ident)
+            continue
         _,state,legacy=(r.current_delta,r.nday_delta,r.hits_delta)[idx](eff,a,eid)
         diag['state']=state
-        if state in ('CALENDAR_GAP','QUOTE_PENDING'):
+        if state in ('CALENDAR_GAP','QUOTE_PENDING','BASE_PENDING'):
             diag['reasons']=[r.gap_reason(a,eid,kind)];diag['missing']=gap_days(a,eid,kind)
+            if eid[3] not in a.cal.dayset:diag['missing']=anchor_gaps(a,ident)
+            if state=='BASE_PENDING':diag['reasons'].insert(0,'BASE_PENDING')
         elif state!='READY':diag['reasons']=[state]
+        if idx==1:
+            diag['periods']=period_audit(dict(eff,**changes.get(rid,{})),a,eid)
         if idx or state!='READY':continue
         if r.adjusted_proof_valid(eff,a,eid):
             stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';continue
@@ -95,7 +136,16 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             if x[0] not in due_ids:
                 stats['ADJUSTED_COOLDOWN']+=1;diags[x[0]][1]['adjusted']='COOLDOWN'
     cap=max(0,min(int(cfg.get('adjusted_max_symbols',64)),128))
-    eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=eligible_keys[:cap];results={}
+    eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=[];results={};reserved=set()
+    # Reserve at most limit unique record slots BEFORE network I/O. Raw
+    # changes for other rows retain half the budget when both queues have work.
+    # A queried endpoint's attempt must be in the same CAS patch as its result.
+    budget=limit if not changes or limit==1 else max(1,limit//2)
+    for rank,key,due in eligible_keys:
+        if len(chosen)>=cap or not budget:break
+        due=sorted(due,key=lambda x:(x[4][0] if x[4] else datetime.min.replace(tzinfo=now.tzinfo),x[0]))[:budget]
+        if not due:continue
+        chosen.append((rank,key,due));reserved.update(x[0] for x in due);budget-=len(due)
     if chosen:
         # Issue only one wave at a time. A rate-limit response stops new waves
         # and preserves the untouched symbols for a later scheduled execution.
@@ -114,7 +164,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     for _,key,due in eligible_keys:
         for rid,row,eff,eid,prev in due:
             diag=diags[rid][1]
-            if key not in results:
+            if key not in results or rid not in reserved:
                 stats['ADJUSTED_PROVIDER_DEFERRED']+=1;diag['adjusted']='QUEUED';continue
             provider,reason=results[key];delta={}
             if provider is not None:delta,reason=r.adjusted_delta(eff,a,eid,provider)
@@ -133,7 +183,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     for rid,(row,diag) in diags.items():
         value=r.compact(diag)
         if row.get(field)!=value:metadata.setdefault(rid,{})[field]=value
-    metric_ids=set(changes);all_ids=list(changes)+[rid for rid in metadata if rid not in changes]
+    metric_ids=set(changes)
+    attempted=[rid for rid in metadata if ATTEMPT in metadata[rid]]
+    all_ids=list(dict.fromkeys(attempted+list(changes)+list(metadata)))
+    stats['ADJUSTED_ATTEMPTS_PLANNED']=len(attempted)
     selected=all_ids[:limit];patches={rid:dict(changes.get(rid,{}),**metadata.get(rid,{})) for rid in selected}
     stats['METRICS_PLANNED']=sum(rid in metric_ids for rid in selected)
     stats['DIAGNOSTICS_PLANNED']=sum(rid in metadata for rid in selected)
@@ -144,11 +197,14 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
 def diagnostics_table(df):
     import pandas as pd
     import godpick_h250r7_tracking as r
-    out=[]
+    out=[];rows=df.to_dict('records');ids=Counter(r.text(row.get('record_id')) for row in rows)
     for field,label in zip(GAP_FIELDS,('推薦後績效','正式N日績效','隔日命中')):
         counts=Counter();adjusted=Counter()
-        for value in df[field] if field in df else ['']*len(df):
-            doc=r.parse(value)
+        for row in rows:
+            rid=r.text(row.get('record_id'))
+            if not rid or ids[rid]!=1:
+                counts['IDENTITY_PENDING']+=1;continue
+            doc=r.parse(row.get(field))
             state=doc.get('state') if doc.get('version')==VERSION else None
             counts[state if isinstance(state,str) else 'NOT_AUDITED']+=1
             adj=doc.get('adjusted') if doc.get('version')==VERSION else None
@@ -157,10 +213,35 @@ def diagnostics_table(df):
     return pd.DataFrame(out)
 
 
+
+def period_summary(df,now=None):
+    """R13 saved audit denominators; no claim of fresh remote data."""
+    import pandas as pd
+    import godpick_h250r7_tracking as r
+    from godpick_h250r9_evidence import saved_nday
+    now=now or datetime.now(r.TZ);rows=df.to_dict('records')
+    ids=Counter(r.text(row.get('record_id')) for row in rows);out=[]
+    for n in r.PERIODS:
+        counts=Counter()
+        for row in rows:
+            rid=r.text(row.get('record_id'))
+            if not rid or ids[rid]!=1 or not r.identity(row,now):counts['IDENTITY_PENDING']+=1;continue
+            doc=r.parse(row.get(GAP_FIELDS[1]));periods=doc.get('periods')
+            if doc.get('version')!=VERSION or doc.get('audit_revision')!='R13':counts['NOT_AUDITED']+=1;continue
+            state=periods.get(str(n)) if isinstance(periods,dict) else doc.get('state')
+            if state=='VERIFIED' and saved_nday(row,n,now) is None:state='PROOF_PENDING'
+            counts[state if isinstance(state,str) else 'NOT_AUDITED']+=1
+        verified=counts['VERIFIED'];not_due=counts['NOT_DUE'];unknown=counts['NOT_AUDITED']
+        identity_pending=counts['IDENTITY_PENDING'];pending=len(rows)-verified-not_due-unknown-identity_pending
+        out.append({'期間':f'T+{n}','歷史總筆數':len(rows),'R13已核實':verified,'尚未到期':not_due,'身分待證':identity_pending,'行情／日曆／證據待證':pending,'未完成R13鑑識':unknown})
+    return pd.DataFrame(out)
+
 def queue_from_rows(rows):
     import godpick_h250r7_tracking as r
-    out=set()
+    out=set();ids=Counter(r.text(row.get('record_id')) for row in rows)
     for row in rows:
+        rid=r.text(row.get('record_id'))
+        if not rid or ids[rid]!=1:continue
         for field in GAP_FIELDS:
             d=r.parse(row.get(field))
             if d.get('version')!=VERSION:continue
@@ -174,10 +255,13 @@ def diagnostic_details(df):
     """Existing history rows with saved gaps; no invented date or identity."""
     import pandas as pd
     import godpick_h250r7_tracking as r
-    items=[]
-    for row in df.to_dict('records'):
+    items=[];rows=df.to_dict('records');ids=Counter(r.text(row.get('record_id')) for row in rows)
+    for row in rows:
         for field,label in zip(GAP_FIELDS,('推薦後績效','正式N日績效','隔日命中')):
-            doc=r.parse(row.get(field));state=doc.get('state');adj=doc.get('adjusted')
+            rid=r.text(row.get('record_id'));doc=r.parse(row.get(field))
+            if not rid or ids[rid]!=1:
+                doc={'version':VERSION,'state':'IDENTITY_PENDING','reasons':r.identity_reasons(row,datetime.now(r.TZ),ids)}
+            state=doc.get('state');adj=doc.get('adjusted')
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []

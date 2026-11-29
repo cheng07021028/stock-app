@@ -59,7 +59,7 @@ def safe_tracking_message(job,message):
         return ''
     text=str(message or '')
     if not re.match(r'^R(?:[789]|10) (?:推薦後績效|正式N日績效|隔日命中追蹤)｜',text):return ''
-    labels={'IDENTITY_PENDING':'原始身分待證','CALENDAR_GAP':'交易日曆缺口','QUOTE_PENDING':'行情待證','ADJUSTED_PENDING':'還原價待證','DEFERRED':'待分批','CLOSED_PUBLICATION_RESOLVED':'休市推薦已對應','OFFICIAL_MARKET_RESOLVED':'市場已對應','ADJUSTED_NEW_CONFIRMED':'新增還原確認','ADJUSTED_CORROBORATED':'還原已核對','ADJUSTED_PROVIDER_DEFERRED':'還原待查詢','ADJUSTED_COOLDOWN':'還原冷卻','ADJUSTED_ATTEMPT_FAILED':'還原查詢未證','DIAGNOSTICS_CONFIRMED':'診斷已保存','WORK_VERIFIED':'執行已確認','ADJUSTED_RATE_LIMITED':'來源限流'}
+    labels={'IDENTITY_PENDING':'原始身分待證','CALENDAR_GAP':'交易日曆缺口','QUOTE_PENDING':'行情待證','ADJUSTED_PENDING':'還原價待證','DEFERRED':'待分批','CLOSED_PUBLICATION_RESOLVED':'休市推薦已對應','OFFICIAL_MARKET_RESOLVED':'市場已對應','ADJUSTED_NEW_CONFIRMED':'新增還原確認','ADJUSTED_CORROBORATED':'還原已核對','ADJUSTED_PROVIDER_DEFERRED':'還原待查詢','ADJUSTED_COOLDOWN':'還原冷卻','ADJUSTED_ATTEMPT_FAILED':'還原查詢未證','DIAGNOSTICS_CONFIRMED':'診斷已保存','WORK_VERIFIED':'執行已確認','ADJUSTED_RATE_LIMITED':'來源限流','ADJUSTED_ATTEMPTS_CONFIRMED':'還原查詢履歷已保存'}
     result=[]
     for pat,label in [(r'08權威 (\d{1,7}) 筆','歷史'),(r'永久確認 (\d{1,7}) 筆','永久確認')]:
         m=re.search(pat,text)

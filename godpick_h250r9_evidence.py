@@ -4,6 +4,7 @@ Publication date and original market remain immutable. A separate evidence mappi
 is permitted only with both official market partitions and a unique anchor quote.
 """
 from bisect import bisect_left
+from collections import Counter
 from datetime import datetime
 import json, re, time
 import pandas as pd
@@ -84,6 +85,11 @@ def saved_nday(row,n,now=None):
     """Validate stored proof identity + formula; this is not a fresh archive audit."""
     now=now or datetime.now(TZ)
     if text(row.get('資料來源')) in ('本輪推薦清單','最新推薦快照','godpick_recommend_list.json'):return None
+    from godpick_h250r10_recovery import GAP_FIELDS, VERSION
+    audit=decode(row.get(GAP_FIELDS[1]))
+    if audit.get('version')==VERSION and audit.get('audit_revision')=='R13':
+        periods=audit.get('periods')
+        if not isinstance(periods,dict) or periods.get(str(n))!='VERIFIED':return None
     e=effective_identity(row,now)
     if not e:return None
     p=decode(row.get('H250R7_N日原價證據'))
@@ -97,7 +103,8 @@ def saved_nday(row,n,now=None):
 def verified_frame(df,now=None):
     """Read-only official sample view; preserve original data/legacy statistics."""
     now=now or datetime.now(TZ);out=pd.DataFrame(index=df.index);rows=df.to_dict('records')
-    for n,c in zip(PERIODS,COLS):out[c]=pd.Series([saved_nday(r,n,now) for r in rows],index=df.index,dtype=float)
+    ids=Counter(text(r.get('record_id')) for r in rows)
+    for n,c in zip(PERIODS,COLS):out[c]=pd.Series([saved_nday(r,n,now) if text(r.get('record_id')) and ids[text(r.get('record_id'))]==1 else None for r in rows],index=df.index,dtype=float)
     return out
 
 def summary_frame(df):
@@ -109,9 +116,11 @@ def summary_frame(df):
 def render_summary(st,df):
     st.caption('H250-R9｜官方原價 N 日證據統計（非含息／非成交；以已保存身分及公式證據核對，非即時重抓）。舊績效保留供比較，不作正式樣本。')
     st.dataframe(summary_frame(df),hide_index=True,use_container_width=True)
-    from godpick_h250r10_recovery import diagnostics_table, queue_from_rows, diagnostic_details
-    st.caption("H250-R10｜歷史缺口診斷（已保存狀態，非即時全數核實；不影響原始歷史資料）。")
+    from godpick_h250r10_recovery import diagnostics_table, queue_from_rows, diagnostic_details, period_summary
+    st.caption("H250-R13｜歷史缺口診斷（已保存狀態，非即時全數核實；R13 已鑑識的 N 日樣本僅統計已核實期間，不影響原始歷史資料）。")
     st.dataframe(diagnostics_table(df),hide_index=True,use_container_width=True)
+    st.caption("R13｜各成熟期間保存證據分類；總筆數含未到期及待證，不以歷史總數直接當勝率母體。")
+    st.dataframe(period_summary(df),hide_index=True,use_container_width=True)
     with st.expander("歷史身分與行情待證明細",expanded=False):
         detail=diagnostic_details(df)
         st.dataframe(detail,hide_index=True,use_container_width=True)

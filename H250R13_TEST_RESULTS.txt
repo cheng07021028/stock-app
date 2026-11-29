@@ -1,0 +1,94 @@
+R13 新增專項 12 項；含 R6/R7/R8/R9/R10/R12 的聚焦測試 137 passed。
+Python 編譯 869/869。
+擴大回歸：
+
+FAILED tests/test_h247_source_contract.py::test_english_row_original_parser_and_readback - ValueError: 官方欄位缺失或重複，禁止猜測：證券代號/股票代號/SecuritiesCode/代號；TDCC實際欄名：Date、SecuritiesCompanyCode、CompanyName、Foreign Investors include Mainland Area Invest、ForeignInvestorsInclude MainlandAreaInvestors-、SecuritiesInvestmentTrustCompanies-Difference、TotalDifference
+FAILED tests/test_h247_source_contract.py::test_h221_keeps_5day_gate - AssertionError: assert ([] == ['2026-11-26']
+  
+  Right contains one more item: '2026-11-26'
+  
+  Full diff:
+  + []
+  - [
+  -     '2026-11-26',
+  - ])
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_46_selected_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_47_empty_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_49_same_slot_limit - AssertionError: Lists differ: ['stock_master', 'macro_full'] != ['macro_full']
+
+First differing element 0:
+'stock_master'
+'macro_full'
+
+First list contains 1 additional elements.
+First extra element 1:
+'macro_full'
+
+- ['stock_master', 'macro_full']
++ ['macro_full']
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_50_invalid_force_combination - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_51_preview_matches_retry_candidates - AssertionError: Lists differ: [] != ['stock_master']
+
+Second list contains 1 additional elements.
+First extra element 0:
+'stock_master'
+
+- []
++ ['stock_master']
+FAILED tests/test_h250r3_table_guard.py::test_real_streamlit_native - AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+8 failed, 352 passed, 6 skipped in 6.05s
+
+R12 同套基準（未加入 R13 新增測試）:
+
+FAILED tests/test_h247_source_contract.py::test_english_row_original_parser_and_readback - ValueError: 官方欄位缺失或重複，禁止猜測：證券代號/股票代號/SecuritiesCode/代號；TDCC實際欄名：Date、SecuritiesCompanyCode、CompanyName、Foreign Investors include Mainland Area Invest、ForeignInvestorsInclude MainlandAreaInvestors-、SecuritiesInvestmentTrustCompanies-Difference、TotalDifference
+FAILED tests/test_h247_source_contract.py::test_h221_keeps_5day_gate - AssertionError: assert ([] == ['2026-11-26']
+  
+  Right contains one more item: '2026-11-26'
+  
+  Full diff:
+  + []
+  - [
+  -     '2026-11-26',
+  - ])
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_46_selected_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_47_empty_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_49_same_slot_limit - AssertionError: Lists differ: ['stock_master', 'macro_full'] != ['macro_full']
+
+First differing element 0:
+'stock_master'
+'macro_full'
+
+First list contains 1 additional elements.
+First extra element 1:
+'macro_full'
+
+- ['stock_master', 'macro_full']
++ ['macro_full']
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_50_invalid_force_combination - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_51_preview_matches_retry_candidates - AssertionError: Lists differ: [] != ['stock_master']
+
+Second list contains 1 additional elements.
+First extra element 0:
+'stock_master'
+
+- []
++ ['stock_master']
+FAILED tests/test_h250r3_table_guard.py::test_real_streamlit_native - AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+8 failed, 340 passed, 6 skipped in 6.12s
+
+唯讀本地舊資料演練（未查詢還原行情，僅記憶體套用）:
+LOCAL RECORDS ONLY 1796
+latest 2026-11-27 symbols 2375 elapsed 4.84
+recommend_list_performance patches 1766 stats {"CLOSED_PUBLICATION_RESOLVED": 142, "OFFICIAL_MARKET_RESOLVED": 587, "READY": 1744, "IDENTITY_PENDING": 30, "QUOTE_PENDING": 22, "DEFERRED": 0, "ADJUSTED_NO_PROOF": 1744, "ADJUSTED_SYMBOLS_ATTEMPTED": 0, "ADJUSTED_PROVIDER_DEFERRED": 1744, "ADJUSTED_PENDING": 1744, "ADJUSTED_ATTEMPTS_PLANNED": 0, "METRICS_PLANNED": 1744, "DIAGNOSTICS_PLANNED": 1766} gaps {"DUPLICATE_RECORD_ID": 30, "MISSING_OR_INVALID_RECOMMEND_DATE": 6, "MISSING_ANCHOR_QUOTE:TPEX:2026-06": 3, "STOCK_QUOTE_MISSING:TPEX:2026-11": 10, "MISSING_ANCHOR_QUOTE:TPEX:2026-07": 8, "MISSING_ANCHOR_QUOTE:TPEX:2026-05": 1} elapsed 0.21
+recommend_list_n_day patches 1766 stats {"CLOSED_PUBLICATION_RESOLVED": 142, "OFFICIAL_MARKET_RESOLVED": 587, "READY": 1752, "IDENTITY_PENDING": 30, "QUOTE_PENDING": 14, "DEFERRED": 0, "ADJUSTED_SYMBOLS_ATTEMPTED": 0, "ADJUSTED_ATTEMPTS_PLANNED": 0, "METRICS_PLANNED": 1754, "DIAGNOSTICS_PLANNED": 1766} gaps {"DUPLICATE_RECORD_ID": 30, "MISSING_OR_INVALID_RECOMMEND_DATE": 6, "MISSING_ANCHOR_QUOTE:TPEX:2026-06": 3, "STOCK_QUOTE_MISSING:TPEX:2026-05": 2, "MISSING_ANCHOR_QUOTE:TPEX:2026-07": 8, "MISSING_ANCHOR_QUOTE:TPEX:2026-05": 1} elapsed 1.42
+recommend_list_hits patches 1766 stats {"CLOSED_PUBLICATION_RESOLVED": 142, "OFFICIAL_MARKET_RESOLVED": 587, "READY": 1718, "QUOTE_PENDING": 48, "IDENTITY_PENDING": 30, "DEFERRED": 0, "ADJUSTED_SYMBOLS_ATTEMPTED": 0, "ADJUSTED_ATTEMPTS_PLANNED": 0, "METRICS_PLANNED": 1718, "DIAGNOSTICS_PLANNED": 1766} gaps {"STOCK_QUOTE_MISSING:TWSE:2026-08": 5, "STOCK_QUOTE_MISSING:TWSE:2026-10": 3, "STOCK_QUOTE_MISSING:TWSE:2026-09": 3, "DUPLICATE_RECORD_ID": 30, "MISSING_OR_INVALID_RECOMMEND_DATE": 6, "STOCK_QUOTE_MISSING:TPEX:2026-07": 5, "MISSING_ANCHOR_QUOTE:TPEX:2026-06": 3, "STOCK_QUOTE_MISSING:TPEX:2026-05": 2, "STOCK_QUOTE_MISSING:TPEX:2026-09": 4, "STOCK_QUOTE_MISSING:TPEX:2026-08": 11, "STOCK_QUOTE_MISSING:TPEX:2026-10": 3, "MISSING_ANCHOR_QUOTE:TPEX:2026-07": 8, "MISSING_ANCHOR_QUOTE:TPEX:2026-05": 1} elapsed 0.41
+  期間  歷史總筆數  R13已核實  尚未到期  身分待證  行情／日曆／證據待證  未完成R13鑑識
+ T+1   1796    1754     0    30          12         0
+ T+3   1796    1752     0    30          14         0
+ T+5   1796    1752     0    30          14         0
+T+10   1796    1752     0    30          14         0
+T+20   1796    1752     0    30          14         0
+queue 884
+REPLAY recommend_list_performance 0
+REPLAY recommend_list_n_day 0
+REPLAY recommend_list_hits 0

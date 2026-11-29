@@ -430,6 +430,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         if r10:
             stats['DIAGNOSTICS_CONFIRMED']=stats.get('DIAGNOSTICS_PLANNED',0) if ok else 0
             stats['WRITE_CONFIRMED']=len(patches) if ok else 0
+            stats['ADJUSTED_ATTEMPTS_CONFIRMED']=stats.get('ADJUSTED_ATTEMPTS_PLANNED',0) if ok else 0
             stats['WORK_VERIFIED']=int(ok)
         if kind==TASKS[0]:stats['ADJUSTED_NEW_CONFIRMED']=sum(ADJ_PROOF in d for d in patches.values()) if ok else 0
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
