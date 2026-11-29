@@ -6,6 +6,7 @@ on:
     paths:
       - godpick_h206_market_gap.py
       - godpick_h208_recall_review.py
+      - godpick_h252_rotation.py
       - tools/h206_daily_review.py
       - .github/workflows/h206_market_gap.yml
   schedule:
@@ -65,4 +66,19 @@ jobs:
               f.write('覆蓋：`' + json.dumps(h.get('coverage', {}), ensure_ascii=False) + '`\n\n')
               f.write('缺口：`' + json.dumps(h.get('errors', []), ensure_ascii=False) + '`\n')
           sys.exit(0 if h.get('status') == 'RESEARCH_READY' else 2)
+          PY
+
+      - name: H252 rotation coverage acceptance
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          with open('h206_output/health.json', encoding='utf-8') as f:
+              r = json.load(f).get('h252', {})
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write('## H252 每日主流輪動驗收\n')
+              f.write('狀態：' + str(r.get('status', 'DATA_PENDING')) + '\n\n')
+              f.write('候選：' + str(r.get('candidate_count', 0)) + '\n\n')
+              f.write('覆蓋：`' + json.dumps(r.get('coverage', {}), ensure_ascii=False) + '`\n\n')
+          sys.exit(0 if r.get('status') == 'RESEARCH_READY' else 2)
           PY
