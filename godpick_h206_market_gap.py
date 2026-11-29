@@ -139,6 +139,9 @@ def publish(root=ROOT,now=None):
     from godpick_h252_rotation import build as rotation_build, VERSION as rotation_version
     try:b['h252']=rotation_build(root,perf.stamp(b['asof']))
     except Exception as e:b['h252']={'version':rotation_version,'day':b['day'],'status':'DATA_PENDING','rows':[],'errors':[type(e).__name__+': '+str(e)[:160]],'trade_authority_changed':False}
+    from godpick_h253_resonance import build as resonance_build, VERSION as resonance_version
+    try:b['h253']=resonance_build(root,perf.stamp(b['asof']))
+    except Exception as e:b['h253']={'version':resonance_version,'day':b['day'],'status':'DATA_PENDING','rows':[],'errors':[type(e).__name__],'trade_authority_changed':False}
     if p.exists():
         old=ar._read(p)
         if perf.stamp(old['asof'])>perf.stamp(b['asof']):raise ValueError('refuse H206 rollback')
@@ -225,6 +228,12 @@ def append_sheet(wb,b,comparison=None):
     except Exception as e:
         if 'H252_每日主流研究' in wb.sheetnames:del wb['H252_每日主流研究']
         wb.create_sheet('H252_每日主流研究').append(['H252 證據待核；原報表不受影響',type(e).__name__])
+    try:
+        from godpick_h253_resonance import append as resonance_append, from_snapshot as resonance_snapshot
+        resonance_append(wb,resonance_snapshot(b,day=c.get('day','') if comparison is not None else None),compact=True)
+    except Exception as e:
+        if 'H253_抗跌籌碼研究' in wb.sheetnames:del wb['H253_抗跌籌碼研究']
+        wb.create_sheet('H253_抗跌籌碼研究').append(['H253 證據待核；原報表不受影響',type(e).__name__])
     return ws
 
 def workbook(b):
@@ -251,4 +260,8 @@ def render(root=ROOT):
         from godpick_h252_rotation import render as rotation_render
         rotation_render(b)
     except Exception as e:st.caption('H252 暫不可用：'+type(e).__name__)
+    try:
+        from godpick_h253_resonance import render as resonance_render
+        resonance_render(b)
+    except Exception as e:st.caption('H253 暫不可用：'+type(e).__name__)
     st.download_button('下載 H206／H208 市場差異 Excel',workbook(b),'H206_MarketGap.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
