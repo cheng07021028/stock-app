@@ -407,9 +407,14 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
     try:
         import godpick_h241_github_records as h
         import godpick_persistence_service as p
+        gate=getattr(h,'write_gate',None)
+        blocked=gate() if callable(gate) else ''
+        if blocked:
+            return _report(False,title+'｜'+blocked,details={'outcome':'REMOTE_PENDING','confirmed':0,'sync_messages':[blocked]},started=t)
         rows,msgs,_=h.ensure()
         if p.records_authority_verification_h240().get('status')!='VERIFIED' or not isinstance(rows,list) or not rows:
-            return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫',details={'outcome':'AUTHORITY_PENDING'},started=t)
+            safe='｜'.join(str(m)[:650] for m in msgs if 'H250R12' in str(m))
+            return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0},started=t)
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
         a=load_archive(root)
         limit=archive_limit(cfg,kind)
@@ -432,7 +437,12 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         if r10:
             details.update(execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
-        if not ok:msg+='｜遠端未確認，不計成功'
+        if not ok:
+            msg+='｜遠端未確認，不計成功'
+            if report:
+                # The scheduler persists the message, not the transient details.
+                diagnostic=getattr(report,'github_message','')
+                if 'H250R12' in diagnostic: msg+='｜'+diagnostic[:650]
         elif not patches and not pending:msg+='｜無新到期工作，正常略過'
         elif pending:msg+='｜剩餘可寫 '+str(stats.get('DEFERRED',0))+' 筆；證據缺口仍保留，不冒充全數完成'
         if gaps:msg+='｜缺口明細：'+ '、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])

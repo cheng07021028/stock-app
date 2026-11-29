@@ -1,0 +1,79 @@
+本次離線測試（兩組獨立執行）
+新增 R12 專項18項通過；合計275 passed, 9 failed, 6 skipped。
+九項失敗均在未修改的完整原始 ZIP 重現。無正式 GitHub 寫入或部署。
+868 compiled; 0 errors
+[]
+
+第一組：
+
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_46_selected_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_47_empty_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_49_same_slot_limit - AssertionError: Lists differ: ['stock_master', 'macro_full'] != ['macro_full']
+
+First differing element 0:
+'stock_master'
+'macro_full'
+
+First list contains 1 additional elements.
+First extra element 1:
+'macro_full'
+
+- ['stock_master', 'macro_full']
++ ['macro_full']
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_50_invalid_force_combination - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_51_preview_matches_retry_candidates - AssertionError: Lists differ: [] != ['stock_master']
+
+Second list contains 1 additional elements.
+First extra element 0:
+'stock_master'
+
+- []
++ ['stock_master']
+5 failed, 173 passed in 5.59s
+
+第二組：
+
+FAILED tests/test_h1533_scheduler_stall.py::test_scheduler_failure_circuit_only_when_confirmed - AssertionError: assert False
+ +  where False = <function _h1533_remote_failure at 0x7fd420eb6660>('record_latest_price', {'message': '推薦紀錄永久同步失敗', 'ok': False})
+ +    where <function _h1533_remote_failure at 0x7fd420eb6660> = scheduler._h1533_remote_failure
+FAILED tests/test_h158_scheduler_recovery.py::test_record_performance_requires_sync_remote_ack - assert ([])
+FAILED tests/test_h158_scheduler_recovery.py::test_record_performance_confirmed_success - assert (False)
+FAILED tests/test_h159_worker_truth_and_page10.py::test_page17_real_buttons_dispatch_to_worker_without_local_force - assert 'manual_job="full_refresh_and_recommend"' in '# -*- coding: utf-8 -*-\nfrom __future__ import annotations\n\ntry:\n    from app_auth import require_login\n    requ...ttings):\n        st.code(json.dumps(load_auto_scheduler_settings(), ensure_ascii=False, indent=2), language="json")\n'
+4 failed, 102 passed, 6 skipped, 871 warnings in 6.38s
+
+原始 ZIP 第一組 H248 比對：
+
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_46_selected_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_47_empty_not_all - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_49_same_slot_limit - AssertionError: Lists differ: ['stock_master', 'macro_full'] != ['macro_full']
+
+First differing element 0:
+'stock_master'
+'macro_full'
+
+First list contains 1 additional elements.
+First extra element 1:
+'macro_full'
+
+- ['stock_master', 'macro_full']
++ ['macro_full']
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_50_invalid_force_combination - TypeError: run_due_jobs() got an unexpected keyword argument 'retry_only'
+FAILED tests/test_h248_scheduler_contract.py::ActualScheduler::test_51_preview_matches_retry_candidates - AssertionError: Lists differ: [] != ['stock_master']
+
+Second list contains 1 additional elements.
+First extra element 0:
+'stock_master'
+
+- []
++ ['stock_master']
+5 failed, 46 passed in 0.21s
+
+原始 ZIP 第二組比對：
+
+FAILED tests/test_h1533_scheduler_stall.py::test_scheduler_failure_circuit_only_when_confirmed - AssertionError: assert False
+ +  where False = <function _h1533_remote_failure at 0x7fcc5e5de480>('record_latest_price', {'message': '推薦紀錄永久同步失敗', 'ok': False})
+ +    where <function _h1533_remote_failure at 0x7fcc5e5de480> = scheduler._h1533_remote_failure
+FAILED tests/test_h158_scheduler_recovery.py::test_record_performance_requires_sync_remote_ack - assert ([])
+FAILED tests/test_h158_scheduler_recovery.py::test_record_performance_confirmed_success - assert (False)
+FAILED tests/test_h159_worker_truth_and_page10.py::test_page17_real_buttons_dispatch_to_worker_without_local_force - assert 'manual_job="full_refresh_and_recommend"' in '# -*- coding: utf-8 -*-\nfrom __future__ import annotations\n\ntry:\n    from app_auth import require_login\n    requ...ttings):\n        st.code(json.dumps(load_auto_scheduler_settings(), ensure_ascii=False, indent=2), language="json")\n'
+4 failed, 102 passed, 6 skipped, 871 warnings in 6.37s

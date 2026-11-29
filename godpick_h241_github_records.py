@@ -4,11 +4,52 @@ exact parent head. Never authorize a mutation from a Firestore replica or a
 page's projected dataframe. Deletion tombstones survive subsequent writes.
 """
 from __future__ import annotations
-import base64, hashlib, json, time
+import base64, hashlib, json, time, threading
+from godpick_h162_github_auth_diagnostic import _denial_detail
 from godpick_h127_sharded_records import MODE, manifest_path, write_snapshot, load_snapshot
 import godpick_persistence_service as p
 
 DISABLED = 'H241 已停用推薦紀錄 Firestore 讀寫／備份（其他模組不變）'
+
+# R12: process-local rate-limit circuit; never store credentials or retry a stale CAS.
+_RATE_LOCK = threading.Lock()
+_RATE_UNTIL = {}
+_RATE_CODES = ('PRIMARY_RATE_LIMIT', 'SECONDARY_RATE_LIMIT', 'RATE_LIMIT')
+
+
+def _scope(cfg):
+    return tuple(str(cfg.get(k, '')) for k in ('owner', 'repo', 'branch'))
+
+
+def write_gate():
+    cfg = p.github_config()
+    if not cfg.get('token') or cfg.get('branch') != 'runtime-data':
+        return 'H250R12 PERMISSION_DENIED：Token 未設定或非 runtime-data；禁止寫入'
+    with _RATE_LOCK:
+        left = _RATE_UNTIL.get(_scope(cfg), 0) - time.monotonic()
+    if left > 0:
+        return f'H250R12 RATE_LIMIT：本程序冷卻中，至少剩餘 {int(left)+1} 秒；未送出寫入'
+    return ''
+
+
+def _http_failure(res, cfg):
+    detail = _denial_detail(res)
+    if detail.startswith(_RATE_CODES):
+        try:
+            headers = {str(k).lower(): str(v) for k,v in res.headers.items()}
+        except Exception:
+            headers = {}
+        def number(key):
+            value = headers.get(key, '')
+            return int(value) if value.isascii() and value.isdigit() and len(value)<=12 else 0
+        wait = max(60, number('retry-after'))
+        if detail.startswith('PRIMARY_RATE_LIMIT'):
+            wait = max(wait, number('x-ratelimit-reset') - time.time() + 1)
+        with _RATE_LOCK:
+            key = _scope(cfg)
+            _RATE_UNTIL[key] = max(_RATE_UNTIL.get(key, 0), time.monotonic()+wait)
+    return f'H250R12 HTTP {res.status_code}｜{detail}'
+
 
 
 def _ids(rows):
@@ -43,12 +84,12 @@ def _same(rows, head):
 def _head():
     """Read head content AND blob SHA from the SAME HTTP response."""
     cfg = p.github_config()
-    if not cfg.get('token') or cfg.get('branch') in ('', 'main', 'master', None):
+    if not cfg.get('token') or cfg.get('branch') != 'runtime-data':
         raise RuntimeError('H241 GitHub runtime-data Token／分支未設定')
     res = p.requests.get(p._github_url(p.RECORDS_STATE_FILE), headers=p._github_headers(cfg['token']),
                          params={'ref':cfg['branch'], '_':time.time_ns()}, timeout=(10,30))
     if res.status_code != 200:
-        raise RuntimeError(f'H241 GitHub 權威讀取 HTTP {res.status_code}')
+        raise RuntimeError('H241 GitHub 權威讀取｜'+_http_failure(res,cfg))
     meta = res.json()
     raw = base64.b64decode(''.join(meta['content'].split()), validate=True)
     sha = hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()
@@ -62,7 +103,10 @@ def _head():
 
 def _cas(head, sha, new):
     """One parent-specific PUT; never fetch new SHA and retry stale payload."""
+    blocked = write_gate()
+    if blocked: return False, blocked
     cfg = p.github_config()
+    failure = ''
     raw = json.dumps(new, ensure_ascii=False, separators=(',', ':')).encode()
     if len(raw) > 650_000:
         raise ValueError('H241 權威索引超過安全上限；需遷移刪除索引，未提交')
@@ -71,16 +115,21 @@ def _cas(head, sha, new):
                              json={'message':'H241 verified records mutation','branch':cfg['branch'],
                                    'sha':sha,'content':base64.b64encode(raw).decode()}, timeout=(15,60))
         status = res.status_code
+        if status not in (200,201):
+            failure = _http_failure(res,cfg)
+            if status in (401,403,429): return False, failure+'；未提交權威'
     except Exception:
         status = 0
+        failure = 'H250R12 TRANSPORT_UNCONFIRMED'
     # Read back even on ambiguous transport errors. No retry on a new parent.
     try:
         current, _ = _head()
         if p._json_hash(current) == p._json_hash(new):
             return True, 'H241 GitHub 權威已提交並回讀驗證'
-    except Exception:
-        pass
-    return False, f'H241 GitHub 提交未確認 HTTP {status}；請重新載入核對，未重試覆蓋'
+    except Exception as exc:
+        # _head may signal an explicit denial; do not echo arbitrary exception text.
+        if str(exc).startswith('H241 GitHub 權威讀取｜H250R12 HTTP '): failure += '｜'+str(exc)
+    return False, f'H241 GitHub 提交未確認 HTTP {status}｜{failure}；請重新載入核對，未重試覆蓋'
 
 
 def _put_immutable(path, body):
@@ -88,24 +137,29 @@ def _put_immutable(path, body):
     cfg = p.github_config()
     raw = json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode()
     for attempt in range(3):
+        blocked = write_gate()
+        if blocked: return False, blocked
+        failure = ''
         try:
             res = p.requests.put(p._github_url(path), headers=p._github_headers(cfg['token']),
                                  json={'message':'H241 immutable record shard','branch':cfg['branch'],
                                        'content':base64.b64encode(raw).decode()},timeout=(15,90))
             code=res.status_code
+            if code not in (200,201): failure = _http_failure(res,cfg)
         except Exception:
             code=0
+            failure = 'H250R12 TRANSPORT_UNCONFIRMED'
         if code in (200,201):
             return True, f'H241 immutable shard HTTP {code}；H127將回讀驗證'
-        if code in (401,403):
-            return False, f'H241 GitHub 寫入權限 HTTP {code}'
+        if code in (401,403,429) or 'REPOSITORY_RULE' in failure:
+            return False, failure
         check, msg = p.read_github_json(path,None)
         if check==body: return True,'H241 不確定回應後回讀一致'
         if check is not None or not any(t in str(msg).lower() for t in ('404','not found','尚未建立')):
-            return False,f'H241 immutable shard HTTP {code}｜不能確認原始物件不存在'
-        if code not in (0,409,422): break
+            return False,f'H241 immutable shard HTTP {code}｜不能確認原始物件不存在｜{failure}｜{msg}'
+        if code not in (0,409,422,500,502,503,504): break
         if attempt < 2: time.sleep(0.5*(attempt+1))
-    return False, f'H241 immutable shard HTTP {code}；未提交權威'
+    return False, f'H241 immutable shard HTTP {code}｜{failure}；未提交權威'
 
 
 def _local():
@@ -228,6 +282,8 @@ def _commit(base,head,sha,rows,removed,reason):
         if prior!=head: report.local_ok,report.local_message=_install(rows,head)
         else: report.local_ok=True; report.local_message='本機同Hash'
         return report
+    blocked = write_gate()
+    if blocked: return _blocked(blocked)
     remaining_keys={_key(r) for r in rows}
     for r in base:
         if r['record_id'] in removed:
@@ -252,7 +308,7 @@ def _commit(base,head,sha,rows,removed,reason):
         ext,msg=write_snapshot(rows,state,get_json=p.read_github_json,put_json=_put_immutable,json_safe=p._json_safe_value,record_hash_func=p._json_hash)
         if ext is None: return _blocked(msg)
     else:
-        return _blocked('H241 無法確認目標封存狀態；未提交權威')
+        return _blocked('H241 無法確認目標封存狀態；未提交權威｜'+str(manifest_msg))
     state.update(ext)
     ok,msg=_cas(head,sha,state)
     report.github_ok=bool(ok);report.github_message=msg;report.permanent_ok=bool(ok)

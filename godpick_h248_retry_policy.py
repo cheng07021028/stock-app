@@ -18,6 +18,7 @@ LABELS = {
     'SUCCESS': ('已完成','不補跑'),
     'NOT_RUN': ('尚無執行紀錄','依正式排程'),
     'AUTHORITY_CONFLICT': ('資料權威／版本衝突','先核對原始證據與權威檔'),
+    'REMOTE_RATE_LIMIT': ('GitHub API 限流','等待服務指定冷卻時間；勿連續強制執行'),
     'PERMISSION': ('權限或憑證異常','修復授權後人工確認'),
     'CODE_ENV': ('程式或相依套件異常','修正程式／執行環境'),
     'EVIDENCE_PENDING': ('官方資料／原始證據未齊','等待官方或補證流程，不重算'),
@@ -64,6 +65,12 @@ def classify(job, result, *, status=None):
     if isinstance(sync,list):msg += ' ' + ' '.join(_str(x)[:600] for x in sync[:20]).lower()
     seal=_map(d.get('h138_auto_seal')); consistent=_map(d.get('h246_consistency'))
     cs=_str(consistent.get('status')).upper(); eod=_str(seal.get('eod_status')).upper()
+    if _any(msg,('primary_rate_limit','secondary_rate_limit','rate_limit：')):
+        return _out('REMOTE_RATE_LIMIT')
+    if _any(msg,('repository_rule','sso_required','permission_denied','auth_invalid','forbidden_unclassified')):
+        return _out('PERMISSION')
+    if _any(msg,('h241_base_changed','h241_id_changed','權威檔已被','conflict：版本衝突')):
+        return _out('AUTHORITY_CONFLICT')
     if d.get('record_integrity_failure') is True or _any(msg,('權威衝突','權威未核實','權威仍為0','禁止回寫','版本回退','同id衝突','hash mismatch','payload_hash mismatch','integrity failure','原始推薦識別衝突')) or _any(cs,('CONFLICT','IDENTITY','HISTORY_FAILED','STALE_RUN')):
         return _out('AUTHORITY_CONFLICT')
     if _any(msg,('http 401','http 403','401 unauthorized','403 forbidden','invalid token','bad credentials','permission denied','resource not accessible by integration','未設定 github_token','token 未設定','token missing','權限不足','憑證失效')):

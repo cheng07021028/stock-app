@@ -828,6 +828,9 @@ def _execute_one(job:str, job_cfg:dict[str,Any], global_cfg:dict[str,Any]) -> di
         except Exception as exc: last={"ok":False,"message":f"{type(exc).__name__}: {exc}"}
         last["attempt"]=n; last["max_attempts"]=attempts
         if last.get("ok"): break
+        if job in _H1533_REMOTE_FANOUT and _r12_remote_diagnostic(last) in {"PERMISSION", "REMOTE_RATE_LIMIT", "AUTHORITY_CONFLICT", "DURABILITY_ONLY"}:
+            # Never replay a full history mutation after an unconfirmed write.
+            break
         if n<attempts:
             _touch_lock(f"{job}｜等待重試 {n+1}/{attempts}")
             time.sleep(delay)
@@ -841,6 +844,11 @@ _H1533_REMOTE_FANOUT = {
 }
 
 
+def _r12_remote_diagnostic(result):
+    from godpick_h248_retry_policy import classify
+    return classify('', result)['code']
+
+
 def _h1533_remote_failure(job: str, result: dict[str, Any]) -> bool:
     """Open a per-run circuit only for an explicit remote persistence failure.
 
@@ -850,6 +858,11 @@ def _h1533_remote_failure(job: str, result: dict[str, Any]) -> bool:
     if job not in _H1533_REMOTE_FANOUT or bool(result.get("ok")):
         return False
     message = str(result.get("message") or "")
+    if _r12_remote_diagnostic(result) in {"PERMISSION", "REMOTE_RATE_LIMIT"}:
+        details = result.get("details") if isinstance(result.get("details"), dict) else {}
+        text = message + " " + " ".join(str(x) for x in (details.get("sync_messages") or []))
+        if "H250R12" in text:
+            return True
     if not any(x in message for x in ("永久同步失敗", "同步失敗", "永久化失敗")):
         return False
     # H159: a generic failed remote confirmation may be a transient GitHub

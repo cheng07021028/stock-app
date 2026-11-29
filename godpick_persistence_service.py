@@ -752,6 +752,9 @@ def read_github_json(path_name: str, default: Any) -> tuple[Any, str]:
         if response.status_code == 404:
             return copy.deepcopy(default), f"GitHub 尚未建立：{path_name}"
         if response.status_code != 200:
+            if path_name == RECORDS_STATE_FILE or str(path_name).startswith('data/godpick_records_h127/'):
+                from godpick_h241_github_records import _http_failure
+                return copy.deepcopy(default), _http_failure(response, cfg)
             return copy.deepcopy(default), f"GitHub 讀取失敗：{path_name}｜HTTP {response.status_code}｜{response.text[:300]}"
 
         meta = response.json() if response.content else {}
