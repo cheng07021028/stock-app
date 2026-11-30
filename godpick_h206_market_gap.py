@@ -145,6 +145,9 @@ def publish(root=ROOT,now=None):
     from godpick_h254_growth import build as growth_build, VERSION as growth_version
     try:b['h254']=growth_build(root,perf.stamp(b['asof']))
     except Exception as e:b['h254']={'version':growth_version,'day':b['day'],'status':'DATA_PENDING','rows':[],'errors':[type(e).__name__],'trade_authority_changed':False}
+    from godpick_h255_counterproof import build as counterproof_build, VERSION as counterproof_version
+    try:b['h255']=counterproof_build(root,b,perf.stamp(b['asof']))
+    except Exception as e:b['h255']={'version':counterproof_version,'day':b['day'],'status':'DATA_PENDING','rows':[],'errors':[type(e).__name__],'trade_authority_changed':False}
     if p.exists():
         old=ar._read(p)
         if perf.stamp(old['asof'])>perf.stamp(b['asof']):raise ValueError('refuse H206 rollback')
@@ -202,6 +205,13 @@ def compare_export(b,*,research_day,parity,bridge,authority,trace):
             result['h208_comparison']=compare_export({'day':b['day'],'rows':b['h208']['rows']},research_day=research_day,parity=parity,bridge=bridge,authority=authority,trace=trace)
         except Exception as e:
             result['h208_comparison_error']=type(e).__name__
+    if 'h255' in b:
+        try:
+            from godpick_h255_counterproof import from_snapshot as counterproof_snapshot
+            h255=counterproof_snapshot(b,day=day)
+            if h255['rows']:
+                result['h255_comparison']=compare_export({'day':b['day'],'rows':h255['rows']},research_day=research_day,parity=parity,bridge=bridge,authority=authority,trace=trace)
+        except Exception as e:result['h255_comparison_error']=type(e).__name__
     return result
 
 def append_sheet(wb,b,comparison=None):
@@ -243,6 +253,12 @@ def append_sheet(wb,b,comparison=None):
     except Exception as e:
         if 'H254_高成長起漲研究' in wb.sheetnames:del wb['H254_高成長起漲研究']
         wb.create_sheet('H254_高成長起漲研究').append(['H254 證據待核；原報表不受影響',type(e).__name__])
+    try:
+        from godpick_h255_counterproof import append as counterproof_append, from_snapshot as counterproof_snapshot
+        counterproof_append(wb,counterproof_snapshot(b,day=c.get('day','') if comparison is not None else None),compact=True,comparison=c.get('h255_comparison'))
+    except Exception as e:
+        if 'H255_重複反證研究' in wb.sheetnames:del wb['H255_重複反證研究']
+        wb.create_sheet('H255_重複反證研究').append(['H255 證據待核；原報表不受影響',type(e).__name__])
     return ws
 
 def workbook(b):
@@ -277,4 +293,8 @@ def render(root=ROOT):
         from godpick_h254_growth import render as growth_render
         growth_render(b)
     except Exception as e:st.caption('H254 暫不可用：'+type(e).__name__)
+    try:
+        from godpick_h255_counterproof import render as counterproof_render
+        counterproof_render(b)
+    except Exception as e:st.caption('H255 暫不可用：'+type(e).__name__)
     st.download_button('下載 H206／H208 市場差異 Excel',workbook(b),'H206_MarketGap.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
