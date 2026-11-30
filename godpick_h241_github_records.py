@@ -279,8 +279,13 @@ def _commit(base,head,sha,rows,removed,reason):
         report.github_ok=True; report.permanent_ok=True
         report.github_message='H241 現行GitHub同Hash；無需重傳'
         prior,_,_=p.read_local_json(p.RECORDS_STATE_FILE,{})
-        if prior!=head: report.local_ok,report.local_message=_install(rows,head)
-        else: report.local_ok=True; report.local_message='本機同Hash'
+        manifest,_,_=p.read_local_json(p.RECORDS_MANIFEST_FILE,{})
+        if (prior!=head or not isinstance(manifest,dict) or
+                manifest.get('payload_hash')!=head['payload_hash'] or manifest.get('count')!=len(rows)):
+            report.local_ok,report.local_message=_install(rows,head)
+        else:
+            report.local_ok=True; report.local_message='本機同Hash'
+            p._h240_status(rows,status='VERIFIED',source='H241 GitHub 同Hash',head=head)
         return report
     blocked = write_gate()
     if blocked: return _blocked(blocked)
@@ -352,6 +357,41 @@ def sync(payload, reason='explicit record sync', expected_authority_signature=''
                 raise ValueError('H241 修改既有紀錄必須提供原始權威簽章；請重新載入')
             return _commit(base,head,sha,rows,set(),reason)
         except Exception as exc: return _blocked(exc)
+
+
+def sync_page08_labels(view, *, expected_authority_signature):
+    """Explicit Page08 save: only the computed mode label is a new change.
+
+    The normalized display frame is NOT a complete canonical record. Never
+    republish inferred identity, prices, timestamps, or default display fields.
+    Keep the exact ID set and original revision; no implicit add/delete/rebase.
+    """
+    with p._RECORDS_LOCAL_LOCK, p._RECORDS_GITHUB_UPLOAD_LOCK:
+        try:
+            if not expected_authority_signature:
+                raise ValueError('H258R3 缺少原始權威簽章；請重新載入')
+            base, head, sha = _base(expected_authority_signature)
+            if not isinstance(view, p.pd.DataFrame) or any(
+                list(view.columns).count(c) != 1 for c in ('record_id', '模式績效標籤')
+            ):
+                raise ValueError('H258R3 儲存表缺少唯一 ID 或模式績效標籤欄；請重新載入')
+            labels = {}
+            for rid, label in view[['record_id', '模式績效標籤']].itertuples(index=False, name=None):
+                if not isinstance(rid, str) or not rid.strip() or rid in labels:
+                    raise ValueError('H258R3 顯示表 ID 缺漏或重複；未保存')
+                if not isinstance(label, str):
+                    raise ValueError('H258R3 模式績效標籤格式異常；未保存')
+                labels[rid] = label
+            old_ids = set(_ids(base))
+            if set(labels) != old_ids:
+                raise ValueError(f'H258R3 顯示表與GitHub權威ID不符：權威 {len(base)} 筆、顯示 {len(labels)} 筆、缺少 {len(old_ids-set(labels))} 筆、新增 {len(set(labels)-old_ids)} 筆；未保存，請重新載入')
+            # Blank display labels must not erase prior canonical data.
+            rows = [dict(r, 模式績效標籤=labels[r['record_id']])
+                    if labels[r['record_id']].strip() and labels[r['record_id']] != r.get('模式績效標籤') else r
+                    for r in base]
+            return _commit(base, head, sha, rows, set(), 'H258R3 Page08 explicit mode labels sync')
+        except Exception as exc:
+            return _blocked(exc)
 
 
 def upsert(upsert_rows, *, reason='record authority upsert', require_remote_confirm=False):

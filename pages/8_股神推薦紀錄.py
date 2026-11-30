@@ -2320,19 +2320,27 @@ def _write_records_to_firestore(df: pd.DataFrame) -> tuple[bool, str]:
     return False, "H241 推薦紀錄 Firestore 已停用"
 
 
-def _save_records_dual(df: pd.DataFrame, *, require_remote_confirm: bool = False) -> bool:
+def _save_records_dual(df: pd.DataFrame, *, require_remote_confirm: bool = False, explicit_labels_only: bool = False) -> bool:
+    # Never attribute a prior operation's report to a newly failed invocation.
+    st.session_state[_k("last_sync_report")] = {}
+    st.session_state[_k("last_sync_detail")] = []
+    st.session_state[_k("last_sync_failed")] = True
     clean_df = _ensure_godpick_record_columns(df)
     sync_func = save_records_sync_fast if callable(save_records_sync_fast) else save_records_permanent
-    if not callable(sync_func):
+    if not explicit_labels_only and not callable(sync_func):
         _set_status("永久紀錄服務未載入，為避免假成功，本次不寫入。", "error")
         return False
     started = time.perf_counter()
-    report = sync_func(
-        clean_df,
-        reason="page8 explicit save sync",
-        expected_authority_signature=_safe_str(st.session_state.get(_k("records_source_sig"), "")),
-        require_remote_confirm=require_remote_confirm,
-    ) if sync_func is save_records_sync_fast else sync_func(clean_df)
+    if explicit_labels_only:
+        from godpick_h241_github_records import sync_page08_labels
+        report = sync_page08_labels(clean_df, expected_authority_signature=_safe_str(st.session_state.get(_k("records_source_sig"), "")))
+    else:
+        report = sync_func(
+            clean_df,
+            reason="page8 explicit save sync",
+            expected_authority_signature=_safe_str(st.session_state.get(_k("records_source_sig"), "")),
+            require_remote_confirm=require_remote_confirm,
+        ) if sync_func is save_records_sync_fast else sync_func(clean_df)
     elapsed = time.perf_counter() - started
     try:
         current_sig_v165 = _records_local_signature()
@@ -2342,13 +2350,17 @@ def _save_records_dual(df: pd.DataFrame, *, require_remote_confirm: bool = False
         else:
             fresh_df_v174 = _load_records(force_remote=False)
             _save_state_df(fresh_df_v174)
-            st.session_state[_k("records_source_sig")] = current_sig_v165
+            st.session_state[_k("records_source_sig")] = _records_local_signature()
+            st.session_state[_k("authority_remote_check_ts_v174")] = 0.0
     except Exception:
         pass
     details = report.messages()
     st.session_state[_k("last_sync_detail")] = details
     st.session_state[_k("last_sync_report")] = report.to_dict()
-    st.session_state[_k("last_sync_failed")] = not bool(report.permanent_ok and report.local_ok)
+    st.session_state[_k("last_sync_failed")] = not bool(report.permanent_ok and report.local_ok and report.github_ok)
+    if explicit_labels_only and not (report.permanent_ok and report.local_ok and report.github_ok):
+        _set_status("H258R3 儲存同步未完成；請查看本次同步明細。", "warning" if report.github_ok else "error")
+        return False
 
     source_state = (
         f"本機{'成功' if report.local_ok else '失敗'}、"
@@ -6495,9 +6507,12 @@ def main():
             try:
                 latest_df = _get_state_df()
                 latest_df = _apply_mode_labels(latest_df)
-                _save_state_df(latest_df)
-                ok = _save_records_dual(latest_df)
+                ok = _save_records_dual(latest_df, require_remote_confirm=True, explicit_labels_only=True)
                 report = st.session_state.get(_k("last_sync_report"), {}) or {}
+                if ok:
+                    # Read the actual committed canonical snapshot, not the submitted projection.
+                    _save_state_df(_load_records(force_remote=False))
+                latest_df = _get_state_df()
                 source_summary = (
                     f"本機{'✓' if report.get('local_ok') else '✗'} / "
                     f"GitHub{'✓' if report.get('github_ok') else ('背景中' if report.get('github_pending') else '✗')} / "
@@ -6507,6 +6522,13 @@ def main():
                     f"儲存同步{'成功' if ok else '未完成'}：目前資料 "
                     f"{len(latest_df) if latest_df is not None else 0} 筆｜{source_summary}。"
                 )
+                if not ok:
+                    reason = _safe_str(report.get("github_message") or report.get("local_message"))
+                    if reason:
+                        msg += "｜本次原因：" + reason[:450]
+                    msg += "｜同Hash讀取核實不等於本次寫入成功；請查看同步明細。"
+                elif report.get("github_message"):
+                    msg += "｜" + _safe_str(report.get("github_message"))[:300]
                 _set_status(msg, "success" if ok else "error")
                 _add_action_result("儲存同步", bool(ok), msg, "\n".join(st.session_state.get(_k("last_sync_detail"), [])))
             except Exception as e:
