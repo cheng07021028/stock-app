@@ -8,6 +8,7 @@ on:
       - godpick_h208_recall_review.py
       - godpick_h252_rotation.py
       - godpick_h253_resonance.py
+      - godpick_h254_growth.py
       - tools/h206_daily_review.py
       - .github/workflows/h206_market_gap.yml
   schedule:
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'pandas==2.3.3' 'numpy>=1.26,<3' 'requests>=2.31,<3' 'openpyxl>=3.1.2,<4'
+      - run: python -m pip install 'pandas==2.3.3' 'numpy>=1.26,<3' 'requests>=2.31,<3' 'openpyxl>=3.1.2,<4' lxml beautifulsoup4 html5lib
       - run: python tools/h206_daily_review.py --out h206_output
       - name: Publish only public market report
         run: |
@@ -97,5 +98,20 @@ jobs:
               f.write('候選：' + str(r.get('candidate_count', 0)) + '\n\n')
               f.write('覆蓋：`' + json.dumps(r.get('coverage', {}), ensure_ascii=False) + '`\n\n')
               f.write('缺口：`' + json.dumps(r.get('errors', []), ensure_ascii=False) + '`\n')
+          sys.exit(0 if r.get('status') == 'RESEARCH_READY' else 2)
+          PY
+
+      - name: H254 growth and financial evidence acceptance
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          with open('h206_output/health.json', encoding='utf-8') as f:
+              r = json.load(f).get('h254', {})
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write('## H254 高成長財技證據驗收\n')
+              f.write('狀態：' + str(r.get('status', 'DATA_PENDING')) + '\n\n')
+              f.write('候選：' + str(r.get('candidate_count', 0)) + '\n\n')
+              f.write('覆蓋：`' + json.dumps(r.get('coverage', {}), ensure_ascii=False) + '`\n\n')
           sys.exit(0 if r.get('status') == 'RESEARCH_READY' else 2)
           PY
