@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'godpick_h190_market_archive.py'
+      - 'godpick_h258_calendar.py'
       - 'tools/h190_market_archive.py'
       - 'godpick_h212_data_recovery.py'
       - 'tools/h212_data_recovery.py'
@@ -100,6 +101,9 @@ jobs:
           REPAIR: ${{ steps.repair.outcome }}
         run: |
           python tools/h190_market_archive.py inspect
+          if ! python tools/h190_market_archive.py check-calendar; then
+            echo '::warning::H258 official calendar cutoff not verified; trackers must not claim success'
+          fi
           if [[ "$COLLECT" != success || "$REPAIR" != success ]]; then
             echo '::warning::H190/H212 partial source recovery; downstream must independently verify same-day evidence'
           fi
