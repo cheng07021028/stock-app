@@ -215,6 +215,9 @@ def save_calendar(root,payload):
     p=_verify(payload); path=Path(root)/'calendar'/(p['month']+'.json')
     if path.exists():
         old=_read(path)
+        if datetime.fromisoformat(p['observed_at'])<datetime.fromisoformat(old['observed_at']):
+            if old['days']==p['days']: return False
+            raise ValueError('calendar observation went backwards')
         if not set(old['days']).issubset(p['days']): raise ValueError('calendar revision conflict')
         if old['days']==p['days']:
             old_obs=datetime.fromisoformat(old['observed_at']).astimezone(TZ)
@@ -244,7 +247,7 @@ def collect(root=ROOT, *, http=None, now=None, budget=24, target=250, timeout=12
         import requests
         http=requests.Session()
     if not 1<=budget<=60 or not 85<=target<=250: raise ValueError('invalid budget or target')
-    now=(now or datetime.now(TZ)).astimezone(TZ); end=now.date() if now.time()>=clock(18,15) else now.date()-timedelta(days=1)
+    live=now is None; now=(now or datetime.now(TZ)).astimezone(TZ); end=now.date() if now.time()>=clock(18,15) else now.date()-timedelta(days=1)
     start=end-timedelta(days=430); root=Path(root); observed=now.isoformat(timespec='seconds')
     errors={}; days=set(); months_missing=[]; requests=0
     for month in reversed(list(_months(start,end))):
@@ -253,7 +256,11 @@ def collect(root=ROOT, *, http=None, now=None, budget=24, target=250, timeout=12
             existing=_read(path) if path.is_file() else None
             if existing is None or month==end.isoformat()[:7] or existing['observed_at'][:7]<=month:
                 requests+=1
-                try: save_calendar(root,parse_calendar(_get(http,CAL_URL,{'date':month.replace('-','')+'01','response':'json'},timeout),month,observed_at=observed))
+                try:
+                    from godpick_h258_calendar import record
+                    raw=_get(http,CAL_URL,{'date':month.replace('-','')+'01','response':'json'},timeout)
+                    save_obs=(datetime.now(TZ) if live else now).isoformat(timespec='seconds')
+                    record(root,parse_calendar(raw,month,observed_at=save_obs))
                 finally: time.sleep(pause)
             days.update(_read(path)['days'])
         except Exception as e:
@@ -321,7 +328,8 @@ def collect_session(root=ROOT, *, http=None, now=None, timeout=12, pause=1.2):
         health['requests']+=1
         raw=_get(http,CAL_URL,{'date':month.replace('-','')+'01','response':'json'},timeout)
         obs=observation();payload=parse_calendar(raw,month,observed_at=obs)
-        save_calendar(root,payload)
+        from godpick_h258_calendar import record
+        record(root,payload)
         v=_read(root/'calendar'/(month+'.json'));ts=datetime.fromisoformat(v['observed_at']).astimezone(TZ)
         health['calendar_confirmed']=day in v['days'] and ts.date().isoformat()==day and ts.time()>=clock(18,15)
         health['status']='CALENDAR_NO_SESSION_REVIEW' if day not in v['days'] else 'CALENDAR_PENDING'
@@ -359,7 +367,7 @@ def _invalidate(root):
 def _archive_manifest(root):
     root=Path(root)
     primary=sorted((root/'calendar').glob('*.json'))+sorted((root/'daily').glob('*/*.json.gz'))
-    all_paths=primary+sorted((root/'supplemental').glob('*/*.json.gz'))
+    all_paths=primary+sorted((root/'supplemental').glob('*/*.json.gz'))+sorted((root/'calendar_checks').glob('*.json'))
     signature=[]
     for p in all_paths:
         st=p.stat()
@@ -385,7 +393,7 @@ def _index(root,asof=None):
                 if v.get('version')!=VERSION: raise ValueError('unknown schema')
                 if p.parent.name=='calendar':
                     if p.stem!=v['month'] or v['source_url']!=CAL_URL: raise ValueError('calendar provenance mismatch')
-                    if v['month']<datetime.now(TZ).date().isoformat()[:7] and v['observed_at'][:7]<=v['month']:
+                    if v['month']<asof.astimezone(TZ).date().isoformat()[:7] and v['observed_at'][:7]<=v['month']:
                         raise ValueError('past month not finalized by later observation')
                     if any(_day(d)!=d or d[:7]!=v['month'] for d in v['days']): raise ValueError('invalid calendar day')
                     if not explicit or datetime.fromisoformat(v['observed_at'])<=asof:calendars[v['month']]=set(v['days'])

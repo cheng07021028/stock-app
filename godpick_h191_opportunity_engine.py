@@ -205,6 +205,9 @@ def run(root=ROOT,now=None,top=20,min_amount=20_000_000):
             health=archive._read(ar/'health.json'); obs=datetime.fromisoformat(health['observed_at']).astimezone(archive.TZ)
             ready=(health.get('version')==archive.VERSION and cutoff[:7] not in health.get('calendar_missing',[]) and 'calendar:'+cutoff[:7] not in health.get('errors',{}) and health.get('latest_calendar_session')==asof and obs<=now and obs.date()>=date.fromisoformat(cutoff) and (obs.date()>date.fromisoformat(cutoff) or obs.time()>=time(18,15)) and (date.fromisoformat(cutoff)-date.fromisoformat(asof)).days<=7)
         except (OSError,ValueError,KeyError,TypeError): pass
+    # H258: use the exact official observation receipt, without changing historical timestamps.
+    from godpick_h258_calendar import status as calendar_status
+    if not ready:ready=calendar_status(ar,now)['ready']
     # Without an authoritative holiday roster, do not certify a weekday gap.
     # Weekend research may use the last observed trading session, never relabel it.
     if date.fromisoformat(cutoff).weekday()<5 and asof!=cutoff: ready=False

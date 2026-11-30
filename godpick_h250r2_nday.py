@@ -60,7 +60,8 @@ class Calendar:
         if d not in self.dayset:
             return 'NOT_DUE' if d==self.now.date().isoformat() else 'CALENDAR_GAP'
         # A missing intervening month must not masquerade as an immature row.
-        if any(m not in self.cal for m in months(d,self.now.date().isoformat())):return 'CALENDAR_GAP'
+        from godpick_h258_calendar import cutoff
+        if any(m not in self.cal for m in months(d,cutoff(self.now).isoformat())):return 'CALENDAR_GAP'
         return 'NOT_DUE'
 
 def load_calendar(root=ROOT,now=None):

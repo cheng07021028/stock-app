@@ -79,6 +79,9 @@ def classify(job, result, *, status=None):
         return _out('PERMISSION')
     if _any(msg,('modulenotfounderror','importerror','indentationerror','syntaxerror','nameerror','找不到工作處理器','no module named','相依套件缺失')):
         return _out('CODE_ENV')
+    # H258: only pre-calculation calendar failures are safe to retry, bounded by H248.
+    if job in {'recommend_list_performance','recommend_list_n_day','recommend_list_hits'} and _any(msg,('h258_calendar_refresh_pending','h190_calendar_stale','h190_calendar_pending','h190_calendar_month_unfinalized','h190_today_calendar_not_confirmed')):
+        return _out('TRANSIENT')
     if _any(msg,('隔離待補證','缺原始推薦日期','原始推薦日期缺失','缺有效身分','缺推薦日期','缺少原始證據','待補證','evidence_pending','market_day_unverified','wait_for_h117','官方資料尚未','官方因子未對齊','官方日期未','覆蓋不足','來源日期落後','未達完整標準')) or _any(eod,('WAIT','NOT_VERIFIED','UNVERIFIED','INVALID','READ_FAILED')) or seal.get('status')=='MARKET_DAY_UNVERIFIED':
         return _out('EVIDENCE_PENDING')
     if status=='BLOCKED' and _any(msg,('前置尚未','h28最終推薦閘門等待','h155','前置未通過','前置尚未成功')):

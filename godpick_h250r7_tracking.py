@@ -71,6 +71,9 @@ def load_archive(root=ROOT,now=None):
     global _ARCHIVE
     import godpick_h190_market_archive as ar
     root=Path(root).resolve();now=now or datetime.now(TZ);path=root/'data/h190'
+    from godpick_h258_calendar import status
+    calendar_state=status(path,now)
+    if not calendar_state['ready']:raise ValueError(calendar_state['reason'])
     _,sig=ar._archive_manifest(path)
     cache_key=(str(root),now.date(),now.hour>=19,(now.hour,now.minute)>=(18,15),sig)
     if _ARCHIVE and _ARCHIVE[0]==cache_key and time.monotonic()-_ARCHIVE[1]<1800:
@@ -79,10 +82,6 @@ def load_archive(root=ROOT,now=None):
     if errors:raise ValueError('H190_ARCHIVE_ERROR '+str(errors[:3]))
     c=load_calendar(root,now)
     if not c.days or {m:set(v) for m,v in cal.items()}!=c.cal:raise ValueError('H190_CALENDAR_PENDING')
-    # Only report a completed no-work state if this month's calendar was actually observed recently.
-    month=now.date().isoformat()[:7];obs=c.observed.get(month)
-    if obs is None or obs.date()<now.date()-timedelta(days=1):raise ValueError('H190_CALENDAR_STALE')
-    if now.weekday()<5 and now.hour>=19 and obs.date()!=now.date():raise ValueError('H190_TODAY_CALENDAR_NOT_CONFIRMED')
     if ar._archive_manifest(path)[1]!=sig:raise ValueError('H190_ARCHIVE_CHANGED')
     a=Archive(c,index,markets);_ARCHIVE=(cache_key,time.monotonic(),a);return a
 
@@ -416,7 +415,20 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             safe='｜'.join(str(m)[:650] for m in msgs if 'H250R12' in str(m))
             return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0},started=t)
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
-        a=load_archive(root)
+        recovery=None
+        try:
+            a=load_archive(root)
+        except ValueError as exc:
+            reason=str(exc)
+            if reason not in ('H190_CALENDAR_STALE','H190_CALENDAR_PENDING','H190_CALENDAR_MONTH_UNFINALIZED','H190_TODAY_CALENDAR_NOT_CONFIRMED') and not (reason.startswith('H190_ARCHIVE_ERROR') and 'past month not finalized' in reason):raise
+            from godpick_h258_calendar import refresh
+            recovery=refresh(root)
+            try:
+                a=load_archive(root)
+            except ValueError as retry_exc:
+                retry_reason=str(retry_exc)
+                if retry_reason not in ('H190_CALENDAR_STALE','H190_CALENDAR_PENDING','H190_CALENDAR_MONTH_UNFINALIZED','H190_TODAY_CALENDAR_NOT_CONFIRMED') and not (retry_reason.startswith('H190_ARCHIVE_ERROR') and 'past month not finalized' in retry_reason and 'digest mismatch' not in retry_reason):raise
+                return _report(False,title+'｜H258_CALENDAR_REFRESH_PENDING｜'+str(retry_exc)[:180]+'｜'+str(recovery.get('refresh',''))+'；未確認不算成功',details={'outcome':'CALENDAR_PENDING','confirmed':0,'calendar_recovery':recovery},started=t)
         limit=archive_limit(cfg,kind)
         if r10:
             from godpick_h250r10_recovery import plan as plan_r10, FIELDS
@@ -446,6 +458,9 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 if 'H250R12' in diagnostic: msg+='｜'+diagnostic[:650]
         elif not patches and not pending:msg+='｜無新到期工作，正常略過'
         elif pending:msg+='｜剩餘可寫 '+str(stats.get('DEFERRED',0))+' 筆；證據缺口仍保留，不冒充全數完成'
+        if recovery is not None:
+            details['calendar_recovery']=recovery
+            msg+='｜H258 日曆重新核實；'+('行情仍有待證' if recovery.get('errors') else '官方查詢完成')
         if gaps:msg+='｜缺口明細：'+ '、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
         result=_report(ok,msg,details=details,changed_files=['godpick_records.json'] if ok and patches else [],started=t,warning=bool(ok and pending))
         # Continue only when a successful adjusted repair made measurable progress
