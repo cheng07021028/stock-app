@@ -9,6 +9,7 @@ on:
       - godpick_h252_rotation.py
       - godpick_h253_resonance.py
       - godpick_h254_growth.py
+      - godpick_h255_counterproof.py
       - tools/h206_daily_review.py
       - .github/workflows/h206_market_gap.yml
   schedule:
@@ -115,3 +116,17 @@ jobs:
               f.write('覆蓋：`' + json.dumps(r.get('coverage', {}), ensure_ascii=False) + '`\n\n')
           sys.exit(0 if r.get('status') == 'RESEARCH_READY' else 2)
           PY
+
+      - name: H255 repeat and counterproof evidence acceptance
+        if: always()
+        run: |
+          python - <<'PY2'
+          import json, os, sys
+          with open('h206_output/health.json', encoding='utf-8') as f:
+              r = json.load(f).get('h255', {})
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write('## H255 重複與反證驗收\n')
+              for k in ('status','counts','history','coverage','errors'):
+                  f.write(k + ': `' + json.dumps(r.get(k), ensure_ascii=False) + '`\n\n')
+          sys.exit(0 if r.get('status') == 'RESEARCH_READY' else 2)
+          PY2
