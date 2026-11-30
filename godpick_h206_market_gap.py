@@ -151,6 +151,14 @@ def publish(root=ROOT,now=None):
     from godpick_h256_risk_review import build as risk_build, pending as risk_pending
     try:b['h256']=risk_build(root,b,perf.stamp(b['asof']))
     except Exception as e:b['h256']=risk_pending(b['day'],b['asof'],type(e).__name__)
+    from godpick_h251_shadow_learning import run as shadow_run
+    from godpick_h257_decision import build as decision_build, pending as decision_pending
+    try:
+        review=shadow_run(root,perf.stamp(b['asof']))
+        b['h251_summary']={k:v for k,v in review.items() if k not in ('reviews','windows')}
+    except Exception as e:b['h251_summary']={'status':'DATA_PENDING','errors':[type(e).__name__]}
+    try:b['h257']=decision_build(root,b,perf.stamp(b['asof']))
+    except Exception as e:b['h257']=decision_pending(b['day'],b['asof'],type(e).__name__)
     if p.exists():
         old=ar._read(p)
         if perf.stamp(old['asof'])>perf.stamp(b['asof']):raise ValueError('refuse H206 rollback')
@@ -215,6 +223,13 @@ def compare_export(b,*,research_day,parity,bridge,authority,trace):
             if h255['rows']:
                 result['h255_comparison']=compare_export({'day':b['day'],'rows':h255['rows']},research_day=research_day,parity=parity,bridge=bridge,authority=authority,trace=trace)
         except Exception as e:result['h255_comparison_error']=type(e).__name__
+    if 'h257' in b:
+        try:
+            from godpick_h257_decision import from_snapshot as decision_snapshot
+            h257=decision_snapshot(b,day=day)
+            if h257['rows']:
+                result['h257_comparison']=compare_export({'day':b['day'],'rows':h257['rows']},research_day=research_day,parity=parity,bridge=bridge,authority=authority,trace=trace)
+        except Exception as e:result['h257_comparison_error']=type(e).__name__
     return result
 
 def append_sheet(wb,b,comparison=None):
@@ -262,6 +277,12 @@ def append_sheet(wb,b,comparison=None):
     except Exception as e:
         if 'H255_重複反證研究' in wb.sheetnames:del wb['H255_重複反證研究']
         wb.create_sheet('H255_重複反證研究').append(['H255 證據待核；原報表不受影響',type(e).__name__])
+    try:
+        from godpick_h257_decision import append as decision_append, from_snapshot as decision_snapshot
+        decision_append(wb,decision_snapshot(b,day=c.get('day','') if comparison is not None else None),comparison=c.get('h257_comparison'),compact=True)
+    except Exception as e:
+        if 'H257_統一決策' in wb.sheetnames:del wb['H257_統一決策']
+        wb.create_sheet('H257_統一決策').append(['H257 證據待核；原報表不受影響',type(e).__name__])
     return ws
 
 def workbook(b):
@@ -277,6 +298,10 @@ def render(root=ROOT):
     now=datetime.now(ar.TZ);cutoff=now.date() if now.time()>=time(18,15) else now.date()-timedelta(days=1)
     while cutoff.weekday()>=5:cutoff-=timedelta(days=1)
     if b['status']!='MARKET_READY' or b['day']!=cutoff.isoformat():st.warning('部分／歷史快照；不可外推全市場或當作最新推薦。')
+    try:
+        from godpick_h257_decision import render as decision_render
+        decision_render(b)
+    except Exception as e:st.caption('H257 暫不可用：'+type(e).__name__)
     st.dataframe(pd.DataFrame(b['rows']),hide_index=True,use_container_width=True)
     with st.expander('來源覆蓋率及前日研究命中'):st.json({'coverage':b['coverage'],'prior_research':b['prior_research'],'joint_research':b.get('joint_research',{}),'errors':b['errors']})
     st.caption('本輪實際 H126 及漏選原因：請看第7頁當輪主管 Excel 的 H206 工作表。')
