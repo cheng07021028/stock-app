@@ -13,8 +13,8 @@
       "sha256": "cc0d3ecc0688af8fdb0da200ca251534f4030a4018e642855531059bf22bccdf"
     },
     ".github/workflows/h250_acceptance.yml": {
-      "git_blob": "24f0ceff539e19c6b5bc5d5704b87fc5812036ae",
-      "sha256": "2c961b9904860805b59ae69d5ee5ec2bcf22ca87d4abb4091f43696917b00ed4"
+      "git_blob": "a9eab4616838c9c7753c64eab7bb3e6a9991e1b7",
+      "sha256": "c3afaee2072dc1e2d2874a8c04a5f33fe946dc9874e8d95e1a5f36c6c3bf8552"
     },
     "godpick_auto_scheduler.py": {
       "git_blob": "57c95f0f476452832fe22718c964ecf961757167",
@@ -88,9 +88,13 @@
       "git_blob": "74d5f374eda224cfdceea53680cb3cc7b77abc2c",
       "sha256": "f0cbb977ba463453b5b340d209fe0b008cf74d787376ae8e4316ec93c050cd91"
     },
+    "godpick_h250r5_manual.py": {
+      "git_blob": "dc97ec45415dc8e30caacba621d69ca0ba1e59ee",
+      "sha256": "1df8814ce599a69950cd798de88c68c800605894b28812b4dd5ee2c7a3981996"
+    },
     "godpick_h250r6_monitor.py": {
-      "git_blob": "cc5ee075568b526a978e7c0f6e294f4dfdd61e11",
-      "sha256": "831baa26b4f94d31d75f3f5da9bf210198c580cfa65226655d3702ca109805f8"
+      "git_blob": "48eb59217a422c03d0770add4e0486919fda13be",
+      "sha256": "85d493385b2561469dbe1a82f1923cfbcf21ddb94993564b99dbac80ecc6acdc"
     },
     "godpick_h250r7_tracking.py": {
       "git_blob": "f0a3a7a85d1350fbf34aaae9b7f6a0887f2e9838",
@@ -220,6 +224,10 @@
       "git_blob": "72a9e3abdb1f894be53f9d526717e9b3c6b2556f",
       "sha256": "68e22ca164ffd538a4fafcf6667ec7c6f57fd3a1b48e75d7a1408b9b5048ab50"
     },
+    "tests/test_h258r1_monitor.py": {
+      "git_blob": "b4c330a618ab9e837746e4ae4391486e0a3f91c6",
+      "sha256": "ad53c92f21449f8d1d8d5c88d746d7ec2a48afcf1296c00804fbb4e43f0c36fd"
+    },
     "tools/h159_manual_verdict.py": {
       "git_blob": "0876a7d9d26f5b5acb988d835ea1d4e4c9914686",
       "sha256": "1df2d84adf413522c3946025c41f7fa23af7b291ccedd2d2c28809736f51c2ac"
@@ -233,8 +241,8 @@
       "sha256": "aaa23aa1577a61a7c0171d3f136f592654c8e804c1a92b907eb2f13fa7992dcc"
     },
     "tools/h250_acceptance.py": {
-      "git_blob": "902169c339f24039e7a79cedf3c9234c9a0ee910",
-      "sha256": "dd808593ecc8ccc9d7387515924d8453496ce4faa9e63a82a2f1bc7472e5470f"
+      "git_blob": "86933b3ea3de087be24bc5025a86d15f30031a2f",
+      "sha256": "17c6d6bb86845dcf6e73ce5b098d60746987d0a9317e42bde740ddda48a5082b"
     },
     "tools/h251_review.py": {
       "git_blob": "55f0ad24ebcfcb28ef6ac5c9e90613e9afaa3570",
@@ -245,6 +253,6 @@
       "sha256": "2b91bc24ca51fa2ce772f9451d811299862c89077f14e6c9e25fd2190f769009"
     }
   },
-  "release": "V191-H258",
+  "release": "V191-H258-R1",
   "version": "V191-H250"
 }

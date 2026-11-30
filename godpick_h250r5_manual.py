@@ -88,7 +88,7 @@ def active_manual(*,token,owner,repo,http_get=None):
         runs=resp.json().get('workflow_runs')
         if not isinstance(runs,list):return None,'GitHub 回應無工作清單'
         for r in runs:
-            if r.get('status') in ACTIVE and ('| '+MODE+' |' in str(r.get('display_title') or '') or SOURCE in str(r.get('display_title') or '')):
+            if r.get('status') in ACTIVE and str(r.get('display_title') or '').startswith('Central | '+MODE+' | '):
                 rid=str(r.get('id') or '')
                 return (rid if rid.isdigit() else None),'已有手動批次排隊／執行中'
         return '', '無已辨識的同模式活動批次'
