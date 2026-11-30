@@ -148,6 +148,9 @@ def publish(root=ROOT,now=None):
     from godpick_h255_counterproof import build as counterproof_build, VERSION as counterproof_version
     try:b['h255']=counterproof_build(root,b,perf.stamp(b['asof']))
     except Exception as e:b['h255']={'version':counterproof_version,'day':b['day'],'status':'DATA_PENDING','rows':[],'errors':[type(e).__name__],'trade_authority_changed':False}
+    from godpick_h256_risk_review import build as risk_build, pending as risk_pending
+    try:b['h256']=risk_build(root,b,perf.stamp(b['asof']))
+    except Exception as e:b['h256']=risk_pending(b['day'],b['asof'],type(e).__name__)
     if p.exists():
         old=ar._read(p)
         if perf.stamp(old['asof'])>perf.stamp(b['asof']):raise ValueError('refuse H206 rollback')

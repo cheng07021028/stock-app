@@ -673,3 +673,12 @@ if st.checkbox('載入 H251 多期間策略影子驗證（唯讀）',key='h251_s
         if st.checkbox('產生 H251 影子策略 Excel',key='h251_shadow_export'):
             st.download_button('下載 H251 影子策略審查',shadow_excel(h251),'H251_ShadowLearning.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     except Exception as ex:st.error('H251 證據驗收失敗：'+type(ex).__name__)
+
+
+st.divider()
+if st.checkbox('載入 H256 隔日機率與條件風險（唯讀）',key='h256_review'):
+    try:
+        from godpick_h206_market_gap import load as h256_load
+        from godpick_h256_risk_review import render as h256_render
+        h256_render(h256_load(root))
+    except Exception as ex:st.error('H256 暫不可用：'+type(ex).__name__)
