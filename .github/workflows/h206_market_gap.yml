@@ -10,6 +10,7 @@ on:
       - godpick_h253_resonance.py
       - godpick_h254_growth.py
       - godpick_h255_counterproof.py
+      - godpick_h256_risk_review.py
       - tools/h206_daily_review.py
       - .github/workflows/h206_market_gap.yml
   schedule:
@@ -130,3 +131,18 @@ jobs:
                   f.write(k + ': `' + json.dumps(r.get(k), ensure_ascii=False) + '`\n\n')
           sys.exit(0 if r.get('status') == 'RESEARCH_READY' else 2)
           PY2
+
+      - name: H256 independent probability and risk evidence summary
+        if: always()
+        run: |
+          python - <<'PY256'
+          import json, os
+          with open('h206_output/health.json', encoding='utf-8') as f:
+              r = json.load(f).get('h256', {})
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write('## H256 隔日機率與條件風險驗收\n')
+              for k in ('status','counts','errors'):
+                  f.write(k + ': `' + json.dumps(r.get(k), ensure_ascii=False) + '`\n\n')
+          # Missing samples are a research limitation, not an infrastructure failure.
+          assert r.get('version') == 'V191-H256-RISK-REVIEW' and r.get('trade_authority_changed') is False
+          PY256
