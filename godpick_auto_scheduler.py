@@ -1047,6 +1047,18 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
         )
         if any(force_all_enabled or (not _already_done(status, _run_key(_job, _slot, force=force_all_enabled)) and _h243_due_allowed(status,_job,_slot,now,cfg)) for _slot in _slots):
             planned_order.append(_job)
+    # H258-R6: permanent actual scope, not the mutable Page17 preview.
+    _r6_request=os.environ.get('GODPICK_H249_REQUEST','') if _r5_manual and not simulate and os.environ.get('GITHUB_ACTIONS')=='true' else ''
+    _r6_store=None
+    if _r6_request:
+        from godpick_h249_queue import Store, note_force_plan, GuardError
+        try:
+            _r6_store=Store.worker()
+            note_force_plan(_r6_store,_r6_request,batch_id,list(planned_order))
+        except Exception as exc:
+            _release_lock()
+            reason=str(exc) if isinstance(exc,GuardError) else type(exc).__name__
+            return {'ok':False,'executed':[],'message':'H258-R6 永久計畫未確認；未執行工作：'+reason,'batch_id':batch_id,'manual_batch_mode':manual_batch_mode}
     _progress_total=len(planned_order)
     _progress_counts={"success":0,"warning":0,"failed":0,"blocked":0}
     _emit_progress(progress_callback,{
@@ -1147,13 +1159,16 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                             x for x in (_h158_advisory_warning, str(deps_msg or "")) if x
                         )
                 started=now_text(now) if simulate else now_text()
+                _r6_not_invoked=''
                 if not deps_ok:
+                    _r6_not_invoked='DEPENDENCY'
                     result={"ok":False,"blocked":True,"message":deps_msg,"finished_at":now_text(now) if simulate else now_text()}
                 elif _h1533_sync_breaker and job in _H1533_REMOTE_FANOUT and not simulate:
                     # A confirmed remote failure earlier this wake must not
                     # trigger four more full-history syncs and minute-long
                     # network retries. Keep the slot BLOCKED (retryable), not
                     # SUCCESS, and allow the dedicated H7 durability job.
+                    _r6_not_invoked='REMOTE_WRITE_BREAKER'
                     result={"ok":False,"blocked":True,
                         "message":f"H153.3遠端永久同步暫停：{_h1533_sync_breaker} 已失敗；本工作尚未執行，保留資料，下輪重試／使用17永久化修復。",
                         "finished_at":now_text()}
@@ -1161,8 +1176,16 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                     result={"ok":True,"simulated":True,"message":"模擬：到期且前置條件已通過，未實際執行。","finished_at":now_text(now)}
                 else:
                     from godpick_h249_queue import guarded_execute
-                    result=guarded_execute(job,slot,force_all_enabled,batch_id,status,
-                        lambda: _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled}))
+                    from godpick_h258r9_execution import observe_job
+                    def _r9_invoke():
+                        with observe_job(job,lambda e:_emit_progress(progress_callback,e)):
+                            return _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled})
+                    result=guarded_execute(job,slot,force_all_enabled,batch_id,status,_r9_invoke)
+                if _r6_request and _r6_not_invoked:
+                    from godpick_h249_queue import note_not_invoked
+                    try:note_not_invoked(_r6_store,_r6_request,batch_id,job,_r6_not_invoked)
+                    except GuardError as exc:
+                        result['message']=str(result.get('message') or '')+'｜H258-R6 未執行回執未確認：'+str(exc)
                 if _h158_advisory_warning and result.get("ok") and not simulate:
                     result["warning"] = True
                     result["message"] = str(result.get("message") or "") + "｜" + _h158_advisory_warning

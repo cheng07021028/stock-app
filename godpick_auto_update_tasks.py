@@ -52,6 +52,8 @@ def task_macro_full(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     try:
         from godpick_headless_page_loader import load_page_namespace
+        from godpick_h258r9_execution import stage
+        stage("載入大盤引擎")
         ns = load_page_namespace("pages/0_大盤走勢.py", base_dir=BASE_DIR)
         fn = ns.get("_v70_run_one_click_update_and_write")
         if not callable(fn):
@@ -62,17 +64,20 @@ def task_macro_full(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         # next-day model are also refreshed before the bridge is written.
         if callable(ns.get("_v45_write_neutral_event_cache")):
             try:
+                stage("事件安全快取")
                 eok, emsg = ns["_v45_write_neutral_event_cache"]()
                 extras["event_safety_cache"] = {"ok": bool(eok), "message": str(emsg)}
             except Exception as exc:
                 extras["event_safety_cache"] = {"ok": False, "message": str(exc)}
         if callable(ns.get("_batch_fetch_close_cache")):
             try:
+                stage("20日收盤增量補值")
                 added, messages = ns["_batch_fetch_close_cache"](today, days=20)
                 extras["close_20d_backfill"] = {"ok": True, "added": int(added or 0), "messages": list(messages or [])[-20:]}
             except Exception as exc:
                 extras["close_20d_backfill"] = {"ok": False, "message": str(exc)}
         result = fn(today)
+        stage("大盤結果驗證")
         if isinstance(result, dict):
             result["v191_extra_page0_updates"] = extras
         ok = bool(result.get("all_required_updated") and result.get("all_required_written")) if isinstance(result, dict) else False

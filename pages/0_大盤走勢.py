@@ -278,8 +278,9 @@ def _fetch_us_market_manual(target_date: date) -> tuple[int, list[str]]:
 
     added = 0
     msgs = []
-    for name, symbol in symbols.items():
-        row = _fetch_yahoo_chart(symbol, target_date, timeout=3.0)
+    from godpick_h258r9_execution import read_map
+    fetched = read_map(lambda item: _fetch_yahoo_chart(item[1], target_date, timeout=3.0), symbols.items(), workers=3)
+    for (name, symbol), row in zip(symbols.items(), fetched):
         if row.get("ok"):
             cache[ymd][name] = row
             added += 1
@@ -956,12 +957,16 @@ def _batch_fetch_close_cache(end_date: date, days: int = 20) -> tuple[int, list[
     cache = _read_cache()
     added = 0
     messages = []
-    for d in _recent_business_dates(end_date, days):
+    from godpick_h258r9_execution import read_map
+    dates = _recent_business_dates(end_date, days)
+    missing = [d for d in dates if not (isinstance(cache.get(pd.to_datetime(d).strftime("%Y%m%d")), dict) and cache[pd.to_datetime(d).strftime("%Y%m%d")].get("close") is not None)]
+    fetched = dict(zip(missing, read_map(lambda d: _fetch_twse_close(d, timeout=2.0), missing, workers=3)))
+    for d in dates:
         ymd = pd.to_datetime(d).strftime("%Y%m%d")
-        if isinstance(cache.get(ymd), dict) and cache[ymd].get("close") is not None:
+        if d not in fetched:
             messages.append(f"{ymd} 已有快取，略過")
             continue
-        row = _fetch_twse_close(d, timeout=2.0)
+        row = fetched[d]
         if row.get("ok"):
             cache[ymd] = row
             added += 1
@@ -4619,7 +4624,8 @@ def _v73_fetch_tw_night_future_reference() -> dict[str, Any]:
 def _v68_fetch_overnight_global_market() -> dict[str, Any]:
     # v73：台指期夜盤參考改用多候選 + TAIFEX 快取備援，避免 TXF=F 404 造成畫面誤判資料不足。
     tickers = {"nasdaq": ("^IXIC", "NASDAQ"), "sp500": ("^GSPC", "S&P 500"), "dow": ("^DJI", "道瓊"), "sox": ("^SOX", "費半"), "nasdaq_future": ("NQ=F", "Nasdaq Futures"), "sp500_future": ("ES=F", "S&P Futures"), "dow_future": ("YM=F", "Dow Futures"), "dxy": ("DX-Y.NYB", "美元指數 DXY"), "usdtwd": ("USDTWD=X", "美元/台幣")}
-    rows = {key: _v68_fetch_yahoo_chart(symbol, label) for key, (symbol, label) in tickers.items()}
+    from godpick_h258r9_execution import read_map
+    rows = dict(zip(tickers, read_map(lambda item: _v68_fetch_yahoo_chart(*item), tickers.values(), workers=3)))
     rows["tw_night_future"] = _v73_fetch_tw_night_future_reference()
     return {"version": "v73_overnight_global_market_taifex_fallback", "updated_at": _v68_now_str(), "source_mode": "background_cache", "items": rows, "overnight_factor": _v68_build_overnight_factor(rows)}
 
@@ -4805,6 +4811,8 @@ def _v70_run_one_click_update_and_write(target_date: date) -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
 
     def _run_step(name: str, func):
+        from godpick_h258r9_execution import stage
+        stage(name)
         t0 = time.perf_counter()
         try:
             ok, msg, data_date, source, extra = func()
@@ -5410,6 +5418,8 @@ def _fetch_twse_institutional_manual(target_date: date, timeout: float = 2.5) ->
     4. 最近可用快取。
     5. 全部失敗時回傳透明 data_guard 中性保護，避免一鍵更新卡在法人資料。
     """
+    from godpick_h258r9_execution import deadline, remaining, request_timeout
+    _r9_end = deadline(90)
     target_dt = pd.to_datetime(target_date, errors="coerce")
     if pd.isna(target_dt):
         target_dt = pd.Timestamp(_tw_now().date())
@@ -5524,8 +5534,9 @@ def _fetch_twse_institutional_manual(target_date: date, timeout: float = 2.5) ->
         day = pd.to_datetime(used_date).strftime("%Y-%m-%d")
         params = {"dataset": "TaiwanStockInstitutionalInvestorsBuySell", "start_date": day, "end_date": day}
         for url in ["https://api.finmindtrade.com/api/v4/data", "https://api.finmindtrade.com/api/v3/data"]:
+            if not remaining(_r9_end): break
             try:
-                r = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+                r = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout,_r9_end), verify=False)
                 if r.status_code != 200:
                     continue
                 rows = (r.json() or {}).get("data") or []
@@ -5558,15 +5569,17 @@ def _fetch_twse_institutional_manual(target_date: date, timeout: float = 2.5) ->
 
     tried = []
     for d in _candidate_dates(target_dt, max_days=22):
+        if not remaining(_r9_end): break
         ymd = pd.to_datetime(d).strftime("%Y%m%d")
         for url in [
             f"https://www.twse.com.tw/rwd/zh/fund/BFI82U?dayDate={ymd}&weekDate={ymd}&monthDate={ymd}&type=day&response=json",
             f"https://www.twse.com.tw/fund/BFI82U?dayDate={ymd}&weekDate={ymd}&monthDate={ymd}&type=day&response=json",
             f"https://www.twse.com.tw/rwd/zh/fund/BFI82U?date={ymd}&type=day&response=json",
         ]:
+            if not remaining(_r9_end): break
             tried.append(f"{ymd} BFI82U")
             try:
-                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout,_r9_end), verify=False)
                 if r.status_code == 200:
                     row = _parse_bfi82u(r.json(), d, "TWSE BFI82U 三大法人")
                     if row:
@@ -5582,9 +5595,10 @@ def _fetch_twse_institutional_manual(target_date: date, timeout: float = 2.5) ->
             f"https://www.twse.com.tw/fund/T86?response=json&date={ymd}&selectType=ALLBUT0999",
             f"https://www.twse.com.tw/rwd/zh/fund/T86?date={ymd}&selectType=ALL&response=json",
         ]:
+            if not remaining(_r9_end): break
             tried.append(f"{ymd} T86代理")
             try:
-                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout,_r9_end), verify=False)
                 if r.status_code == 200:
                     row = _parse_t86_proxy(r.json(), d, "TWSE T86 法人方向代理")
                     if row:
@@ -5603,6 +5617,9 @@ def _fetch_twse_institutional_manual(target_date: date, timeout: float = 2.5) ->
             try: _v29_write_source_status("法人", "success", row.get("source"), "代理", "FinMind代理成功")
             except Exception: pass
             return row
+
+    if not remaining(_r9_end):
+        return {"ok":False,"date":target_dt.isoformat(),"source":"H258-R9 法人查詢","error":"法人來源查詢時間預算已耗盡；保留舊資料，下輪補證"}
 
     cache = {}
     try:

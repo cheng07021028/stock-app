@@ -7,7 +7,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import requests
 
 MODE = 'force_enabled_jobs'
@@ -87,7 +87,9 @@ class ProgressPublisher:
         # Actions log is an independent progress channel if Contents telemetry
         # temporarily fails. Only known job IDs and numeric/status fields.
         kind=event.get('event');job=event.get('job')
-        if kind in ('run_start','run_complete') or (kind in ('job_start','job_complete') and job in self.labels):
+        from godpick_h258r9_execution import STAGES
+        if kind=='job_stage' and (job!='macro_full' or event.get('stage') not in STAGES):return
+        if kind in ('run_start','run_complete') or (kind in ('job_start','job_complete','job_stage') and job in self.labels):
             print('H258-R5 progress '+json.dumps({'event':kind,'job':job if job in self.labels else None,'status':event.get('status') if event.get('status') in RESULTS else None,'returned':event.get('completed_jobs'),'total':event.get('total_jobs')},ensure_ascii=False),flush=True)
         if not self.enabled:return
         try:
@@ -99,6 +101,10 @@ class ProgressPublisher:
             elif kind=='job_start':
                 if doc['phase']!='EXECUTING' or job not in doc['plan'] or job in rows:raise ValueError('invalid start')
                 rows[job]={'status':'RUNNING','started_at':str(event.get('started_at',''))[:40]}
+            elif kind=='job_stage':
+                if doc['phase']!='EXECUTING' or obj(rows.get(job)).get('status')!='RUNNING':return
+                if rows[job].get('stage')==event['stage']:return
+                rows[job]['stage']=event['stage'];rows[job]['stage_at']=now()
             elif kind=='job_complete':
                 if doc['phase']!='EXECUTING' or obj(rows.get(job)).get('status')!='RUNNING' or event.get('status') not in RESULTS:raise ValueError('invalid result')
                 rows[job]['status']=event['status'];rows[job]['finished_at']=str(event.get('finished_at',''))[:40]
@@ -355,13 +361,23 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             if running:
                 k=running[0];stamp=str(m['rows'][k].get('started_at') or '')
                 try:
-                    from datetime import timedelta
                     t=datetime.fromisoformat(stamp)
                     if t.tzinfo is None:t=t.replace(tzinfo=timezone(timedelta(hours=8)))
                     secs=max(0,int((datetime.now(timezone.utc)-t).total_seconds()))
                     elapsed=f'｜已執行 {secs//60} 分 {secs%60} 秒'
                 except (ValueError,TypeError):elapsed=''
                 st.info(('目前工作：' if m['state']=='in_progress' else '最後開始但未返回：')+labels.get(k,k)+elapsed)
+                from godpick_h258r9_execution import STAGES
+                stage_name=m['rows'][k].get('stage')
+                if k=='macro_full' and stage_name in STAGES:
+                    st.caption('目前子任務：'+stage_name+'｜子任務開始 '+str(m['rows'][k].get('stage_at') or '未取得'))
+                try:
+                    last=datetime.fromisoformat(str(m['updated'] or '').replace('Z','+00:00'))
+                    if last.tzinfo is None:last=last.replace(tzinfo=timezone(timedelta(hours=8)))
+                    age=max(0,int((datetime.now(timezone.utc)-last).total_seconds()))
+                    if age>=90 and m['state']=='in_progress':
+                        st.warning(f'已 {age} 秒未取得新遠端階段回報；不等於 Worker 卡死。請核對本輪 Actions 日誌的 H258-R9 worker heartbeat（每15秒）及實際子任務。')
+                except (ValueError,TypeError,NameError):pass
             total=len(m['plan']);done=m['finished'];st.progress(min(1.,done/max(1,total)),text=f'{done} / {total} 項已返回結果（非全部成功）' if snap.get('available') or m['origin']=='本輪永久計畫／回執' else f'本輪逐項結果未核實（設定預覽 {total} 項）')
             cols=st.columns(5)
             for c,(label,val) in zip(cols,[('成功',m['counts']['SUCCESS']),('警示',m['counts']['WARNING']),('失敗',m['counts']['FAILED']),('阻擋',m['counts']['BLOCKED']),('未返回',max(0,total-done))]):c.metric(label,val)
