@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 import base64
 import copy
@@ -58,10 +59,10 @@ def _default_auth_config() -> Dict[str, Any]:
 # =========================================================
 def _github_config() -> Dict[str, str]:
     return {
-        "token": _safe_str(st.secrets.get("GITHUB_TOKEN", "")),
-        "owner": _safe_str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")) or "cheng07021028",
-        "repo": _safe_str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")) or "stock-app",
-        "branch": _safe_str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) or "main",
+        "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
+        "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)) or "cheng07021028",
+        "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)) or "stock-app",
+        "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
         "path": _safe_str(st.secrets.get("AUTH_CONFIG_GITHUB_PATH", "auth_config.json")) or "auth_config.json",
     }
 
@@ -358,10 +359,10 @@ def _ensure_h150_auto_data_after_login():
                     try:
                         from godpick_h140_observability import read_remote_monitor
                         cfg = {
-                            'token': str(st.secrets.get('GITHUB_TOKEN', '') or ''),
-                            'owner': str(st.secrets.get('GITHUB_REPO_OWNER', 'cheng07021028')),
-                            'repo': str(st.secrets.get('GITHUB_REPO_NAME', 'stock-app')),
-                            'branch': str(st.secrets.get('GITHUB_RUNTIME_DATA_BRANCH', 'runtime-data')),
+                            'token': str(_r8_setting('GITHUB_TOKEN', '', st=st) or ''),
+                            'owner': str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st)),
+                            'repo': str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st)),
+                            'branch': str(_r8_setting('GITHUB_RUNTIME_DATA_BRANCH', 'runtime-data', st=st)),
                         }
                         report = read_remote_monitor(config=cfg)
                         st.session_state['h150_source_report'] = report

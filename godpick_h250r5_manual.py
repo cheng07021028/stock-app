@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """R5: exact saved enabled scope and independent manual receipts."""
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 import re
 import time
 import hashlib
@@ -107,7 +108,7 @@ def render_button(st,config,labels,dispatch):
         st.session_state['_r5_click_epoch']=time.time()
         st.session_state['_v191_h19_autocatchup_try_epoch']=time.time()
         try:
-            token=str(st.secrets.get('GITHUB_TOKEN','') or '').strip();owner=str(st.secrets.get('GITHUB_REPO_OWNER','cheng07021028') or '').strip();repo=str(st.secrets.get('GITHUB_REPO_NAME','stock-app') or '').strip();branch=str(st.secrets.get('GITHUB_CODE_BRANCH','main') or 'main').strip()
+            token=str(_r8_setting('GITHUB_TOKEN', '', st=st) or '').strip();owner=str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st) or '').strip();repo=str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st) or '').strip();branch=str(_r8_setting('GITHUB_CODE_BRANCH', 'main', st=st) or 'main').strip()
             if branch!='main':raise ValueError('中央 Worker 固定使用 main；請確認正式分支')
             active,msg=active_manual(token=token,owner=owner,repo=repo)
             if active is None:
@@ -128,7 +129,7 @@ def render_status(st,status,labels):
         rid=str(receipt.get('run_id') or '')
         st.caption('本頁最近人工派送：'+str(receipt.get('message') or '')[:300])
         if rid.isdigit():
-            owner=str(st.secrets.get('GITHUB_REPO_OWNER','cheng07021028'));repo=str(st.secrets.get('GITHUB_REPO_NAME','stock-app'))
+            owner=str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st));repo=str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st))
             if all(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',s) for s in (owner,repo)):st.caption(f'喚醒回應 Run ID：{rid}（實際認領與有效連結請以上方戰情中心為準）')
         if receipt.get('request_id'):st.caption('永久派工ID：'+str(receipt['request_id']))
     if active.get('batch_mode')==MODE:

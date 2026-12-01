@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 """
 macro_mode_bridge.py
@@ -81,10 +82,10 @@ def _ensure_macro_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 def _github_cfg() -> dict[str, str]:
     return {
-        "token": _safe_str(st.secrets.get("GITHUB_TOKEN", "")),
-        "owner": _safe_str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")),
-        "repo": _safe_str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")),
-        "branch": _safe_str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) or "main",
+        "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
+        "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)),
+        "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)),
+        "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
         "path": _safe_str(st.secrets.get("MACRO_TREND_RECORDS_GITHUB_PATH", "macro_trend_records.json")) or "macro_trend_records.json",
     }
 

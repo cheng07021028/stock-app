@@ -1,5 +1,6 @@
 
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 import base64
 import concurrent.futures
@@ -381,10 +382,10 @@ def _http_get_text(url: str, timeout: int = 30, verify: bool | None = None, head
 
 def _stock_master_config() -> dict[str, str]:
     return {
-        "token": _safe_str(st.secrets.get("GITHUB_TOKEN", "")),
-        "owner": _safe_str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")),
-        "repo": _safe_str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")),
-        "branch": _safe_str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) or "main",
+        "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
+        "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)),
+        "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)),
+        "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
         "master_path": _safe_str(st.secrets.get("STOCK_MASTER_GITHUB_PATH", "stock_master_cache.json")) or "stock_master_cache.json",
         "override_path": _safe_str(st.secrets.get("STOCK_CATEGORY_OVERRIDE_GITHUB_PATH", "stock_category_overrides.json")) or "stock_category_overrides.json",
     }

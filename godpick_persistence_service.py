@@ -653,15 +653,10 @@ def _secret(name: str, default: str = "") -> str:
     # use the same effective token after Secrets rotation. An older exported
     # environment variable may still exist and must not shadow st.secrets.
     # GitHub Actions/headless workers retain the environment-only fallback.
-    if name == "GITHUB_TOKEN":
-        try:
-            secret_token = _safe_str(st.secrets.get(name, ""))
-            if secret_token:
-                return secret_token
-        except Exception:
-            pass
-    # V186: the runtime-data branch safety guard still wins for branch keys;
-    # only the token uses Secrets-first precedence, never a code branch change.
+    if name.startswith("GITHUB_"):
+        from godpick_h258r8_credentials import setting
+        env = os.getenv(name, "")
+        return setting(name, default, st=st, environ={name: env} if env else {})
     env_value = _safe_str(os.getenv(name, ""))
     if env_value:
         return env_value

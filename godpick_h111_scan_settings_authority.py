@@ -36,18 +36,9 @@ class AuthorityResult:
 
 
 def _config(provided_secrets: Mapping[str, Any] | None = None) -> dict[str, str]:
-    data = provided_secrets
-    if data is None:
-        try:
-            import streamlit as st
-            data = st.secrets
-        except Exception:
-            data = {}
+    from godpick_h258r8_credentials import setting
     def get(name: str, default: str = "") -> str:
-        try:
-            return str(data.get(name, os.getenv(name, default)) or default).strip()
-        except Exception:
-            return str(os.getenv(name, default)).strip()
+        return setting(name, default, secrets=provided_secrets)
     return {
         "token": get("GITHUB_TOKEN"),
         "owner": get("GITHUB_REPO_OWNER", "cheng07021028"),

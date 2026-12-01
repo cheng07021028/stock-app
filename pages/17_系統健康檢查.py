@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 try:
     from app_auth import require_login
@@ -153,9 +154,9 @@ def _h168_actions_snapshot(token: str, owner: str, repo: str) -> dict:
 def _h168_get_actions_snapshot() -> dict:
     try:
         return _h168_actions_snapshot(
-            str(st.secrets.get("GITHUB_TOKEN", "") or "").strip(),
-            str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or "cheng07021028").strip(),
-            str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or "stock-app").strip(),
+            str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip(),
+            str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip(),
+            str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip(),
         )
     except Exception as exc:
         return {"available": False, "occupied": False,
@@ -693,10 +694,10 @@ if callable(load_auto_scheduler_settings):
                 st.error("H159 中央 Worker 派送服務未載入；未在 Streamlit 執行大型任務。")
                 return
             try:
-                _token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
-                _owner = str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or "cheng07021028").strip()
-                _repo = str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or "stock-app").strip()
-                _branch = str(st.secrets.get("GITHUB_CODE_BRANCH", "main") or "main").strip()
+                _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
+                _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
+                _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
+                _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
                 _ok, _msg = dispatch_auto_scheduler_wakeup(
                     token=_token, owner=_owner, repo=_repo, branch=_branch,
                     wakeup_source=wake_source, manual_job=manual_job,
@@ -737,7 +738,7 @@ if callable(load_auto_scheduler_settings):
             from godpick_h249_queue import queue_view
             if st.button("讀取最新永久派工清單", key="h250r15_queue_refresh"):
                 try:
-                    _rows,_err=queue_view(str(st.secrets.get("GITHUB_TOKEN", "") or ""),str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or ""),str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or ""))
+                    _rows,_err=queue_view(str(_r8_setting("GITHUB_TOKEN", "", st=st) or ""),str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or ""),str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or ""))
                     st.session_state["_r15_queue_snapshot"]={"rows":_rows,"error":_err,"at":time.strftime("%Y-%m-%d %H:%M:%S")}
                 except Exception as _exc:
                     st.session_state["_r15_queue_snapshot"]={"error":type(_exc).__name__}
@@ -760,10 +761,10 @@ if callable(load_auto_scheduler_settings):
         def _dispatch_page17_autocatchup() -> tuple[bool, str]:
             """Send one external wake; never run heavy 07/08 work in Streamlit UI thread."""
             try:
-                _token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
-                _owner = str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or "cheng07021028").strip()
-                _repo = str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or "stock-app").strip()
-                _branch = str(st.secrets.get("GITHUB_CODE_BRANCH", "main") or "main").strip()
+                _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
+                _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
+                _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
+                _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
             except Exception:
                 _token, _owner, _repo, _branch = "", "cheng07021028", "stock-app", "main"
             if not callable(dispatch_auto_scheduler_wakeup):
@@ -925,10 +926,10 @@ with st.sidebar:
 
     def _dispatch_h71_official_factor_worker() -> tuple[bool, str]:
         try:
-            _token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
-            _owner = str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or "cheng07021028").strip()
-            _repo = str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or "stock-app").strip()
-            _branch = str(st.secrets.get("GITHUB_CODE_BRANCH", "main") or "main").strip()
+            _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
+            _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
+            _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
+            _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
         except Exception:
             _token, _owner, _repo, _branch = "", "cheng07021028", "stock-app", "main"
         if not callable(dispatch_auto_scheduler_wakeup):
@@ -1014,10 +1015,10 @@ with st.sidebar:
             st.error("中央 worker 派送服務未載入；未進行資料更新或選股。")
             return
         try:
-            _token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
-            _owner = str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or "cheng07021028").strip()
-            _repo = str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or "stock-app").strip()
-            _branch = str(st.secrets.get("GITHUB_CODE_BRANCH", "main") or "main").strip()
+            _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
+            _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
+            _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
+            _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
             _ok, _msg = dispatch_auto_scheduler_wakeup(
                 token=_token, owner=_owner, repo=_repo, branch=_branch,
                 wakeup_source="page17_h156_" + _manual_job,

@@ -15,6 +15,7 @@ v109：專案開啟即更新 0/1 大盤走勢橋接資料。
 - 更新失敗：保留舊資料，寫入 macro_startup_status.json 顯示原因。
 """
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 import base64
 import json
@@ -193,10 +194,10 @@ def _github_config() -> Dict[str, str]:
         return {"token": "", "owner": "", "repo": "", "branch": "main"}
     try:
         return {
-            "token": _safe_str(st.secrets.get("GITHUB_TOKEN", "")),
-            "owner": _safe_str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")) or "cheng07021028",
-            "repo": _safe_str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")) or "stock-app",
-            "branch": _safe_str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) or "main",
+            "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
+            "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)) or "cheng07021028",
+            "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)) or "stock-app",
+            "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
         }
     except Exception:
         return {"token": "", "owner": "", "repo": "", "branch": "main"}

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """R6 observational progress. Never grants trading authority or changes schedule state."""
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 import base64
 import json
 import os
@@ -157,7 +158,7 @@ def snapshot(api,run,*,queue_owner=None):
 def valid_plan(p,labels):
     return isinstance(p,list) and bool(p) and all(isinstance(k,str) and k in labels for k in p) and len(set(p))==len(p) and 'godpick_recommendation' not in p[:-1]
 
-def model(snap,status,preview,labels):
+def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
     """Only identical Run+Attempt can supply progress. Preview is never actual plan."""
     snap=obj(snap);status=obj(status); rid=str(snap.get('run_id') or ''); att=str(snap.get('attempt') or ''); ident=rid+'.'+att
     plan=list(preview) if valid_plan(preview,labels) else []; origin='設定預覽'; rows={}; batch=None
@@ -171,6 +172,29 @@ def model(snap,status,preview,labels):
             results=arr(obj(b.get('validation')).get('job_results'))
             if all(isinstance(r,dict) for r in results) and [r.get('job') for r in results]==b['planned_jobs'] and all(r.get('status') in RESULTS and str(r.get('run_key') or '').startswith(r['job']+'|FORCE|') and str(r.get('run_key') or '').endswith('|'+ident) for r in results):
                 batch=b;plan=b['planned_jobs'];origin='本輪遠端終端回執';rows={r['job']:{**rows.get(r['job'],{}),**r} for r in results};break
+    # R6: exact permanent request + owner plan are an independent progress
+    # channel. Never let a queue-only receipt grant final trading/batch success.
+    q=obj(queue_row);qp=q.get('planned_jobs');qo=str(queue_owner or '')
+    qparts=qo.split('.')
+    if (q.get('mode')==MODE and q.get('owner')==qo and q.get('plan_owner')==qo
+            and len(qparts)==2 and all(number(v) for v in qparts)
+            and (not known or ident==qo) and valid_plan(qp,labels)
+            and (origin=='設定預覽' or plan==qp)):
+        if not batch:
+            plan=list(qp)
+            if origin=='設定預覽':origin='本輪永久計畫／回執'
+            for k,v in obj(q.get('jobs')).items():
+                v=obj(v)
+                if k not in plan:continue
+                prior=obj(rows.get(k)).get('status')
+                # A returned exact R6 journal can fill missing telemetry, not
+                # replace conflicting terminal data (e.g. later quality warning).
+                if prior in RESULTS:continue
+                if v.get('state')=='RETURNED' and v.get('status') in RESULTS:
+                    rows[k]={'status':v['status'],'seconds':v.get('seconds'),'finished_at':v.get('at',''),
+                             'message':{'DEPENDENCY':'前置資料未通過，未執行','REMOTE_WRITE_BREAKER':'遠端寫入安全阻擋，未執行'}.get(v.get('reason'),'永久處理器回報；非最終驗收')}
+                elif v.get('state')=='STARTED' and not prior:
+                    rows[k]={'status':'RUNNING','started_at':v.get('at',''),'message':'已開始，尚無返回證據'}
     counts={k:sum(v.get('status')==k for v in rows.values()) for k in RESULTS}; finished=sum(counts.values())
     all_ok=bool(batch and state=='completed' and snap.get('conclusion')=='success' and obj(batch.get('validation')).get('all_success') is True and counts['SUCCESS']==len(plan) and len(plan)>0 and obj(batch.get('summary')).get('executed')==len(plan) and obj(batch.get('summary')).get('success')==len(plan) and obj(batch.get('summary')).get('in_progress') is False and all(obj(batch.get('summary')).get(k)==0 for k in ('warning','failed','blocked')))
     quality_pending=bool(batch and state=='completed' and snap.get('conclusion') in ('failure','success') and finished==len(plan)>0 and counts['WARNING']>0 and counts['FAILED']==counts['BLOCKED']==0 and obj(batch.get('summary')).get('in_progress') is False and obj(batch.get('summary')).get('executed')==len(plan) and all(obj(batch.get('summary')).get(k.lower())==v for k,v in counts.items()))
@@ -178,11 +202,11 @@ def model(snap,status,preview,labels):
     elif state=='in_progress':title='執行中：'+(snap.get('phase') or ('逐項回報中' if rows else '等待本輪進度'))
     elif quality_pending:title='本輪工作皆已返回，品質證據仍待補；嚴格批次驗收未通過（非全部執行失敗）'
     elif state=='completed':title='全部工作已通過遠端驗收' if all_ok else ('批次已結束，存在警示／失敗或未取得完整遠端驗收' if snap.get('conclusion')=='success' else '批次未通過：'+str(snap.get('conclusion') or 'unknown'))
-    else:title='尚無可確認的本輪狀態'
-    return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'state':state,'batch':batch,'updated':p.get('updated_at') if origin=='本輪遠端進度' else obj(batch).get('finished_at')}
+    else:title='已取得本輪永久回執；Actions 狀態未核實' if origin=='本輪永久計畫／回執' else '尚無可確認的本輪狀態'
+    return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'state':state,'batch':batch,'updated':q.get('updated_at') if origin=='本輪永久計畫／回執' else p.get('updated_at') if origin=='本輪遠端進度' else obj(batch).get('finished_at')}
 
 def credentials(st):
-    return (str(st.secrets.get('GITHUB_TOKEN','') or '').strip(),str(st.secrets.get('GITHUB_REPO_OWNER','cheng07021028') or '').strip(),str(st.secrets.get('GITHUB_REPO_NAME','stock-app') or '').strip())
+    return (str(_r8_setting('GITHUB_TOKEN', '', st=st) or '').strip(),str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st) or '').strip(),str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st) or '').strip())
 
 def get_snapshot(st,api,run,*,queue_owner=None):
     cache=st.session_state.get('_r6_poll') or {}; t=time.monotonic()
@@ -247,7 +271,7 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R5｜手動強制執行即時戰情中心')
+        st.markdown('#### H258-R6｜手動強制執行即時戰情中心')
         try:plan=plan_enabled(config,labels)
         except Exception:plan=[]
         st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期、總開關及例行完成/冷卻紀錄；空閒 Worker 優先認領人工全更新。07固定最後且保留資料前置條件。實際計畫以Worker回報為準。')
@@ -287,7 +311,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                     rid=queue_owner.split('.')[0] if queue_owner else ''
                     snap=get_snapshot(st,api,rid,queue_owner=queue_owner) if number(rid) else {}
         except Exception as exc:probe=None;probe_msg=type(exc).__name__
-        m=model(snap,status,plan,labels)
+        m=model(snap,status,plan,labels,queue_row=queue.get('row') if queue.get('available') else None,queue_owner=queue_owner)
         if st.button('立即重新核對遠端狀態（不派工）',key='h258r1_refresh'):
             clear_poll(st);st.rerun()
         if request_id:
@@ -337,8 +361,8 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                     secs=max(0,int((datetime.now(timezone.utc)-t).total_seconds()))
                     elapsed=f'｜已執行 {secs//60} 分 {secs%60} 秒'
                 except (ValueError,TypeError):elapsed=''
-                st.info('目前工作：'+labels.get(k,k)+elapsed)
-            total=len(m['plan']);done=m['finished'];st.progress(min(1.,done/max(1,total)),text=f'{done} / {total} 項已返回結果（非全部成功）' if snap.get('available') else f'本輪逐項結果未核實（設定預覽 {total} 項）')
+                st.info(('目前工作：' if m['state']=='in_progress' else '最後開始但未返回：')+labels.get(k,k)+elapsed)
+            total=len(m['plan']);done=m['finished'];st.progress(min(1.,done/max(1,total)),text=f'{done} / {total} 項已返回結果（非全部成功）' if snap.get('available') or m['origin']=='本輪永久計畫／回執' else f'本輪逐項結果未核實（設定預覽 {total} 項）')
             cols=st.columns(5)
             for c,(label,val) in zip(cols,[('成功',m['counts']['SUCCESS']),('警示',m['counts']['WARNING']),('失敗',m['counts']['FAILED']),('阻擋',m['counts']['BLOCKED']),('未返回',max(0,total-done))]):c.metric(label,val)
             with st.expander('本次逐項工作進度與結果',expanded=True):
@@ -392,7 +416,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
         if st.button(f'🚀 手動強制執行全部已啟用工作（{len(plan)}項）',key='h250r5_force_enabled',type='primary',disabled=disabled,use_container_width=True):
             st.session_state['_r5_click_epoch']=time.time();st.session_state['_v191_h19_autocatchup_try_epoch']=time.time()
             try:
-                branch=str(st.secrets.get('GITHUB_CODE_BRANCH','main') or 'main').strip()
+                branch=str(_r8_setting('GITHUB_CODE_BRANCH', 'main', st=st) or 'main').strip()
                 if branch!='main':raise ValueError('nonmain')
                 active,msg=active_manual(token=token,owner=owner,repo=repo)
                 if active is None:st.warning('未派送：'+msg);return

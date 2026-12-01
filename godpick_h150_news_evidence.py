@@ -6,6 +6,7 @@ an individual stock catalyst. H83's scheduled/pre-recommendation refresh owns
 network updates. Freshness/source are required; no trading authorization.
 """
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
@@ -90,9 +91,9 @@ def _remote_news(bucket: int) -> list[dict]:
     try:
         import requests
         import streamlit as st
-        token=str(st.secrets.get('GITHUB_TOKEN','') or '')
-        owner=str(st.secrets.get('GITHUB_REPO_OWNER','cheng07021028'))
-        repo=str(st.secrets.get('GITHUB_REPO_NAME','stock-app'))
+        token=str(_r8_setting('GITHUB_TOKEN', '', st=st) or '')
+        owner=str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st))
+        repo=str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st))
         if not token or not all(z.replace('-','').replace('_','').replace('.','').isalnum() for z in (owner,repo)):
             return []
         uri=f'https://api.github.com/repos/{owner}/{repo}/contents/data/h150/H150_news.json'

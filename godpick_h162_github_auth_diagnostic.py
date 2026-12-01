@@ -18,51 +18,20 @@ from urllib.parse import quote
 
 import requests
 
-VERSION = "V191-H250-R11-DIAG"
+VERSION = "V191-H258-R8"
 _PROBE_PREFIX = "data/.h162_auth_probe_"
 _TIMEOUT = (3, 12)
 
 
-def _get(source: Any, key: str, default: str = "") -> str:
-    try:
-        return str((source or {}).get(key, default) or default).strip()
-    except Exception:
-        return default
-
-
 def resolve_config(*, secrets: Mapping | None = None, environ: Mapping | None = None) -> dict[str, Any]:
-    """Match Page08 H162: Secrets token wins; runtime branch env safety guard wins."""
-    if secrets is None:
-        try:
-            import streamlit as st
-            secrets = st.secrets
-        except Exception:
-            secrets = {}
-    if environ is None:
-        environ = os.environ
-    secret_token = _get(secrets, "GITHUB_TOKEN")
-    env_token = _get(environ, "GITHUB_TOKEN")
-    token = secret_token or env_token
-    source = "Streamlit Secrets" if secret_token else ("Environment" if env_token else "未設定")
-    owner = _get(environ, "GITHUB_REPO_OWNER") or _get(secrets, "GITHUB_REPO_OWNER") or "cheng07021028"
-    repo = _get(environ, "GITHUB_REPO_NAME") or _get(secrets, "GITHUB_REPO_NAME") or "stock-app"
-    branch = (_get(environ, "GITHUB_RUNTIME_DATA_BRANCH")
-              or _get(secrets, "GITHUB_RUNTIME_DATA_BRANCH")
-              or _get(environ, "GITHUB_REPO_BRANCH")
-              or _get(secrets, "GITHUB_REPO_BRANCH")
-              or "runtime-data")
-    return {
-        "token": token,
-        "source": source,
-        "owner": owner,
-        "repo": repo,
-        "branch": branch,
-        "secrets_present": bool(secret_token),
-        "env_present": bool(env_token),
-        "sources_match": bool(secret_token and env_token and secret_token == env_token)
-                         if (secret_token and env_token) else None,
-        "sources_conflict": bool(secret_token and env_token and secret_token != env_token),
-    }
+    from godpick_h258r8_credentials import resolve_token, setting
+    auth = resolve_token(secrets=secrets, environ=environ)
+    def get(name, default=""):
+        return setting(name, default, secrets=secrets, environ=environ)
+    return {**auth,
+            "owner": get("GITHUB_REPO_OWNER", "cheng07021028"),
+            "repo": get("GITHUB_REPO_NAME", "stock-app"),
+            "branch": get("GITHUB_RUNTIME_DATA_BRANCH") or get("GITHUB_REPO_BRANCH", "runtime-data")}
 
 
 def public_config(config: Mapping) -> dict[str, Any]:
@@ -74,13 +43,17 @@ def public_config(config: Mapping) -> dict[str, Any]:
         "兩處憑證不同": bool(config.get("sources_conflict")),
         "儲存庫": f"{config.get('owner', '')}/{config.get('repo', '')}",
         "資料分支": str(config.get("branch") or ""),
+        "憑證解析狀態": str(config.get("state") or ""),
+        "Secrets位置": {"root": "最上層", "github": "github 區段"}.get(config.get("secret_location"), "未找到"),
+        "Secrets讀取異常": bool(config.get("secret_access_error")),
     }
 
 
 def _valid(config: Mapping) -> tuple[bool, str]:
     token = str(config.get("token") or "")
     if not token or token in {"*", "****", "*****"}:
-        return False, "找不到有效的 GITHUB_TOKEN；請確認 Secrets 內是實際 Token，不是遮罩符號。"
+        from godpick_h258r8_credentials import diagnostic_message
+        return False, diagnostic_message(config.get("state"))
     if (not re.fullmatch(r"[a-zA-Z0-9_.-]+", str(config.get("owner") or "")) or
             not re.fullmatch(r"[a-zA-Z0-9_.-]+", str(config.get("repo") or ""))):
         return False, "儲存庫名稱格式錯誤，已停止請求。"

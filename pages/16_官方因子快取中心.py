@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 try:
     from app_auth import require_login
@@ -211,10 +212,10 @@ if not finmind_config_status().get("token_configured"):
 
 if do_central_update:
     try:
-        _token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
-        _owner = str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028") or "cheng07021028").strip()
-        _repo = str(st.secrets.get("GITHUB_REPO_NAME", "stock-app") or "stock-app").strip()
-        _branch = str(st.secrets.get("GITHUB_CODE_BRANCH", "main") or "main").strip()
+        _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
+        _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
+        _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
+        _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
     except Exception:
         _token, _owner, _repo, _branch = "", "cheng07021028", "stock-app", "main"
     if callable(dispatch_auto_scheduler_wakeup):

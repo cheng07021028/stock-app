@@ -112,10 +112,10 @@ def start_once(*, config: dict[str, Any], session: Any, http: Any = requests,
 def streamlit_login_hook(st: Any) -> dict[str, Any]:
     """Read only approved config; never print or persist the token."""
     try:
-        s = st.secrets
-        token = str(s.get('GITHUB_TOKEN', '') or '')
-        cfg = {'token': token, 'owner': str(s.get('GITHUB_REPO_OWNER', 'cheng07021028')),
-               'repo': str(s.get('GITHUB_REPO_NAME', 'stock-app')), 'branch': 'main'}
+        from godpick_h258r8_credentials import setting
+        cfg = {'token': setting('GITHUB_TOKEN', st=st),
+               'owner': setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st),
+               'repo': setting('GITHUB_REPO_NAME', 'stock-app', st=st), 'branch': 'main'}
         return start_once(config=cfg, session=st.session_state)
     except Exception:
         return {'status': 'CHECK_FAILED', 'message': '登入後資料同步檢查未完成，不影響使用'}

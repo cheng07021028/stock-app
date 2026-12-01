@@ -9,6 +9,7 @@
 
 
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 # >>> PAGE_CONFIG_ALREADY_SET_V86
 import streamlit as st
@@ -254,10 +255,10 @@ def _safe_json_write_local_config(path: Path, payload: Any) -> Tuple[bool, str]:
 
 def _management_config_github_config() -> Dict[str, str]:
     return {
-        "token": str(st.secrets.get("GITHUB_TOKEN", "")) if hasattr(st, "secrets") else "",
-        "owner": str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")) if hasattr(st, "secrets") else "cheng07021028",
-        "repo": str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")) if hasattr(st, "secrets") else "stock-app",
-        "branch": str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) if hasattr(st, "secrets") else "main",
+        "token": str(_r8_setting("GITHUB_TOKEN", "", st=st)) if hasattr(st, "secrets") else "",
+        "owner": str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)) if hasattr(st, "secrets") else "cheng07021028",
+        "repo": str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)) if hasattr(st, "secrets") else "stock-app",
+        "branch": str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) if hasattr(st, "secrets") else "main",
         "path": str(st.secrets.get("GODPICK_MANAGEMENT_UI_CONFIG_GITHUB_PATH", "godpick_management_ui_config.json")) if hasattr(st, "secrets") else "godpick_management_ui_config.json",
     }
 

@@ -1,4 +1,4 @@
-﻿
+
 
 
 
@@ -8,6 +8,7 @@
 
 
 from __future__ import annotations
+from godpick_h258r8_credentials import setting as _r8_setting
 
 import streamlit as st
 
@@ -214,10 +215,10 @@ def _clear_watchlist_cache_safely():
 # =========================================================
 def _github_config() -> dict[str, str]:
     return {
-        "token": _safe_str(st.secrets.get("GITHUB_TOKEN", "")),
-        "owner": _safe_str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")),
-        "repo": _safe_str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")),
-        "branch": _safe_str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) or "main",
+        "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
+        "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)),
+        "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)),
+        "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
         "path": _safe_str(st.secrets.get("WATCHLIST_GITHUB_PATH", "watchlist.json")) or "watchlist.json",
     }
 
@@ -310,10 +311,10 @@ def _push_watchlist_to_github(payload: dict[str, list[dict[str, str]]]) -> tuple
 
 def _godpick_records_github_config() -> dict[str, str]:
     return {
-        "token": _safe_str(st.secrets.get("GITHUB_TOKEN", "")),
-        "owner": _safe_str(st.secrets.get("GITHUB_REPO_OWNER", "cheng07021028")),
-        "repo": _safe_str(st.secrets.get("GITHUB_REPO_NAME", "stock-app")),
-        "branch": _safe_str(st.secrets.get("GITHUB_REPO_BRANCH", "main")) or "main",
+        "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
+        "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)),
+        "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)),
+        "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
         "path": _safe_str(st.secrets.get("GODPICK_RECORDS_GITHUB_PATH", "godpick_records.json")) or "godpick_records.json",
     }
 
