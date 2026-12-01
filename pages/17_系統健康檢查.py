@@ -748,7 +748,7 @@ if callable(load_auto_scheduler_settings):
                 if _r15_queue.get("rows"): st.dataframe(pd.DataFrame(_r15_queue["rows"]),hide_index=True,use_container_width=True)
                 else: st.caption("最近兩日無永久派工紀錄。")
             else: st.caption("按上方按鈕取得遠端證據；不以本機快取冒充即時狀態。")
-            st.caption("QUEUED 已受理｜CLAIMED 已認領｜EXECUTION_RECORDED 待驗證｜VERIFIED 遠端驗收通過｜INCOMPLETE 未通過｜REVIEW_REQUIRED 不明副作用待人工核對｜EXPIRED 逾期。例行工作優先；不明結果禁止盲目重跑。")
+            st.caption("QUEUED 已受理｜CLAIMED 已認領｜EXECUTION_RECORDED 待驗證｜VERIFIED 遠端驗收通過｜INCOMPLETE 未通過｜REVIEW_REQUIRED 不明副作用待人工核對｜EXPIRED 逾期。人工全啟用批次優先由下一個空閒Worker認領；其他手動模式仍維持例行優先。不明結果禁止盲目重跑。")
         from godpick_h250r5_manual import render_button as _r5_render_button
         _r5_render_button(st,_auto_cfg,AUTO_JOB_LABELS,dispatch_auto_scheduler_wakeup)
         _h159_last_dispatch = st.session_state.get("h159_worker_dispatch")

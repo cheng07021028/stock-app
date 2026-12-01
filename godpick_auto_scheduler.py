@@ -948,6 +948,15 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
             return {"ok":False,"skipped":True,"executed":[],"message":"R5 沒有已啟用工作；未執行任何項目"}
         execution_order_override=list(selected_jobs)
         strict_same_run=True
+        # H258-R5: use the saved enabled scope, but actual refresh options for
+        # this explicit full update only. No edits to persistent settings.
+        cfg=copy.deepcopy(cfg)
+        for _key,_options in {
+            'record_latest_price':{'only_active':False},
+            'record_performance':{'process_all':True,'stale_minutes':0},
+            'recommend_list_performance':{'process_all':True},
+        }.items():
+            if _key in selected_jobs:cfg['jobs'][_key].setdefault('options',{}).update(_options)
     # H156: fixed one-run order. Do not persist this override to scheduler JSON.
     if execution_order_override:
         cfg=copy.deepcopy(cfg)
@@ -1121,6 +1130,14 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                             # research run, not an infinite block. The FULL
                             # batch remains NOT all-success in its validation.
                             _h158_advisory_warning = "H159全模組非核心工作未全數成功：" + _full_msg
+                elif _r5_manual:
+                    # Never use earlier routine slot state as a manual dependency.
+                    # Explicitly configured data dependencies still need evidence
+                    # from this same batch; normally only 07 declares them.
+                    _manual_done={r.get('job'):r.get('status') for r in executed}
+                    _missing=[d for d in (job_cfg.get('dependencies') or []) if _manual_done.get(d)!='SUCCESS'] if job_cfg.get('require_dependencies',False) else []
+                    deps_ok=not _missing
+                    deps_msg='' if deps_ok else 'R5 本輪資料前置未成功：'+'、'.join(JOB_LABELS.get(d,d) for d in _missing)
                 else:
                     deps_ok,deps_msg=_dependency_check(job_cfg,status,now)
                 if deps_ok:
@@ -1145,7 +1162,7 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                 else:
                     from godpick_h249_queue import guarded_execute
                     result=guarded_execute(job,slot,force_all_enabled,batch_id,status,
-                        lambda: _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":not force_all_enabled}))
+                        lambda: _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled}))
                 if _h158_advisory_warning and result.get("ok") and not simulate:
                     result["warning"] = True
                     result["message"] = str(result.get("message") or "") + "｜" + _h158_advisory_warning

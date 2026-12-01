@@ -129,7 +129,7 @@ def render_status(st,status,labels):
         st.caption('本頁最近人工派送：'+str(receipt.get('message') or '')[:300])
         if rid.isdigit():
             owner=str(st.secrets.get('GITHUB_REPO_OWNER','cheng07021028'));repo=str(st.secrets.get('GITHUB_REPO_NAME','stock-app'))
-            if all(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',s) for s in (owner,repo)):st.markdown(f'[查看本次 GitHub Run {rid}](https://github.com/{owner}/{repo}/actions/runs/{rid})')
+            if all(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',s) for s in (owner,repo)):st.caption(f'喚醒回應 Run ID：{rid}（實際認領與有效連結請以上方戰情中心為準）')
         if receipt.get('request_id'):st.caption('永久派工ID：'+str(receipt['request_id']))
     if active.get('batch_mode')==MODE:
         st.info('最近人工批次進度（遠端狀態可能延遲）：'+str(active.get('batch_id'))+'｜'+labels.get(active.get('current_job'),str(active.get('current_job') or '等待／已暫停')))
@@ -152,5 +152,5 @@ def render_status(st, status, labels):
     # Page17's existing 8-second fragment supplies the terminal authority to
     # the independent 15-second R6 panel; never modify the source object.
     st.session_state['_r6_runtime_status'] = status if isinstance(status, dict) else {}
-    st.caption('上方 H250-R6 戰情中心獨立追蹤手動 Run；本區為原有例行排程資訊。')
+    st.caption('上方 H258-R5 戰情中心獨立追蹤手動 Run；本區為原有例行排程資訊。')
     _r5_legacy_render_status(st, status, labels)

@@ -62,6 +62,15 @@ def run_worker_dispatch(manual_job: str):
 
 
 if __name__ == "__main__":
+    # Print the actual checked-out code identity, not the workflow's trigger SHA.
+    # This makes old batch results distinguishable from current deployment.
+    import hashlib, subprocess
+    try:
+        head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True,timeout=10).strip()
+    except Exception:
+        head='unavailable'
+    files={n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() if (ROOT/n).is_file() else 'missing' for n in ('godpick_h258_calendar.py','godpick_h250r7_tracking.py','godpick_h249_queue.py','godpick_auto_scheduler.py','godpick_h250r6_monitor.py')}
+    print(json.dumps({'worker_release':'V191-H258-R5','checkout_sha':head,'run_id':os.getenv('GITHUB_RUN_ID',''),'attempt':os.getenv('GITHUB_RUN_ATTEMPT',''),'source_sha256':files},ensure_ascii=False),flush=True)
     res = run_worker_dispatch(os.environ.get("GODPICK_MANUAL_JOB") or "")
     print(json.dumps({
         "ok": res.get("ok"), "message": res.get("message"),

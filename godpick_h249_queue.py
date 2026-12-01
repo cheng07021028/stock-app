@@ -3,7 +3,7 @@
 GitHub Contents CAS, fail closed. Not distributed exactly-once business commits.
 """
 from __future__ import annotations
-import base64, copy, hashlib, json, os, re, uuid, time
+import base64, copy, hashlib, json, os, re, uuid, time, random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -77,7 +77,13 @@ class Store:
         body={'branch':'runtime-data','message':'H249 durable control receipt','content':base64.b64encode(raw).decode()}
         if sha:body['sha']=sha
         r=self._request('put',self.base+'/contents/'+quote(path,safe='/'),json=body)
-        if r.status_code in (409,422):raise Conflict('H249 CAS conflict')
+        if r.status_code==409:raise Conflict('H249 CAS conflict')
+        if r.status_code==422:
+            # 422 may be validation, a ruleset or abuse protection, not CAS.
+            # Only retry if a fresh read establishes that the expected blob changed.
+            _,current_sha=self.read(path)
+            if current_sha!=sha:raise Conflict('H249 CAS conflict')
+            raise GuardError('H249 write HTTP 422; validation or repository rule; review')
         if r.status_code not in (200,201):raise GuardError('H249 write HTTP '+str(r.status_code))
         observed,_=self.read(path)
         if observed!=obj:raise Conflict('H249 write readback changed; no execution')
@@ -86,7 +92,11 @@ class Store:
             obj,sha=self.read(path);new,value=fn(copy.deepcopy(obj))
             if new==obj:return value
             try:self.put(path,new,sha);return value
-            except Conflict:continue
+            except Conflict:
+                # Allow other serialized branch writers to complete their commit.
+                # Re-read and recompute on every retry; never reuse a stale SHA.
+                if _<3:time.sleep(min(2.0,0.35*(2**_))+random.uniform(0,0.15))
+                continue
         raise GuardError('H249 concurrent change; retry next wake')
     def terminal(self,identity):
         if not RUN_RE.fullmatch(str(identity)):return False
@@ -156,14 +166,21 @@ def queue_candidates(store,now=None):
         d,_=store.read(qpath(day));out.extend(queue_doc(d,day)['requests'].values())
     return sorted(out,key=lambda r:(r['created_at'],r['id']))
 
-def note_job(store,rid,identity,job,state):
+def note_job(store,rid,identity,job,state,*,result=None):
     if job not in MODES or state not in ('STARTED','RETURNED'):raise GuardError('H249 invalid job event')
     def update(r):
         if r['state']!='CLAIMED' or r['owner']!=identity:raise GuardError('H249 claim ownership lost')
         prev=r['jobs'].get(job)
         if state=='STARTED' and prev is not None:raise GuardError('H249 duplicate manual job')
         if state=='RETURNED' and (not prev or prev.get('state')!='STARTED'):raise GuardError('H249 missing start')
-        r['jobs'][job]={'state':state,'at':stamp()};r['updated_at']=stamp();return True
+        entry={'state':state,'at':stamp()}
+        if state=='RETURNED' and isinstance(result,dict):
+            entry['status']='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
+            # Do not put raw provider messages or credentials in telemetry.
+            duration=result.get('duration_seconds')
+            if type(duration) in (int,float) and 0<=duration<86400:entry['seconds']=round(duration,1)
+            if prev:entry['started_at']=prev.get('at','')
+        r['jobs'][job]=entry;r['updated_at']=stamp();return True
     return change_request(store,rid,update)
 
 def scope_verified(mode,identity,rows,status):
@@ -252,43 +269,94 @@ def reconcile_orphans(store,read_json,now=None):
     return recovered
 
 
+def close_returned_force(store,rid):
+    """Explicit review action: only a terminal owner with no unreturned work.
+    Never upgrade to VERIFIED or replay old work; preserve the original evidence.
+    """
+    def update(r):
+        if r['mode']!='force_enabled_jobs' or r['state'] not in ('REVIEW_REQUIRED','CLAIMED','EXECUTION_RECORDED'):
+            return False
+        if not r['jobs'] or any(v.get('state')!='RETURNED' for v in r['jobs'].values()):return False
+        if not store.terminal(r['owner']):return False
+        r.update(state='INCOMPLETE',updated_at=stamp(),verification='TERMINAL_RETURNED_REVIEW_CLOSED_NOT_VERIFIED')
+        return True
+    return change_request(store,rid,update)
+
+
 def worker_dispatch(manual_job,direct,*,store=None):
-    """Routine due work first; drain at most one durable request on an idle wake."""
+    """Force-all has first claim on the next available serialized Worker.
+    Other durable modes retain their routine-first policy. Never cancel a live
+    Worker or execute an unclaimed request; a priority claim is not a bypass of
+    data authority, remote CAS or exact per-attempt journal protection.
+    """
     source=os.getenv('GODPICK_WAKEUP_SOURCE','');rid=source[5:] if source.startswith('h249_') else ''
     if source.startswith('h249_') and (not ID_RE.fullmatch(rid) or manual_job not in MODES):return {'ok':False,'message':'H249 invalid durable dispatch identity','executed':[]}
-    if not rid and manual_job:return direct(manual_job) # existing GitHub manual / external clients
+    if not rid and manual_job:return direct(manual_job)
     if os.getenv('GITHUB_ACTIONS')!='true' and store is None:
         if rid:return {'ok':False,'message':'H249 durable dispatch requires GitHub Worker','executed':[]}
         return direct(manual_job)
     if not os.getenv('GITHUB_RUN_ID') and store is None:return {'ok':False,'message':'H249 missing Worker run identity','executed':[]}
-    # Before a normal wake updates the latest status, try recovering interrupted
-    # verification with existing remote evidence. Unavailable data never blocks
-    # scheduled work merely because the manual queue cannot be read.
     if store is None:
         try:
             store=Store.worker()
             from godpick_persistence_service import read_github_json
             reconcile_orphans(store,read_github_json)
         except Exception as exc:
-            print('H249 orphan verification not confirmed: '+type(exc).__name__)
-    if not rid:
-        result=direct('')
-        if not isinstance(result,dict) or result.get('executed') or result.get('ok') is not True or (result.get('skipped') and '未啟用' not in str(result.get('message')) and '週末' not in str(result.get('message'))):return result
-    else:result={'ok':False,'message':'H249 request not executed','executed':[]}
+            print('H249 orphan verification not confirmed: '+type(exc).__name__,flush=True)
+
+    def run_claimed(req,identity):
+        MARKER.write_text(json.dumps({'id':req['id'],'owner':identity}),encoding='utf-8')
+        prior=os.environ.get('GODPICK_H249_REQUEST')
+        os.environ['GODPICK_H249_REQUEST']=req['id']
+        print('H258-R5 durable request claimed '+req['id']+' | '+identity+' | '+req['mode'],flush=True)
+        try:
+            res=direct(req['mode']);record_execution(store,req['id'],identity,res);return res
+        finally:
+            if prior is None:os.environ.pop('GODPICK_H249_REQUEST',None)
+            else:os.environ['GODPICK_H249_REQUEST']=prior
+
+    def try_claim(item,identity):
+        return claim(store,item['id'],item.get('mode'),identity)
+
+    if rid:
+        try:
+            store=store or Store.worker();identity=batch()
+            req=try_claim({'id':rid,'mode':manual_job},identity)
+            if not req:return {'ok':False,'message':'H249 exact request not claimed; check existing owner/receipt; no duplicate run','executed':[]}
+            return run_claimed(req,identity)
+        except GuardError as exc:return {'ok':False,'message':'H249 queue guard: '+str(exc),'executed':[]}
+
+    # A routine wake may already be ahead of the explicit dispatch in GitHub's
+    # concurrency queue. Give the urgent durable request that Worker rather than
+    # waiting until a wake with zero scheduled work. If priority lookup itself
+    # fails before claiming, routine work remains available.
+    priority_req=None
+    priority_candidates=[]
     try:
         store=store or Store.worker();identity=batch()
-        candidates=[{'id':rid,'mode':manual_job}] if rid else queue_candidates(store)
-        for item in candidates:
-            if not rid and item.get('state') not in ('QUEUED','CLAIMED','EXECUTION_RECORDED'):continue
-            # A not-yet-claimed explicit request is accepted only by exact durable ID.
-            req=claim(store,item['id'],item.get('mode'),identity)
-            if not req:continue
-            # Marker before business work, used by the original workflow verifier step.
-            MARKER.write_text(json.dumps({'id':req['id'],'owner':identity}),encoding='utf-8')
-            os.environ['GODPICK_H249_REQUEST']=req['id']
-            try:
-                res=direct(req['mode']);record_execution(store,req['id'],identity,res);return res
-            finally:os.environ.pop('GODPICK_H249_REQUEST',None)
+        priority_candidates=[r for r in queue_candidates(store) if r.get('mode')=='force_enabled_jobs' and r.get('state') in ('QUEUED','CLAIMED','EXECUTION_RECORDED')]
+    except GuardError as exc:
+        print('H258-R5 priority queue read not confirmed: '+str(exc),flush=True)
+    for item in priority_candidates:
+        try:
+            priority_req=try_claim(item,identity)
+        except GuardError as exc:
+            # A claim write may already have reached GitHub. Do not use the
+            # same owner for unrelated routine work after an ambiguous claim.
+            return {'ok':False,'message':'H249 priority claim not confirmed: '+str(exc),'executed':[]}
+        if priority_req:break
+    if priority_req:
+        try:return run_claimed(priority_req,identity)
+        except GuardError as exc:return {'ok':False,'message':'H249 priority execution/receipt not confirmed: '+str(exc),'executed':[]}
+
+    result=direct('')
+    if not isinstance(result,dict) or result.get('executed') or result.get('ok') is not True or (result.get('skipped') and '未啟用' not in str(result.get('message')) and '週末' not in str(result.get('message'))):return result
+    try:
+        store=store or Store.worker();identity=batch()
+        for item in queue_candidates(store):
+            if item.get('state') not in ('QUEUED','CLAIMED','EXECUTION_RECORDED'):continue
+            req=try_claim(item,identity)
+            if req:return run_claimed(req,identity)
         return result
     except GuardError as exc:return {**result,'ok':False,'message':'H249 queue guard: '+str(exc),'executed':result.get('executed',[])}
 
@@ -341,7 +409,7 @@ def guarded_execute(job,slot,force,identity,status,invoke):
     result=invoke() # Exceptions leave STARTED. No blind replay.
     try:
         journal_finish(store,path,identity,result)
-        if rid:note_job(store,rid,identity,job,'RETURNED')
+        if rid:note_job(store,rid,identity,job,'RETURNED',result=result)
     except GuardError as exc:
         return {**result,'ok':False,'warning':False,'message':str(result.get('message',''))+'｜H249 執行後永久回執未確認；禁止盲目重跑：'+str(exc)}
     return result

@@ -301,7 +301,7 @@ def task_record_performance(cfg: dict[str, Any] | None = None) -> dict[str, Any]
             max_records=int(cfg.get("max_records", 2000) or 2000),
             batch_limit=int(cfg.get("batch_limit", 100) or 100),
             max_workers=int(cfg.get("max_workers", 12) or 12),
-            stale_minutes=int(cfg.get("stale_minutes", 30) or 30),
+            stale_minutes=int(cfg["stale_minutes"]) if cfg.get("stale_minutes") is not None else 30,
             process_all=bool(cfg.get("process_all", True)),
         )
         rows, load_msgs, _ = _ensure_records_authority_safe()

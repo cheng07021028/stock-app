@@ -82,7 +82,13 @@ class ProgressPublisher:
         except Exception as exc:
             print('H250-R6 telemetry unavailable: '+type(exc).__name__,flush=True);return None
     def __call__(self,event):
-        if not self.enabled or event.get('simulate'):return
+        if event.get('simulate'):return
+        # Actions log is an independent progress channel if Contents telemetry
+        # temporarily fails. Only known job IDs and numeric/status fields.
+        kind=event.get('event');job=event.get('job')
+        if kind in ('run_start','run_complete') or (kind in ('job_start','job_complete') and job in self.labels):
+            print('H258-R5 progress '+json.dumps({'event':kind,'job':job if job in self.labels else None,'status':event.get('status') if event.get('status') in RESULTS else None,'returned':event.get('completed_jobs'),'total':event.get('total_jobs')},ensure_ascii=False),flush=True)
+        if not self.enabled:return
         try:
             kind=event.get('event');job=event.get('job');doc=self.doc; rows=doc['rows']
             if kind=='run_start':
@@ -241,10 +247,10 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R1｜手動執行即時戰情中心')
+        st.markdown('#### H258-R5｜手動強制執行即時戰情中心')
         try:plan=plan_enabled(config,labels)
         except Exception:plan=[]
-        st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期及總開關，07固定最後並保留R5前置條件。實際計畫以Worker回報為準。')
+        st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期、總開關及例行完成/冷卻紀錄；空閒 Worker 優先認領人工全更新。07固定最後且保留資料前置條件。實際計畫以Worker回報為準。')
         receipt=obj(st.session_state.get('_r5_receipt'));rid=str(receipt.get('run_id') or '');api=None;probe=None;probe_msg='';snap={};status=obj(st.session_state.get('_r6_runtime_status'));request_id=str(receipt.get('request_id') or '');queue={};queue_owner=None;queue_state='';recovery={}
         try:
             token,owner,repo=credentials(st);api=API(token,owner,repo)
@@ -296,9 +302,20 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                 returned=sum(obj(v).get('state')=='RETURNED' for v in journal.values());started=sum(obj(v).get('state')=='STARTED' for v in journal.values())
                 st.caption(f"永久工作履歷：已返回 {returned} 項／已開始未返回 {started} 項｜最後更新 {row.get('updated_at','—')}；返回不等於成功。")
                 if not queue_owner and number(receipt.get('run_id')):st.caption('喚醒回應 ID：'+str(receipt['run_id'])+'（非已認領 Run）')
-                if journal and not snap.get('available'):
-                    with st.expander('永久履歷（Run API 尚未核實，僅顯示回執）',expanded=True):
-                        st.dataframe([{'工作':labels.get(k,k),'永久履歷':obj(v).get('state'),'回執時間':obj(v).get('at','—')} for k,v in journal.items()],hide_index=True,use_container_width=True)
+                if queue_state=='QUEUED':st.info('已永久受理：下一個空閒中央 Worker 優先認領；不會中斷正在寫入的批次。')
+                if queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and journal and all(obj(v).get('state')=='RETURNED' for v in journal.values()):
+                    if st.button('核對前次已終止批次，結束未驗收回執（不重跑）',key='h258r5_close_returned'):
+                        try:
+                            from godpick_h249_queue import Store,close_returned_force
+                            closed=close_returned_force(Store(token,owner,repo),request_id)
+                            if closed:clear_poll(st);st.rerun()
+                            else:st.warning('前次尚未確認終止；保留安全鎖。')
+                        except Exception as exc:st.warning('前次回執未確認：'+type(exc).__name__)
+                if (journal or row.get('result')) and (not snap.get('available') or not snap.get('progress')):
+                    with st.expander('永久履歷（僅顯示本次回執，非最終驗收）',expanded=True):
+                        results={v['job']:v['status'] for v in arr(row.get('result')) if isinstance(v,dict) and v.get('job') in labels and v.get('status') in RESULTS}
+                        keys=list(dict.fromkeys([*journal,*results]))
+                        st.dataframe([{'工作':labels.get(k,k),'永久履歷':obj(journal.get(k)).get('state','未進入處理器'),'工作回報':results.get(k,obj(journal.get(k)).get('status','執行中／未核實')),'耗時（秒）':obj(journal.get(k)).get('seconds','—'),'回執時間':obj(journal.get(k)).get('at','—')} for k in keys],hide_index=True,use_container_width=True)
         if number(rid):
             url=verified_run_url(api,snap,rid)
             if url:st.markdown(f'[本次 GitHub Run {rid}]({url})')
@@ -310,6 +327,17 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             elif m['state']=='completed' or m['state']=='unknown':st.warning(m['title'])
             else:st.info(m['title'])
             st.caption(f"Attempt {snap.get('attempt','待確認')}｜{m['origin']}｜最後回報 {m['updated'] or '尚未取得'}")
+            running=[k for k,v in m['rows'].items() if v.get('status')=='RUNNING']
+            if running:
+                k=running[0];stamp=str(m['rows'][k].get('started_at') or '')
+                try:
+                    from datetime import timedelta
+                    t=datetime.fromisoformat(stamp)
+                    if t.tzinfo is None:t=t.replace(tzinfo=timezone(timedelta(hours=8)))
+                    secs=max(0,int((datetime.now(timezone.utc)-t).total_seconds()))
+                    elapsed=f'｜已執行 {secs//60} 分 {secs%60} 秒'
+                except (ValueError,TypeError):elapsed=''
+                st.info('目前工作：'+labels.get(k,k)+elapsed)
             total=len(m['plan']);done=m['finished'];st.progress(min(1.,done/max(1,total)),text=f'{done} / {total} 項已返回結果（非全部成功）' if snap.get('available') else f'本輪逐項結果未核實（設定預覽 {total} 項）')
             cols=st.columns(5)
             for c,(label,val) in zip(cols,[('成功',m['counts']['SUCCESS']),('警示',m['counts']['WARNING']),('失敗',m['counts']['FAILED']),('阻擋',m['counts']['BLOCKED']),('未返回',max(0,total-done))]):c.metric(label,val)
@@ -329,7 +357,9 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                 if historical.get('batch_mode')==MODE:
                     summary=obj(historical.get('summary'))
                     st.caption(f"最近共享歷史批次（非本次派工）：{historical.get('batch_id','—')}｜成功 {summary.get('success',0)}／警示 {summary.get('warning',0)}／失敗 {summary.get('failed',0)}／阻擋 {summary.get('blocked',0)}")
-        cool=time.time()-float(st.session_state.get('_r5_click_epoch',0) or 0)<120
+        # No fixed 120s lock after a verified terminal manual batch. Durable
+        # CAS dedup and live-run checks prevent double clicks across sessions.
+        cool=False
         unknown_receipt=bool(not request_id and receipt and not snap.get('available'))
         queue_locked=bool(request_id and (not queue.get('available') or queue_state not in ('VERIFIED','INCOMPLETE','EXPIRED')))
         busy=bool(number(probe) or m['state'] in ACTIVE or queue_locked)
@@ -339,7 +369,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             if not request_id and number(probe) and str(probe)!=rid and st.button('切換查看目前活動人工批次',key='h250r6_follow_active'):
                 st.session_state['_r5_receipt']={'ok':True,'run_id':str(probe),'manual_job':MODE,'message':'使用者選擇活動Run'};st.rerun()
         elif probe is None:st.warning('活動批次未能查核，暫停派送：'+str(probe_msg))
-        elif cool:st.caption('120秒防連點尚未結束。')
+
         if not request_id and recovery.get('available'):
             # Explicit operator selection. The view is marked as historical/recovered
             # and no request is created, edited or claimed here.
@@ -378,7 +408,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             except Exception as exc:
                 st.session_state['_r5_receipt']={'ok':False,'uncertain':True,'manual_job':MODE,'message':type(exc).__name__}
                 st.error('派送未確認：'+type(exc).__name__+'；請查Actions，不要直接重送。')
-        st.caption('人工進度每15秒更新；下方原有即時排程區是例行排程與共用Worker資訊，非本次手動進度。')
+        st.caption('人工進度每15秒更新；若遠端進度暫時不可用，請查看 GitHub Actions 的 H258-R5 progress 逐項日誌或永久工作履歷。下方共用排程資訊不是本輪人工進度。')
     fragment=getattr(st,'fragment',None)
     if callable(fragment):fragment(run_every='15s')(body)()
     else:body()
