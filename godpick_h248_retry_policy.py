@@ -89,6 +89,10 @@ def classify(job, result, *, status=None):
     # Explicit remote-write uncertainty is not a request to repeat calculation.
     if _any(msg,('永久同步失敗','永久化失敗','同步失敗','遠端封存尚未確認','遠端永久同步暫停','遠端未確認','remote_unconfirmed','未完成永久保存','遠端保存未確認','遠端hash未確認')) or (consistent and not consistent.get('confirmed')) or (seal and not seal.get('confirmed')):
         return _out('DURABILITY_ONLY')
+    # A cooperative macro stop completed without detaching background work.
+    # Authority, permission and durability diagnostics above always take precedence.
+    if job == 'macro_full' and msg.startswith('h258r10_macro_budget：') and d.get('h258r10_budget_exhausted') is True:
+        return _out('CONTINUATION')
     if r.get('retry_pending') is True and job in TRACKERS|REFRESH:
         return _out('CONTINUATION')
     if _any(msg,('timeout','timed out','connectionerror','connection reset','connection refused','temporarily unavailable','http 429','http 500','http 502','http 503','http 504','連線逾時','連線超時','請求逾時','暫時無法連線','服務暫時不可用')) and job in REFRESH:

@@ -207,6 +207,7 @@ def _write_us_cache(cache: dict[str, Any]) -> None:
 
 
 def _fetch_yahoo_chart(symbol: str, target_date: date, timeout: float = 3.0) -> dict[str, Any]:
+    from godpick_h258r9_execution import request_timeout
     try:
         target_dt = pd.to_datetime(target_date)
         start_dt = target_dt - pd.Timedelta(days=10)
@@ -217,7 +218,7 @@ def _fetch_yahoo_chart(symbol: str, target_date: date, timeout: float = 3.0) -> 
             url,
             params={"period1": period1, "period2": period2, "interval": "1d", "includePrePost": "false", "events": "div,splits"},
             headers={"User-Agent": "Mozilla/5.0"},
-            timeout=timeout,
+            timeout=request_timeout(timeout),
             verify=False,
         )
         if r.status_code != 200:
@@ -742,6 +743,7 @@ def _num_tw(v: Any):
 
 def _fetch_twse_realtime(timeout: float = 1.8) -> dict[str, Any]:
     """手動按鈕才會呼叫。避免進頁卡住。"""
+    from godpick_h258r9_execution import request_timeout
     url = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
     params = {
         "ex_ch": "tse_t00.tw",
@@ -754,7 +756,7 @@ def _fetch_twse_realtime(timeout: float = 1.8) -> dict[str, Any]:
         "Referer": "https://mis.twse.com.tw/stock/fibest.jsp?stock=t00",
     }
     try:
-        r = requests.get(url, params=params, headers=headers, timeout=timeout, verify=False)
+        r = requests.get(url, params=params, headers=headers, timeout=request_timeout(timeout), verify=False)
         if r.status_code != 200:
             return {"ok": False, "source": "TWSE MIS", "error": f"HTTP {r.status_code}"}
         data = r.json()
@@ -792,6 +794,7 @@ def _fetch_twse_realtime(timeout: float = 1.8) -> dict[str, Any]:
 
 def _fetch_twse_close(target_date: date, timeout: float = 2.5) -> dict[str, Any]:
     """手動按鈕才會呼叫。收盤後 / 晚上抓收盤資料。"""
+    from godpick_h258r9_execution import request_timeout
     ymd = pd.to_datetime(target_date).strftime("%Y%m%d")
     urls = [
         f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=IND&response=json",
@@ -810,7 +813,7 @@ def _fetch_twse_close(target_date: date, timeout: float = 2.5) -> dict[str, Any]
 
     for url in urls:
         try:
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout), verify=False)
             if r.status_code != 200:
                 continue
             data = r.json()
@@ -1312,6 +1315,7 @@ def _fetch_taifex_futures_manual(target_date: date, timeout: float = 3.0) -> dic
     - 只在按鈕觸發時執行，不進頁自動抓，避免卡住。
     - 若仍失敗，可用頁面上的手動輸入保存。
     """
+    from godpick_h258r9_execution import request_timeout
     target_dt = pd.to_datetime(target_date).date()
 
     def _candidate_dates(end_date: date, max_days: int = 10) -> list[date]:
@@ -1417,7 +1421,7 @@ def _fetch_taifex_futures_manual(target_date: date, timeout: float = 3.0) -> dic
 
                 # GET
                 try:
-                    r = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+                    r = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout), verify=False)
                     if r.status_code == 200:
                         parsed = _parse_tables(r.text, d, "TAIFEX 台指期手動")
                         if parsed:
@@ -1430,7 +1434,7 @@ def _fetch_taifex_futures_manual(target_date: date, timeout: float = 3.0) -> dic
 
                 # POST
                 try:
-                    r = requests.post(url, data=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+                    r = requests.post(url, data=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout), verify=False)
                     if r.status_code == 200:
                         parsed = _parse_tables(r.text, d, "TAIFEX 台指期手動")
                         if parsed:
@@ -2679,6 +2683,7 @@ def _fetch_taifex_futures_manual(target_date: date, timeout: float = 2.2) -> dic
     3. Yahoo IX0126.TW：只作備援參考；若無漲跌點/與台指期級距差太大，不覆蓋官方快取。
     4. 任一來源都不在主畫面等待；背景執行成功即寫快取。
     """
+    from godpick_h258r9_execution import request_timeout
     target_dt = pd.to_datetime(target_date).date()
     tried = []
 
@@ -2705,7 +2710,7 @@ def _fetch_taifex_futures_manual(target_date: date, timeout: float = 2.2) -> dic
     ]:
         tried.append(url.split("/")[-1])
         try:
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=request_timeout(timeout), verify=False)
             if r.status_code != 200:
                 tried.append(f"{url.split('/')[-1]} HTTP {r.status_code}")
                 continue
@@ -2782,7 +2787,7 @@ def _fetch_taifex_futures_manual(target_date: date, timeout: float = 2.2) -> dic
     # 3) Yahoo futures index as low-confidence reference only
     try:
         if "_fetch_yahoo_chart" in globals():
-            y = _fetch_yahoo_chart("IX0126.TW", target_dt, timeout=timeout)
+            y = _fetch_yahoo_chart("IX0126.TW", target_dt, timeout=request_timeout(timeout))
             tried.append(f"Yahoo IX0126.TW:{y.get('error') if isinstance(y, dict) else 'unknown'}")
             if isinstance(y, dict) and y.get("ok") and y.get("close") is not None:
                 close_val = _safe_float(y.get("close"))
@@ -3135,7 +3140,8 @@ def _fetch_otc_with_fallback(target_date: date, timeout: float = 5.0) -> dict[st
     """V110：櫃買指數多來源歷史更新；至少 2 筆歷史資料才算成功。"""
     try:
         from market_index_history_service import fetch_market_index_history
-        payload = fetch_market_index_history("otc", days=120, target_date=target_date, timeout=max(3.0, timeout))
+        from godpick_h258r9_execution import request_timeout
+        payload = fetch_market_index_history("otc", days=120, target_date=target_date, timeout=request_timeout(max(3.0, timeout)), max_seconds=request_timeout(10.0))
     except Exception as e:
         payload = {"ok": False, "error": f"market_index_history_service 例外：{e}"}
     if payload.get("ok") and int(payload.get("rows") or 0) >= 2:
@@ -4410,12 +4416,13 @@ def _v68_pct_to_score(pct: float | None, weight: float, inverse: bool = False) -
 
 def _v68_fetch_yahoo_chart(symbol: str, label: str) -> dict[str, Any]:
     """Yahoo chart 輕量抓取。失敗回傳 ok=False，不丟例外。"""
+    from godpick_h258r9_execution import request_timeout
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
     params = {"range": "5d", "interval": "1d"}
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json,text/plain,*/*"}
     t0 = time.perf_counter()
     try:
-        r = requests.get(url, params=params, headers=headers, timeout=6, verify=False)
+        r = requests.get(url, params=params, headers=headers, timeout=request_timeout(6), verify=False)
         if r.status_code != 200:
             return {"label": label, "symbol": symbol, "ok": False, "error": f"HTTP {r.status_code}"}
         payload = r.json()
@@ -4811,15 +4818,23 @@ def _v70_run_one_click_update_and_write(target_date: date) -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
 
     def _run_step(name: str, func):
-        from godpick_h258r9_execution import stage
-        stage(name)
+        from godpick_h258r9_execution import stage, stage_result, remaining, BUDGET_CODE
         t0 = time.perf_counter()
+        if not remaining():
+            steps.append(_v70_step_result(name, False, BUDGET_CODE + "：未開始，保留既有資料", 0))
+            stage_result(name, False, 0, skipped=True)
+            return False
+        stage(name)
         try:
             ok, msg, data_date, source, extra = func()
-            steps.append(_v70_step_result(name, ok, msg, time.perf_counter() - t0, data_date, source, extra))
+            elapsed = time.perf_counter() - t0
+            steps.append(_v70_step_result(name, ok, msg, elapsed, data_date, source, extra))
+            stage_result(name, ok, elapsed)
             return ok
         except Exception as e:
-            steps.append(_v70_step_result(name, False, f"例外：{e}", time.perf_counter() - t0))
+            elapsed = time.perf_counter() - t0
+            steps.append(_v70_step_result(name, False, f"例外：{e}", elapsed))
+            stage_result(name, False, elapsed)
             return False
 
     d = pd.to_datetime(target_date, errors="coerce")
@@ -4870,6 +4885,10 @@ def _v70_run_one_click_update_and_write(target_date: date) -> dict[str, Any]:
 
     def step_overnight():
         payload = _v68_fetch_overnight_global_market() if "_v68_fetch_overnight_global_market" in globals() else {"items": {}, "overnight_factor": {}}
+        from godpick_h258r9_execution import remaining, BUDGET_CODE
+        if not remaining():
+            # A partially fetched replacement snapshot must not erase valid old rows.
+            return False, BUDGET_CODE + "：隔夜資料未完整返回，保留前次快取", "", "", {}
         ok_write, msg = _v68_write_json(OVERNIGHT_CACHE_FILE, payload) if "_v68_write_json" in globals() else _v70_safe_write_json(OVERNIGHT_CACHE_FILE, payload)
         factor = payload.get("overnight_factor") if isinstance(payload.get("overnight_factor"), dict) else {}
         ok_count = int(_safe_float(factor.get("overnight_ok_count"), 0) or 0)

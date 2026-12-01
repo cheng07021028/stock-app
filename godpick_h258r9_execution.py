@@ -5,7 +5,7 @@ Stage notifications run on the scheduler thread; the heartbeat only writes stdou
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 import json
 import os
 import threading
@@ -13,6 +13,11 @@ import time
 
 STAGES = frozenset(('載入大盤引擎','事件安全快取','20日收盤增量補值','加權指數','櫃買指數','三大法人','外盤 / 美盤','台指期 / 期貨','隔夜國際盤','寫入股神橋接檔','大盤結果驗證'))
 HEARTBEAT_SECONDS = 15
+MACRO_BUDGET_SECONDS = 240
+BUDGET_CODE = "H258R10_MACRO_BUDGET"
+
+class BudgetExceeded(RuntimeError):
+    pass
 _context = ContextVar('h258r9_execution', default=None)
 
 def active():
@@ -23,13 +28,16 @@ def observe_job(job, emit):
     if os.getenv('GITHUB_ACTIONS') != 'true':
         yield
         return
-    state = {'job': job, 'emit': emit, 'stage': '', 'started': time.monotonic()}
+    started_at = time.monotonic()
+    state = {'job': job, 'emit': emit, 'stage': '', 'started': started_at,
+             'end': started_at + MACRO_BUDGET_SECONDS if job == 'macro_full' else None,
+             'budget_exhausted': False}
     token = _context.set(state)
     stop = threading.Event()
     def pulse():
         while not stop.wait(HEARTBEAT_SECONDS):
             try:
-                print('H258-R9 worker heartbeat '+json.dumps({'job':job,'stage':state['stage'],'elapsed_seconds':int(time.monotonic()-state['started'])},ensure_ascii=False),flush=True)
+                print('H258-R10 worker heartbeat '+json.dumps({'job':job,'stage':state['stage'],'elapsed_seconds':int(time.monotonic()-state['started'])},ensure_ascii=False),flush=True)
             except Exception:
                 pass
     thread = threading.Thread(target=pulse, daemon=True, name='h258r9-heartbeat')
@@ -55,7 +63,7 @@ def stage(name):
         return
     state['stage'] = name
     try:
-        print('H258-R9 macro stage '+json.dumps({'job':'macro_full','stage':name},ensure_ascii=False),flush=True)
+        print('H258-R10 macro stage '+json.dumps({'job':'macro_full','stage':name},ensure_ascii=False),flush=True)
         state['emit']({'event':'job_stage','job':'macro_full','stage':name})
     except Exception:
         pass
@@ -66,20 +74,66 @@ def read_map(fn, items, *, workers=3):
     Keep the old interactive sequence; do not run headless page loaders in threads.
     """
     items=list(items)
-    if not active() or len(items)<2:
+    if not active():
         return [fn(x) for x in items]
+    if len(items)<2:
+        return [fn(x) if remaining() else {'ok':False,'error':BUDGET_CODE} for x in items]
+    # Each read gets its own context, including the shared macro deadline.
+    # Do not detach running reads; only skip queued work after expiration.
+    def run(item, ctx):
+        def checked():
+            if not remaining(None):
+                return {'ok': False, 'error': BUDGET_CODE}
+            return fn(item)
+        return ctx.run(checked)
     with ThreadPoolExecutor(max_workers=min(4,max(1,int(workers)),len(items))) as pool:
-        return list(pool.map(fn,items))
+        futures=[pool.submit(run,item,copy_context()) for item in items]
+        return [f.result() for f in futures]
+
+
+def _effective_end(end):
+    state = _context.get()
+    job_end = state.get('end') if state is not None else None
+    if job_end is None:
+        return end
+    return job_end if end is None else min(job_end, end)
 
 
 def deadline(seconds=90):
-    return time.monotonic()+seconds if active() else None
+    return _effective_end(time.monotonic()+seconds) if active() else None
 
 
-def remaining(end):
-    return end is None or time.monotonic()<end
+def remaining(end=None):
+    effective = _effective_end(end)
+    current = time.monotonic()
+    state = _context.get()
+    if state is not None and state.get('end') is not None and current >= state['end']:
+        state['budget_exhausted'] = True
+    return effective is None or current < effective
 
 
-def request_timeout(normal,end):
-    # Requests connect/read timeout is not a hard overall wall-clock limit.
-    return normal if end is None else max(.1,min(float(normal),end-time.monotonic()))
+def budget_exhausted():
+    remaining(None)
+    state = _context.get()
+    return bool(state and state['budget_exhausted'])
+
+
+def request_timeout(normal,end=None):
+    # Socket timeout is not a hard wall clock. Never start a new request after
+    # the budget; allow an in-flight request / write to return safely.
+    effective = _effective_end(end)
+    if effective is None:
+        return normal
+    left = effective-time.monotonic()
+    if left <= 0:
+        remaining(None)
+        raise BudgetExceeded(BUDGET_CODE)
+    return min(float(normal),left)
+
+
+def stage_result(name, ok, elapsed, *, skipped=False):
+    if not active() or name not in STAGES:
+        return
+    print('H258-R10 stage result '+json.dumps({'stage':name,'ok':bool(ok),
+          'seconds':round(max(0,float(elapsed)),3),'skipped':bool(skipped)},ensure_ascii=False),flush=True)
+

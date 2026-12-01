@@ -52,7 +52,7 @@ def task_macro_full(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     try:
         from godpick_headless_page_loader import load_page_namespace
-        from godpick_h258r9_execution import stage
+        from godpick_h258r9_execution import stage, remaining, budget_exhausted, BUDGET_CODE
         stage("載入大盤引擎")
         ns = load_page_namespace("pages/0_大盤走勢.py", base_dir=BASE_DIR)
         fn = ns.get("_v70_run_one_click_update_and_write")
@@ -62,27 +62,36 @@ def task_macro_full(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         extras: dict[str, Any] = {}
         # Page0 manual items that are not duplicated by V70 but are useful to the
         # next-day model are also refreshed before the bridge is written.
-        if callable(ns.get("_v45_write_neutral_event_cache")):
+        if remaining() and callable(ns.get("_v45_write_neutral_event_cache")):
             try:
                 stage("事件安全快取")
                 eok, emsg = ns["_v45_write_neutral_event_cache"]()
                 extras["event_safety_cache"] = {"ok": bool(eok), "message": str(emsg)}
             except Exception as exc:
                 extras["event_safety_cache"] = {"ok": False, "message": str(exc)}
-        if callable(ns.get("_batch_fetch_close_cache")):
+        if remaining() and callable(ns.get("_batch_fetch_close_cache")):
             try:
                 stage("20日收盤增量補值")
                 added, messages = ns["_batch_fetch_close_cache"](today, days=20)
                 extras["close_20d_backfill"] = {"ok": True, "added": int(added or 0), "messages": list(messages or [])[-20:]}
             except Exception as exc:
                 extras["close_20d_backfill"] = {"ok": False, "message": str(exc)}
+        if not remaining():
+            return _report(False, BUDGET_CODE + "：大盤前置已達時間預算，未啟動後續更新；保留已完成快取", details={"v191_extra_page0_updates": extras, "h258r10_budget_exhausted": True}, started=t0)
         result = fn(today)
         stage("大盤結果驗證")
         if isinstance(result, dict):
             result["v191_extra_page0_updates"] = extras
         ok = bool(result.get("all_required_updated") and result.get("all_required_written")) if isinstance(result, dict) else False
         failed = result.get("failed_items", []) if isinstance(result, dict) else []
+        # A completed stage is never interrupted to enforce a budget. If all
+        # required steps really succeeded, keep that verdict even if slow.
+        exhausted = budget_exhausted()
         msg = "大盤全頁必要更新、20日收盤補值與股神橋接完成" if ok else f"大盤更新部分失敗：{len(failed)} 項"
+        if exhausted and not ok:
+            msg = BUDGET_CODE + "：大盤部分工作未完成，保留既有資料；獨立工作可續跑｜" + msg
+        if isinstance(result, dict):
+            result['h258r10_budget_exhausted'] = exhausted
         return _report(ok, msg, details=result, changed_files=[
             "market_snapshot.json", "macro_mode_bridge.json", "macro_trend_records.json",
             "macro_market_close_cache.json", "macro_institutional_cache.json", "macro_taifex_cache.json",

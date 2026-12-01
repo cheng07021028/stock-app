@@ -1160,6 +1160,7 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                         )
                 started=now_text(now) if simulate else now_text()
                 _r6_not_invoked=''
+                _r10_started=time.monotonic()
                 if not deps_ok:
                     _r6_not_invoked='DEPENDENCY'
                     result={"ok":False,"blocked":True,"message":deps_msg,"finished_at":now_text(now) if simulate else now_text()}
@@ -1181,6 +1182,8 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                         with observe_job(job,lambda e:_emit_progress(progress_callback,e)):
                             return _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled})
                     result=guarded_execute(job,slot,force_all_enabled,batch_id,status,_r9_invoke)
+                if not simulate and not _r6_not_invoked and not result.get('blocked') and result.get('duration_seconds') is None:
+                    result['duration_seconds']=round(max(0,time.monotonic()-_r10_started),3)
                 if _r6_request and _r6_not_invoked:
                     from godpick_h249_queue import note_not_invoked
                     try:note_not_invoked(_r6_store,_r6_request,batch_id,job,_r6_not_invoked)
