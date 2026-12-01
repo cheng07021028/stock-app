@@ -422,13 +422,17 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             reason=str(exc)
             if reason not in ('H190_CALENDAR_STALE','H190_CALENDAR_PENDING','H190_CALENDAR_MONTH_UNFINALIZED','H190_TODAY_CALENDAR_NOT_CONFIRMED') and not (reason.startswith('H190_ARCHIVE_ERROR') and 'past month not finalized' in reason):raise
             from godpick_h258_calendar import refresh
-            recovery=refresh(root)
+            try:
+                recovery=refresh(root)
+            except Exception as refresh_exc:
+                # Do not hide source/preflight failure behind the legacy R10 message.
+                recovery={'refresh':'SOURCE_PENDING','errors':{'refresh':type(refresh_exc).__name__}}
             try:
                 a=load_archive(root)
             except ValueError as retry_exc:
                 retry_reason=str(retry_exc)
                 if retry_reason not in ('H190_CALENDAR_STALE','H190_CALENDAR_PENDING','H190_CALENDAR_MONTH_UNFINALIZED','H190_TODAY_CALENDAR_NOT_CONFIRMED') and not (retry_reason.startswith('H190_ARCHIVE_ERROR') and 'past month not finalized' in retry_reason and 'digest mismatch' not in retry_reason):raise
-                return _report(False,title+'｜H258_CALENDAR_REFRESH_PENDING｜'+str(retry_exc)[:180]+'｜'+str(recovery.get('refresh',''))+'；未確認不算成功',details={'outcome':'CALENDAR_PENDING','confirmed':0,'calendar_recovery':recovery},started=t)
+                return _report(False,title+'｜H258_CALENDAR_REFRESH_PENDING｜'+str(retry_exc)[:180]+'｜'+str(recovery.get('refresh',''))+'｜補證錯誤 '+str(recovery.get('errors',{}))[:240]+'；未確認不算成功',details={'outcome':'CALENDAR_PENDING','confirmed':0,'calendar_recovery':recovery},started=t)
         limit=archive_limit(cfg,kind)
         if r10:
             from godpick_h250r10_recovery import plan as plan_r10, FIELDS
@@ -450,6 +454,13 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         if r10:
             details.update(execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
+        if r10 and ok and pending:
+            # Keep evidence and permanent-write outcomes visible even in the
+            # scheduler's bounded message. Complete detail remains in stats.
+            blockers='、'.join(f'{k} {stats[k]}' for k in ('QUOTE_PENDING','BASE_PENDING','IDENTITY_PENDING','CALENDAR_GAP','PLAN_PENDING','ADJUSTED_PENDING','ADJUSTED_PROVIDER_DEFERRED','ADJUSTED_ATTEMPT_FAILED','DEFERRED') if stats.get(k))
+            headline=f'R10 {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／WORK_VERIFIED 1｜H258R7 運算已核實／證據待補：{blockers}'
+            if gaps:headline+='｜主要缺口：'+'、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
+            msg=headline+'｜'+('、'.join(f'{k} {v}' for k,v in stats.items()))
         if not ok:
             msg+='｜遠端未確認，不計成功'
             if report:
@@ -469,7 +480,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             (kind==TASKS[0] and (stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)>0 if r10 else stats.get('ADJUSTED_NEW_CONFIRMED',0)>0) and stats.get('ADJUSTED_PROVIDER_DEFERRED',0)>0 and not stats.get('ADJUSTED_RATE_LIMITED',0))))
         return result
     except Exception as exc:
-        return _report(False,('R10 ' if r10 else 'R9 ')+title+'：'+type(exc).__name__+'｜'+str(exc)[:220]+'；未確認不算成功',started=t)
+        return _report(False,'H258R2｜'+('R10 ' if r10 else 'R9 ')+title+'：'+type(exc).__name__+'｜'+str(exc)[:220]+'；未確認不算成功',started=t)
 
 
 def install_handlers(module):

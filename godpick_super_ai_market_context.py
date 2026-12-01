@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from io import StringIO
+import csv
 from pathlib import Path
 from typing import Any
 import math
@@ -34,6 +35,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 TWSE_MARGIN_URL = "https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
 TPEX_MARGIN_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance"
+TPEX_MARGIN_REPORT_URL = "https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php"
 TAIFEX_FUT_URL = "https://www.taifex.com.tw/cht/3/futContractsDateExcel"
 TAIFEX_PC_URL = "https://www.taifex.com.tw/cht/3/pcRatioExcel"
 ETF_CODES = ["0050", "006208", "0052", "00881"]
@@ -171,55 +173,137 @@ def fetch_twse_margin(date: datetime | None = None, *, timeout: int = 12) -> tup
         stock_map, market = _parse_twse_margin_payload(payload if isinstance(payload, dict) else {})
         # Do not stamp a fresh market day on a source returning zero valid rows.
         if stock_map:
-            market["TWSE融資券資料日期"] = d.strftime("%Y-%m-%d")
+            from godpick_h190_market_archive import _date_evidence
+            expected=d.strftime("%Y-%m-%d")
+            seen=_date_evidence(payload,{})
+            if not seen:
+                for table in payload.get('tables') or []:
+                    if isinstance(table,dict):seen.update(_date_evidence(payload,table))
+            if seen!={expected}:return {},{},'TWSE margin response date not verified'
+            market["TWSE融資券資料日期"] = expected
         return stock_map, market, f"TWSE margin {len(stock_map)}"
     except Exception as exc:
         return {}, {}, f"TWSE margin failed: {exc}"
 
 
 def _parse_tpex_margin_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
+    """Exact official balance aliases; missing/duplicate/invalid rows never count as coverage."""
+    from collections import Counter
+    from godpick_h190_market_archive import _day
+    def exact(row, aliases):
+        norm = {re.sub(r"\s+", "", str(k)).lower(): v for k, v in row.items()}
+        values = [norm[re.sub(r"\s+", "", k).lower()] for k in aliases
+                  if re.sub(r"\s+", "", k).lower() in norm]
+        if not values: return None
+        # Conflicting aliases do not silently win by position.
+        if any(_safe_str(v).replace(',', '') != _safe_str(values[0]).replace(',', '') for v in values[1:]): return None
+        return values[0]
+    out={}; seen=Counter()
     for row in rows:
-        code = _safe_str(_find_key(row, ["SecuritiesCompanyCode", "股票代號", "證券代號", "代號", "Code"]))
-        if not re.fullmatch(r"\d{4,6}", code):
-            continue
-        m_prev = _num(_find_key(row, ["MarginPurchaseYesterdayBalance", "融資前日餘額", "融資前日餘額張"]))
-        m_cur = _num(_find_key(row, ["MarginPurchaseTodayBalance", "融資今日餘額", "融資餘額", "融資今日餘額張"]))
-        s_prev = _num(_find_key(row, ["ShortSaleYesterdayBalance", "融券前日餘額", "融券前日餘額張"]))
-        s_cur = _num(_find_key(row, ["ShortSaleTodayBalance", "融券今日餘額", "融券餘額", "融券今日餘額張"]))
-        out[code] = {
-            "市場別": "上櫃",
-            "融資前日餘額張": m_prev,
-            "融資今日餘額張": m_cur,
-            "融資增減張": (m_cur-m_prev) if m_cur is not None and m_prev is not None else None,
-            "融券前日餘額張": s_prev,
-            "融券今日餘額張": s_cur,
-            "融券增減張": (s_cur-s_prev) if s_cur is not None and s_prev is not None else None,
-            "來源": "TPEX_OPENAPI_MARGIN",
-        }
+        if not isinstance(row, dict): continue
+        code=_safe_str(exact(row,["SecuritiesCompanyCode","股票代號","證券代號","代號","Code"]))
+        if not re.fullmatch(r"\d{4,6}",code): continue
+        seen[code]+=1
+        if seen[code]>1: out.pop(code,None); continue
+        aliases=(
+            ["MarginPurchaseBalancePreviousDay","MarginPurchaseYesterdayBalance","融資前日餘額","融資前日餘額張","前資餘額"],
+            ["MarginPurchaseBalance","MarginPurchaseTodayBalance","融資今日餘額","融資餘額","融資今日餘額張","資餘額"],
+            ["ShortSaleBalancePreviousDay","ShortSaleYesterdayBalance","融券前日餘額","融券前日餘額張","前券餘額"],
+            ["ShortSaleBalance","ShortSaleTodayBalance","融券今日餘額","融券餘額","融券今日餘額張","券餘額"])
+        vals=[_num(exact(row,x)) for x in aliases]
+        if any(v is None or v<0 or not v.is_integer() for v in vals): continue
+        m_prev,m_cur,s_prev,s_cur=vals
+        day_raw=exact(row,["Date","資料日期","日期","dataDate","reportDate"])
+        try: day=_day(day_raw) if day_raw is not None else ''
+        except ValueError: continue
+        out[code]={"市場別":"上櫃","融資前日餘額張":m_prev,"融資今日餘額張":m_cur,"融資增減張":m_cur-m_prev,
+                   "融券前日餘額張":s_prev,"融券今日餘額張":s_cur,"融券增減張":s_cur-s_prev,
+                   "來源":"TPEX_OPENAPI_MARGIN","資料日期":day}
     return out
 
 
-def fetch_tpex_margin(*, timeout: int = 12) -> tuple[dict[str, dict[str, Any]], str]:
-    # H166: tolerate one brief TPEx timeout without hammering the API; a 429
-    # or any other HTTP failure is final for this run (never endless retries).
+def _dated_tpex_report(payload, day):
+    """Accept only named report columns and response-side date, not requested date alone."""
+    from godpick_h190_market_archive import _date_evidence
+    if not isinstance(payload,dict) or str(payload.get('stat','')).lower() not in ('','ok'): return {}
+    candidates=[]
+    for table in payload.get('tables') or [payload]:
+        if not isinstance(table,dict): continue
+        fields=table.get('fields') or table.get('headers') or []
+        data=table.get('data') or table.get('aaData') or []
+        if not fields or not data or len(set(map(str,fields)))!=len(fields): continue
+        if _date_evidence(payload,table)!={day}: continue
+        rows=[dict(zip(fields,v),Date=day) for v in data if isinstance(v,(list,tuple)) and len(v)==len(fields)]
+        out=_parse_tpex_margin_rows(rows)
+        if out: candidates.append(out)
+    if len(candidates)!=1:return {}
+    return {k:dict(v,來源='TPEX_OFFICIAL_DATED_MARGIN_REPORT') for k,v in candidates[0].items()}
+
+
+def _tpex_day(rows):
+    days={r.get('資料日期') for r in rows.values()}
+    return next(iter(days)) if len(days)==1 and None not in days and '' not in days else ''
+
+
+def fetch_tpex_margin(*, timeout: int = 12, expected_day: str | None = None) -> tuple[dict[str, dict[str, Any]], str]:
+    # Direct callers may inspect undated legacy rows; production refresh always
+    # demands a verified date matching the requested completed margin session.
+    headers={"User-Agent":"Mozilla/5.0","Accept":"application/json","Cache-Control":"no-cache"}
+    if expected_day is not None:
+        d=datetime.fromisoformat(expected_day)
+        if d.date().isoformat()!=expected_day:raise ValueError('invalid expected margin date')
+        roc=f'{d.year-1911}/{d.month:02d}/{d.day:02d}'
+    diagnostics=[]; out={}
     for attempt in range(2):
         try:
-            r = requests.get(TPEX_MARGIN_URL, timeout=(5, timeout), headers={
-                "User-Agent": "Mozilla/5.0", "Accept": "application/json"})
-            r.raise_for_status()
-            rows = r.json()
-            if isinstance(rows, dict):
-                rows = rows.get("data") or rows.get("aaData") or []
-            out = _parse_tpex_margin_rows(rows if isinstance(rows, list) else [])
-            return out, f"TPEx margin {len(out)}" + ("｜逾時後成功" if attempt else "")
+            r=requests.get(TPEX_MARGIN_URL,timeout=(5,timeout),headers=headers)
+            r.raise_for_status(); rows=r.json()
+            if isinstance(rows,dict): rows=rows.get('data') or rows.get('aaData') or []
+            out=_parse_tpex_margin_rows(rows if isinstance(rows,list) else [])
+            day=_tpex_day(out)
+            if expected_day is None or (day==expected_day and len(out)>=30):
+                return out,f"TPEx margin {len(out)}｜資料日 {day or '未核實'}"+('｜逾時後成功' if attempt else '')
+            diagnostics.append(f'OpenAPI {len(out)}檔／日期 {day or "未核實"}')
+            break
         except requests.exceptions.Timeout as exc:
-            if attempt == 0:
-                continue
-            return {}, f"TPEx margin failed (2 bounded attempts): {type(exc).__name__}"
+            if attempt==0:continue
+            diagnostics.append('OpenAPI timeout (2 bounded attempts)')
         except Exception as exc:
-            return {}, f"TPEx margin failed: {type(exc).__name__}: {exc}"
-    return {}, "TPEx margin failed: bounded retry exhausted"
+            diagnostics.append('OpenAPI '+type(exc).__name__)
+            status=getattr(getattr(exc,'response',None),'status_code',None)
+            if expected_day is None or status==429:return {},'TPEx margin failed: '+diagnostics[-1]
+            break
+    if expected_day is None:return {},'TPEx margin failed: '+'；'.join(diagnostics)
+    # Same official exchange, explicit ROC date, no fabricated response date.
+    try:
+        resp=requests.get(TPEX_MARGIN_REPORT_URL,params={'l':'zh-tw','d':roc,'o':'json'},timeout=(5,timeout),headers=headers)
+        resp.raise_for_status(); fallback=_dated_tpex_report(resp.json(),expected_day)
+        if len(fallback)>=30:return fallback,f'H258R7 TPEx官方指定日備援 {len(fallback)}檔／{expected_day}'
+        diagnostics.append(f'指定日備援 {len(fallback)}檔，未通過日期／欄位／覆蓋核實')
+    except Exception as exc:
+        diagnostics.append('指定日備援 '+type(exc).__name__)
+        if getattr(getattr(exc,'response',None),'status_code',None)==429:
+            return {},'H258R7 TPEx margin rate limited｜'+'；'.join(diagnostics)
+    # Government open-data CSV is a separate official representation. Date
+    # must be present on every accepted row; never infer it from the request.
+    try:
+        resp=requests.get(TPEX_MARGIN_REPORT_URL,params={'l':'zh-tw','d':roc,'o':'data'},timeout=(5,timeout),headers={'User-Agent':'Mozilla/5.0','Accept':'text/csv'})
+        resp.raise_for_status()
+        content=resp.content
+        if len(content)>8_000_000:raise ValueError('CSV too large')
+        for encoding in ('utf-8-sig','cp950'):
+            try: text=content.decode(encoding);break
+            except UnicodeDecodeError:continue
+        else:raise ValueError('CSV encoding')
+        reader=csv.DictReader(StringIO(text))
+        if not reader.fieldnames or len(set(reader.fieldnames))!=len(reader.fieldnames):raise ValueError('CSV headers')
+        fallback=_parse_tpex_margin_rows(list(reader))
+        if _tpex_day(fallback)==expected_day and len(fallback)>=30:
+            return {k:dict(v,來源='TPEX_OFFICIAL_DATED_MARGIN_CSV') for k,v in fallback.items()},f'H258R7 TPEx官方CSV備援 {len(fallback)}檔／{expected_day}'
+        diagnostics.append(f'CSV備援 {len(fallback)}檔／日期 {_tpex_day(fallback) or "未核實"}')
+    except Exception as exc:diagnostics.append('CSV備援 '+type(exc).__name__)
+    if _tpex_day(out)==expected_day:return out,'H258R7 TPEx部分有效｜'+'；'.join(diagnostics)
+    return {},'H258R7 TPEx margin failed｜'+'；'.join(diagnostics)
 
 
 def _flatten_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -341,8 +425,15 @@ def fetch_etf_context() -> tuple[dict[str, Any], list[str]]:
 
 def refresh_super_ai_market_context(*, fetch_etf: bool = False, unattended: bool = False) -> tuple[dict[str, Any], list[str]]:
     diagnostics: list[str] = []
-    twse_map, twse_market, msg = fetch_twse_margin(); diagnostics.append(msg)
-    tpex_map, msg = fetch_tpex_margin(); diagnostics.append(msg)
+    # Pin the expected margin date once for both markets.
+    expected=_last_completed_trade_date().date().isoformat()
+    twse_map, twse_market, msg = fetch_twse_margin(date=datetime.fromisoformat(expected)); diagnostics.append(msg)
+    tpex_map, msg = fetch_tpex_margin(expected_day=expected); diagnostics.append(msg)
+    tpex_day=_tpex_day(tpex_map)
+    if tpex_day!=expected:
+        tpex_map={};tpex_day=''
+    twse_market=dict(twse_market)
+    twse_market['TPEx融資券資料日期']=tpex_day
     taifex, msgs = fetch_taifex_context(legacy_fallback=not unattended); diagnostics.extend(msgs)
     etf, msgs = fetch_etf_context() if fetch_etf else ({"ETFs": {}, "ETF市場確認分": None, "ETF有效檔數": 0}, ["ETF live refresh skipped; use cached/context history"])
     diagnostics.extend(msgs)
@@ -353,16 +444,18 @@ def refresh_super_ai_market_context(*, fetch_etf: bool = False, unattended: bool
         "margin_by_stock": margin,
         "market_margin": twse_market,
         "source_coverage": {
+            "margin_schema": "H258R7_DATED_BOTH_MARKETS",
             "TWSE融資券檔數": len(twse_map),
             "TPEx融資券檔數": len(tpex_map),
             "TPEx來源狀態": "VERIFIED_ROWS" if tpex_map else "MISSING_OR_TIMEOUT",
+            "TPEx資料日": tpex_day,
         },
         "taifex": taifex,
         "etf": etf,
         "source_diagnostics": diagnostics,
         "provenance": {
             "TWSE融資融券": TWSE_MARGIN_URL,
-            "TPEx融資融券": TPEX_MARGIN_URL,
+            "TPEx融資融券": TPEX_MARGIN_REPORT_URL if any(v.get("來源") in ("TPEX_OFFICIAL_DATED_MARGIN_REPORT","TPEX_OFFICIAL_DATED_MARGIN_CSV") for v in tpex_map.values()) else TPEX_MARGIN_URL,
             "TAIFEX期貨": "https://www.taifex.com.tw/cht/3/futContractsDate" if (taifex.get("H243來源") or {}).get("TAIFEX期貨資料日期") == "OFFICIAL_HTML" else "https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate",
             "TAIFEX_PCR": "https://www.taifex.com.tw/cht/3/pcRatio" if (taifex.get("H243來源") or {}).get("TAIFEX_PCR資料日期") == "OFFICIAL_HTML" else "https://openapi.taifex.com.tw/v1/PutCallRatio",
             "ETF": "TWSE/TPEx price history via existing history service",

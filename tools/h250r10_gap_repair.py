@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """R10 targeted H190/H212 official additive quote recovery. Dry-run default.
-No recommendation file reads/writes, no remote publication. Existing archive
-files are immutable. Apply only to a local complete project after review.
+Manual CSV or verified pinned runtime snapshot; never writes recommendation
+records or publishes directly. Existing archive files are immutable. The H190
+workflow publishes only public archive data and aggregate recovery counters.
 """
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from collections import defaultdict
-import argparse,csv,json,re,sys,time
+import argparse,csv,json,re,sys,time,os,tempfile
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 import godpick_h190_market_archive as ar
 
@@ -21,36 +22,95 @@ def targets(items,a):
     return sorted(((m,d,sorted(cs)) for (m,d),cs in out.items()),key=lambda x:(-len(x[2]),x[0],x[1]))
 
 
-def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2):
+def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False):
     from godpick_h250r7_tracking import load_archive
     if not 1<=budget<=12:raise ValueError('budget outside 1..12')
     root=Path(root);p=root/'data/h190';a=load_archive(root,now);queue=targets(items,a);result=[];count=0
+    now=now or datetime.now(ar.TZ)
+    ledger=p/'h258r7_gap_attempts.json'
+    attempts={}
+    if durable and ledger.exists():
+        doc=json.loads(ledger.read_text('utf-8'))
+        if doc.get('version')!='H258R7_DAY_QUEUE' or not isinstance(doc.get('attempts'),dict):raise ValueError('invalid gap ledger')
+        attempts=doc['attempts']
+    def last(m,d):
+        return attempts.get(m+'|'+d,{})
+    if durable:
+        queue.sort(key=lambda x:(last(*x[:2]).get('at',''),-len(x[2]),x[0],x[1]))
+    rate_limited=False
     if apply and http is None:
         import requests
         http=requests.Session()
     for m,d,codes in queue:
         row={'market':m,'day':d,'codes':codes,'status':'QUEUED'};result.append(row)
-        if d not in a.markets.get(m,{}):row['status']='H190_PARTITION_MISSING';continue
+        missing_partition=d not in a.markets.get(m,{})
+        if missing_partition and not durable:row['status']='H190_PARTITION_MISSING';continue
         if ar.supplemental_path(p,m,d).exists():row['status']='EXISTING_SUPPLEMENT_REVIEW';continue
         if not apply:continue
-        if count>=budget:row['status']='BUDGET_DEFERRED';continue
+        if durable:
+            prev=last(m,d)
+            if prev:
+                stamp=datetime.fromisoformat(prev['at'])
+                if stamp.tzinfo is None or stamp>now:raise ValueError('invalid gap attempt time')
+                if now-stamp<timedelta(hours=24 if prev.get('status')!='NO_TARGET_QUOTES_CONFIRMED' else 168):
+                    row['status']='COOLDOWN';continue
+        if count>=budget or rate_limited:row['status']='BUDGET_DEFERRED';continue
         count+=1
         try:
             params={'date':d.replace('-',''),'type':'ALLBUT0999','response':'json'} if m=='TWSE' else {'date':d.replace('-','/'),'type':'EW','response':'json'}
             raw=ar._get(http,ar.URLS[m],params,12)
-            obs=(now or datetime.now(ar.TZ)).isoformat()
-            n=ar.save_supplement(p,m,d,raw,obs)
+            obs=now.isoformat()
+            if missing_partition:
+                parsed=ar.parse_daily(raw,m,d,observed_at=obs)
+                n=len(parsed['rows']) if ar.save_day(p,parsed) else 0
+            else:n=ar.save_supplement(p,m,d,raw,obs)
             verified=ar.quote_rows(p,m,d,datetime.fromisoformat(obs))
             found=[c for c in codes if c in verified]
             row.update(status='TARGET_QUOTES_VERIFIED' if found else 'NO_TARGET_QUOTES_CONFIRMED',added=n,verified_codes=found,remaining_codes=[c for c in codes if c not in verified])
-        except Exception as exc:row.update(status='SOURCE_OR_ARCHIVE_CONFLICT',error_type=type(exc).__name__)
+        except Exception as exc:
+            row.update(status='SOURCE_OR_ARCHIVE_CONFLICT',error_type=type(exc).__name__)
+            if str(exc)=='HTTP 429':rate_limited=True
+        if durable:
+            attempts[m+'|'+d]={'at':now.isoformat(),'status':row['status'],'requested':len(codes),'verified':len(row.get('verified_codes',[]))}
+            ledger.parent.mkdir(parents=True,exist_ok=True)
+            # Only aggregate market/day counters; never publish private stock or record IDs.
+            fd,tmp=tempfile.mkstemp(dir=ledger.parent,prefix='.gap-')
+            try:
+                with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump({'version':'H258R7_DAY_QUEUE','attempts':attempts},f,sort_keys=True)
+                os.replace(tmp,ledger)
+            finally:
+                if os.path.exists(tmp):os.unlink(tmp)
         if pause:time.sleep(pause)
     return {'mode':'LOCAL_ADD_ONLY' if apply else 'DRY_RUN','requests':count,'targets':result,'remote_publication':False,'recommendation_data_changed':False}
 
 
+def authority_items(root,ref):
+    from tools.h250_acceptance import Snapshot
+    from godpick_h246_seal_consistency import digest
+    from godpick_h127_sharded_records import load_snapshot
+    from godpick_h250r10_recovery import queue_from_rows
+    s=Snapshot(root,ref)
+    head=s.read('godpick_records_sync_state.json')
+    if not isinstance(head,dict) or type(head.get('revision')) is not int or head['revision']<=0:raise ValueError('invalid authority revision')
+    rows,_=load_snapshot(head,get_json=lambda path,default:(s.read(path) if path in s.paths else default,'pinned runtime snapshot'),record_hash_func=digest)
+    if not isinstance(rows,list):raise ValueError('remote authority not verified; no recovery')
+    return [dict(market=m,day=d,code=c,reason=reason) for m,d,c,reason in queue_from_rows(rows)]
+
+
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--queue',required=True,type=Path);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--budget',type=int,default=8);p.add_argument('--apply-local',action='store_true');a=p.parse_args(argv)
-    with a.queue.open(encoding='utf-8-sig',newline='') as f:items=list(csv.DictReader(f))
-    print(json.dumps(recover(items,a.root,apply=a.apply_local,budget=a.budget),ensure_ascii=False,indent=2));return 0
+    p=argparse.ArgumentParser(description=__doc__)
+    group=p.add_mutually_exclusive_group(required=True)
+    group.add_argument('--queue',type=Path);group.add_argument('--runtime-ref')
+    p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--budget',type=int,default=8);p.add_argument('--apply-local',action='store_true');a=p.parse_args(argv)
+    if a.runtime_ref:
+        items=authority_items(a.root,a.runtime_ref)
+    else:
+        with a.queue.open(encoding='utf-8-sig',newline='') as f:items=list(csv.DictReader(f))
+    report=recover(items,a.root,apply=a.apply_local,budget=a.budget,durable=bool(a.runtime_ref))
+    if a.runtime_ref:
+        from collections import Counter
+        print(json.dumps({'requests':report['requests'],'status_counts':dict(Counter(x['status'] for x in report['targets'])),'verified_quotes':sum(len(x.get('verified_codes',[])) for x in report['targets'])},ensure_ascii=False))
+    else:print(json.dumps(report,ensure_ascii=False,indent=2))
+    return 0
 
 if __name__=='__main__':raise SystemExit(main())

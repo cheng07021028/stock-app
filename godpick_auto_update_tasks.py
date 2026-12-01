@@ -165,7 +165,7 @@ def task_super_ai_context(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
             msg = "SuperAI來源部分有效，但未通過同日或永久保存驗證：" + "；".join(evidence["reasons"][:5])
             if retained: msg += "｜本次來源失敗，保留舊快照"
             if not complete:
-                proof_diag = [str(x) for x in diagnostics if 'H258R4' in str(x)]
+                proof_diag = [str(x) for x in diagnostics if 'H258R4' in str(x) or 'H258R7' in str(x)]
                 if proof_diag: msg += '｜' + '；'.join(proof_diag)[-420:]
         else:
             msg = "SuperAI融資券、期貨、PCR、ETF均未取得足夠資料；不覆蓋舊權威"

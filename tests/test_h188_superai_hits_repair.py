@@ -128,8 +128,8 @@ def test_unattended_legacy_fallback_not_called(monkeypatch):
 
 
 def test_full_no_source_keeps_previous_snapshot(monkeypatch):
-    monkeypatch.setattr(market,'fetch_twse_margin',lambda:({}, {}, 'fail'))
-    monkeypatch.setattr(market,'fetch_tpex_margin',lambda:({}, 'fail'))
+    monkeypatch.setattr(market,'fetch_twse_margin',lambda **kw:({}, {}, 'fail'))
+    monkeypatch.setattr(market,'fetch_tpex_margin',lambda **kw:({}, 'fail'))
     monkeypatch.setattr(market,'fetch_taifex_context',lambda **kw:({},['fail']))
     monkeypatch.setattr(market,'fetch_etf_context',lambda:({'ETFs':{},'ETF有效檔數':0},['fail']))
     monkeypatch.setattr(market,'load_super_ai_market_context',lambda:{'margin_by_stock':{'2330':{'market':'TWSE'}},'updated_at':'2026-11-20'})
@@ -139,8 +139,8 @@ def test_full_no_source_keeps_previous_snapshot(monkeypatch):
 
 
 def test_unattended_requires_remote_save_confirm(monkeypatch):
-    monkeypatch.setattr(market,'fetch_twse_margin',lambda:({'2330':{'市場別':'上市'}},{'TWSE融資券資料日期':yesterday()},'TWSE OK'))
-    monkeypatch.setattr(market,'fetch_tpex_margin',lambda:({},'TPEX not available'))
+    monkeypatch.setattr(market,'fetch_twse_margin',lambda **kw:({'2330':{'市場別':'上市'}},{'TWSE融資券資料日期':yesterday()},'TWSE OK'))
+    monkeypatch.setattr(market,'fetch_tpex_margin',lambda **kw:({},'TPEX not available'))
     monkeypatch.setattr(market,'fetch_taifex_context',lambda **kw:({},['OpenAPI missing']))
     monkeypatch.setattr(market,'fetch_etf_context',lambda:({'ETFs':{},'ETF有效檔數':0},[]))
     import godpick_durability_service as dur

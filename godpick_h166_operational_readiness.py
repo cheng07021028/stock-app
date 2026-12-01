@@ -79,7 +79,13 @@ def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = N
         official = official_complete(dict(tai), now=now)
     except (ImportError, ValueError, TypeError):
         official = False
-    good = bool(count >= 100 and tpex_count >= 30 and official and margin_day and pcr_day and fut_day
+    strict=coverage.get('margin_schema')=='H258R7_DATED_BOTH_MARKETS'
+    tpex_day=_as_date(margin.get('TPEx融資券資料日期'))
+    if strict:
+        valid_rows=[v for v in stocks.values() if isinstance(v,Mapping) and v.get('市場別')=='上櫃' and _as_date(v.get('資料日期'))==tpex_day and tpex_day is not None and all(isinstance(v.get(k),(int,float)) and not isinstance(v.get(k),bool) and 0<=v[k]<float('inf') for k in ('融資前日餘額張','融資今日餘額張','融券前日餘額張','融券今日餘額張'))]
+        tpex_count=min(tpex_count,len(valid_rows))
+    margin_aligned=(not strict or (margin_day==tpex_day==margin_expected and _as_date(coverage.get('TPEx資料日'))==tpex_day))
+    good = bool(margin_aligned and count >= 100 and tpex_count >= 30 and official and margin_day and pcr_day and fut_day
                 and margin_day >= margin_expected
                 and pcr_day >= taifex_expected and fut_day >= taifex_expected)
     missing = []
@@ -87,6 +93,8 @@ def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = N
         missing.append(f'融資券個股樣本 {count}<100')
     if tpex_count < 30:
         missing.append(f'TPEx上櫃融資券覆蓋不足（{tpex_count}檔）；不可僅用TWSE宣稱全市場情境完成')
+    if not margin_aligned:
+        missing.append(f'TPEx／TWSE融資券日期未對齊：上櫃 {tpex_day or "未知"}、上市 {margin_day or "未知"}、預期 {margin_expected}')
     if not official:
         missing.append('TAIFEX官方PCR／外資TX淨未平倉數值未完全核實')
     for label, d, required in [
@@ -106,6 +114,7 @@ def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = N
         'futures_day': fut_day.isoformat() if fut_day else '',
         'stock_count': count,
         'tpex_count': tpex_count,
+        'tpex_margin_day': tpex_day.isoformat() if tpex_day else '',
         'reasons': missing,
     }
 
