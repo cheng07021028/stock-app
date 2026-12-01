@@ -86,7 +86,9 @@ def _head():
     cfg = p.github_config()
     if not cfg.get('token') or cfg.get('branch') != 'runtime-data':
         raise RuntimeError('H241 GitHub runtime-data Token／分支未設定')
-    res = p.requests.get(p._github_url(p.RECORDS_STATE_FILE), headers=p._github_headers(cfg['token']),
+    headers = p._github_headers(cfg['token'])
+    headers.update({'Cache-Control':'no-cache, no-store, max-age=0','Pragma':'no-cache'})
+    res = p.requests.get(p._github_url(p.RECORDS_STATE_FILE), headers=headers,
                          params={'ref':cfg['branch'], '_':time.time_ns()}, timeout=(10,30))
     if res.status_code != 200:
         raise RuntimeError('H241 GitHub 權威讀取｜'+_http_failure(res,cfg))
@@ -121,14 +123,20 @@ def _cas(head, sha, new):
     except Exception:
         status = 0
         failure = 'H250R12 TRANSPORT_UNCONFIRMED'
-    # Read back even on ambiguous transport errors. No retry on a new parent.
-    try:
-        current, _ = _head()
-        if p._json_hash(current) == p._json_hash(new):
-            return True, 'H241 GitHub 權威已提交並回讀驗證'
-    except Exception as exc:
-        # _head may signal an explicit denial; do not echo arbitrary exception text.
-        if str(exc).startswith('H241 GitHub 權威讀取｜H250R12 HTTP '): failure += '｜'+str(exc)
+    # Successful/ambiguous PUT is not permanent until the exact new head is visible.
+    # Retry only reads while the exact parent is still visible; never rebase or PUT twice.
+    for delay in (0, 0.5, 1, 2):
+        if delay: time.sleep(delay)
+        try:
+            current, _ = _head()
+            if p._json_hash(current) == p._json_hash(new):
+                return True, 'H241 GitHub 權威已提交並回讀驗證'
+            if status not in (0,200,201) or p._json_hash(current) != p._json_hash(head):
+                break
+        except Exception as exc:
+            if str(exc).startswith('H241 GitHub 權威讀取｜H250R12 HTTP '):
+                failure += '｜'+str(exc)
+            break
     return False, f'H241 GitHub 提交未確認 HTTP {status}｜{failure}；請重新載入核對，未重試覆蓋'
 
 
@@ -312,6 +320,12 @@ def _commit(base,head,sha,rows,removed,reason):
     elif old_manifest is None and any(t in str(manifest_msg).lower() for t in ('404','not found','尚未建立')):
         ext,msg=write_snapshot(rows,state,get_json=p.read_github_json,put_json=_put_immutable,json_safe=p._json_safe_value,record_hash_func=p._json_hash)
         if ext is None: return _blocked(msg)
+        # Every individual create was read back. Reassemble the complete new
+        # snapshot once more before publishing its authority pointer; a missing
+        # part, changed manifest or semantic hash must never become the head.
+        snapshot,msg=load_snapshot(dict(state,**ext),get_json=p.read_github_json,record_hash_func=p._json_hash,workers=4)
+        if snapshot is None or not _same(snapshot,dict(state,**ext)):
+            return _blocked('H258R11 完整快照回讀未通過；未提交權威｜'+str(msg))
     else:
         return _blocked('H241 無法確認目標封存狀態；未提交權威｜'+str(manifest_msg))
     state.update(ext)

@@ -738,10 +738,15 @@ def read_github_json(path_name: str, default: Any) -> tuple[Any, str]:
         return copy.deepcopy(default), "H241 未取得現行 H127 權威，不回退舊版 GitHub JSON"
     # <<< V191_H127_RECORDS_SHARD_AUTHORITY
     try:
+        headers = _github_headers(cfg["token"])
+        params = {"ref": cfg["branch"]}
+        # H258R11: authority and immutable shards must not read a cached 404
+        # or a stale authority pointer after a successful Contents API write.
+        if path_name == RECORDS_STATE_FILE or str(path_name).startswith('data/godpick_records_h127/'):
+            headers.update({"Cache-Control": "no-cache, no-store, max-age=0", "Pragma": "no-cache"})
+            params["_"] = time.time_ns()
         response = requests.get(
-            _github_url(path_name),
-            headers=_github_headers(cfg["token"]),
-            params={"ref": cfg["branch"]},
+            _github_url(path_name), headers=headers, params=params,
             timeout=(15, 45),
         )
         if response.status_code == 404:

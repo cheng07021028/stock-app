@@ -7257,13 +7257,14 @@ def main():
                 )
             else:
                 _detail = st.session_state.get(_k("last_sync_detail"), []) or []
-                _reason = next((str(x) for x in _detail if any(k in str(x) for k in ("H241", "H161", "H141", "403", "權限", "版本"))), "")
+                _reason = next((str(x) for x in _detail if any(k in str(x) for k in ("H258R11", "readback mismatch", "chunk ", "H241", "H161", "H141", "403", "權限", "版本"))), "")
                 st.session_state[_k("last_mutation_local_ok")] = False
                 st.session_state[_k("last_mutation_permanent_ok")] = False
+                _hint = ("｜若 GitHub 403，請確認 Token Contents 讀寫權限。"
+                         if "403" in _reason or "PERMISSION_DENIED" in _reason else "")
                 st.session_state[_k("last_delete_msg")] = (
-                    "H241 本次刪除尚未確認本機與GitHub一致；請依同步明細重新載入，勿重複送出。" + _reason[:450]
-                    + "｜若 GitHub 403，請確認 Streamlit GITHUB_TOKEN 對 stock-app 有 Contents: Read and write，"
-                    "再按『重新載入』取得完整遠端權威後重新勾選。"
+                    "H241 本次刪除尚未確認本機與GitHub一致；請先重新載入核對權威筆數及剩餘勾選，勿直接重複送出。"
+                    + ("｜" + _reason[:600] if _reason else "") + _hint
                 )
             st.rerun()
 
@@ -7294,7 +7295,9 @@ def main():
             else:
                 st.session_state[_k("last_mutation_local_ok")] = False
                 st.session_state[_k("last_mutation_permanent_ok")] = False
-                st.session_state[_k("last_delete_msg")] = "H161清空未執行：遠端權威或權限未驗證；原始紀錄保留。請檢查儲存同步明細。"
+                _detail = st.session_state.get(_k("last_sync_detail"), []) or []
+                _reason = next((str(x) for x in _detail if any(k in str(x) for k in ("H258R11", "readback mismatch", "chunk ", "H241", "H161", "403", "權限", "版本"))), "")
+                st.session_state[_k("last_delete_msg")] = "H161清空未執行或尚未驗證：請先重新載入核對遠端權威；勿直接重複送出。" + ("｜" + _reason[:600] if _reason else "")
             st.rerun()
 
     if active_tab == "🧠 股神決策":

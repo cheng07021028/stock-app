@@ -12,6 +12,7 @@ import base64
 import gzip
 import hashlib
 import json
+import time
 from typing import Any, Callable
 
 MODE = 'h127-gzip-shards-v1'
@@ -33,23 +34,36 @@ def manifest_path(record_hash: str) -> str:
     return f'{PREFIX}/{record_hash[:2]}/{record_hash}/manifest.json'
 
 
+def _missing(value, message):
+    # A missing object is not the same as an authorization or transport error.
+    text = str(message).lower()
+    return value is None and (text.startswith('github 尚未建立：') or
+        text.startswith('404') or text.strip() == 'not found')
+
+
 def _put_verified(path: str, body: dict, get_json: Callable, put_json: Callable) -> tuple[bool, str]:
     existing, existing_message = get_json(path, None)
     if isinstance(existing, dict):
         if existing == body:
             return True, 'same verified content'
         return False, f'immutable shard conflict at {path}; refused overwrite'
-    # For missing GitHub files, the repository reader reports 404; do not turn
-    # auth errors/timeouts into a possibly unsafe create attempt.
-    if existing is None and not any(token in str(existing_message).lower() for token in ('尚未建立', '404', 'not found')):
+    if not _missing(existing, existing_message):
         return False, f'cannot establish shard absence: {path} | {existing_message}'
     ok, message = put_json(path, body)
     if not ok:
         return False, str(message)
-    check, check_message = get_json(path, None)
-    if check != body:
-        return False, f'remote shard readback mismatch at {path}: {check_message}'
-    return True, str(message)
+    # A successful create is not proof of branch visibility. Retry ONLY the
+    # read on a temporary 404; never resend the PUT or accept a different body.
+    for delay in (0, 0.5, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        check, check_message = get_json(path, None)
+        if check == body:
+            return True, str(message)
+        if not _missing(check, check_message):
+            return False, f'H258R11 remote shard readback mismatch at {path}: {check_message}'
+    return False, (f'H258R11 SHARD_VISIBILITY_PENDING：遠端分片寫入後仍不可見（5次回讀）；'
+                   f'未提交權威；重新載入核對後可重用已確認分片。{path}｜{check_message}')
 
 
 def write_snapshot(records: list, state: dict, *, get_json: Callable, put_json: Callable,

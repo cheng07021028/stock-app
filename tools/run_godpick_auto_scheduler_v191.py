@@ -69,8 +69,8 @@ if __name__ == "__main__":
         head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True,timeout=10).strip()
     except Exception:
         head='unavailable'
-    files={n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() if (ROOT/n).is_file() else 'missing' for n in ('godpick_h258_calendar.py','godpick_h250r7_tracking.py','godpick_h249_queue.py','godpick_auto_scheduler.py','godpick_h250r6_monitor.py','godpick_h258r9_execution.py','godpick_auto_update_tasks.py','pages/0_大盤走勢.py')}
-    print(json.dumps({'worker_release':'V191-H258-R10','checkout_sha':head,'run_id':os.getenv('GITHUB_RUN_ID',''),'attempt':os.getenv('GITHUB_RUN_ATTEMPT',''),'source_sha256':files},ensure_ascii=False),flush=True)
+    files={n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() if (ROOT/n).is_file() else 'missing' for n in ('godpick_h258_calendar.py','godpick_h250r7_tracking.py','godpick_h249_queue.py','godpick_auto_scheduler.py','godpick_h250r6_monitor.py','godpick_h258r9_execution.py','godpick_auto_update_tasks.py','pages/0_大盤走勢.py','godpick_h127_sharded_records.py','godpick_h241_github_records.py','godpick_persistence_service.py')}
+    print(json.dumps({'worker_release':'V191-H258-R11','checkout_sha':head,'run_id':os.getenv('GITHUB_RUN_ID',''),'attempt':os.getenv('GITHUB_RUN_ATTEMPT',''),'source_sha256':files},ensure_ascii=False),flush=True)
     res = run_worker_dispatch(os.environ.get("GODPICK_MANUAL_JOB") or "")
     print(json.dumps({
         "ok": res.get("ok"), "message": res.get("message"),
