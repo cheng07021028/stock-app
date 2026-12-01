@@ -1340,7 +1340,7 @@ def scheduler_wakeup_decision(settings:dict[str,Any]|None=None,status:dict[str,A
     progress_text=(active.get("last_progress_at") or active.get("updated_at") or status.get("last_progress_at") or status.get("updated_at") or "") if active else ""
     progress_dt=_parse_status_datetime(progress_text)
     progress_age=None if progress_dt is None else max(0.0,(now-progress_dt).total_seconds()/60.0)
-    active_healthy=bool(pending) and (progress_age is None or progress_age<=max(10,int(active_grace_minutes)))
+    active_healthy=bool(pending) and not active.get("paused_at") and (progress_age is None or progress_age<=max(10,int(active_grace_minutes)))
 
     wake_dt=_parse_status_datetime(status.get("last_wakeup_at"))
     wake_age=None if wake_dt is None else max(0.0,(now-wake_dt).total_seconds()/60.0)
@@ -1384,7 +1384,7 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
     current_started=str(active.get("current_job_started_at") or "")
     progress_dt=_parse_status_datetime(active.get("last_progress_at") or active.get("updated_at")) if active else None
     active_age=None if progress_dt is None else max(0.0,(now-progress_dt).total_seconds()/60.0)
-    live_active=bool(active_pending) and (active_age is None or active_age<=70)
+    live_active=bool(active_pending) and not active.get("paused_at") and (active_age is None or active_age<=70)
     configured_order=_ordered_job_keys(cfg)
     # H158: Page17 must not show Saturday/Sunday slots as "overdue" when the
     # actual central worker correctly returned SKIPPED_WEEKEND.

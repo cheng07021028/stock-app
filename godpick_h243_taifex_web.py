@@ -11,6 +11,9 @@ from bs4 import BeautifulSoup
 TZ=ZoneInfo('Asia/Taipei')
 PCR_URL='https://www.taifex.com.tw/cht/3/pcRatio'
 FUT_URL='https://www.taifex.com.tw/cht/3/futContractsDate'
+# Official report export can also return HTML; never use positional XLS guesses.
+PCR_REPORT_URL=PCR_URL+'Excel'
+FUT_REPORT_URL=FUT_URL+'Excel'
 
 
 def expected(now=None):
@@ -112,19 +115,29 @@ def fallback(api, *, get, now=None, timeout=12):
     for datekey, keys, url, parser in groups:
         if day <= str(result.get(datekey) or '') <= (now or datetime.now(TZ)).astimezone(TZ).date().isoformat() and all(result.get(k) is not None for k in keys):
             sources[datekey]='OPENAPI';continue
-        try:
-            r=get(url,timeout=(5,min(12,int(timeout))),headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'},allow_redirects=False)
-            r.raise_for_status()
-            if getattr(r,'status_code',200)!=200:raise ValueError('non-200')
-            raw=getattr(r,'content',b'') or b''
-            if len(raw)>8_000_000:raise ValueError('HTML too large')
-            html=r.text
-            # never substitute an older or ambiguous date
-            parsed=parser(html,day)
-            if not parsed:raise ValueError('date/header/arithmetic verification failed')
-            for k in (datekey,*keys):result.pop(k,None)
-            result.update(parsed);sources[datekey]='OFFICIAL_HTML';diag.append(f'H243期交所官方網頁核實 {datekey}={day}')
-        except Exception as exc:diag.append(f'H243官方網頁備援未核實 {datekey}：{type(exc).__name__}: {str(exc)[:100]}')
+        # A default report may be cached at the previous trading day. Query
+        # the explicit session and try the official export as a bounded fallback.
+        query_day=day.replace('-', '/')
+        params=({'queryStartDate':query_day,'queryEndDate':query_day} if url==PCR_URL
+                else {'queryDate':query_day,'doQuery':'1','queryType':'1'})
+        failures=[]
+        for endpoint in (url, PCR_REPORT_URL if url==PCR_URL else FUT_REPORT_URL):
+            try:
+                r=get(endpoint,params=params,timeout=(5,min(12,int(timeout))),headers={'User-Agent':'Mozilla/5.0','Accept':'text/html','Cache-Control':'no-cache'},allow_redirects=False)
+                r.raise_for_status()
+                if getattr(r,'status_code',200)!=200:raise ValueError('non-200')
+                raw=getattr(r,'content',b'') or b''
+                if len(raw)>8_000_000:raise ValueError('HTML too large')
+                parsed=parser(r.text,day)
+                if not parsed:raise ValueError('date/header/arithmetic verification failed')
+                for k in (datekey,*keys):result.pop(k,None)
+                result.update(parsed);sources[datekey]='OFFICIAL_HTML'
+                diag.append(f'H258R4期交所官方網頁核實 {datekey}={day}｜{endpoint.rsplit("/",1)[-1]}')
+                break
+            except Exception as exc:
+                failures.append(f'{endpoint.rsplit("/",1)[-1]}:{type(exc).__name__}')
+        if datekey not in sources:
+            diag.append(f'H258R4官方網頁備援未核實 {datekey} 目標{day}｜'+','.join(failures))
     if len(sources)==2 and 'OFFICIAL_HTML' in sources.values():
         result['來源']='TAIFEX_OFFICIAL_DUAL_VERIFIED';result['H243來源']=sources
     elif 'OFFICIAL_HTML' in sources.values():

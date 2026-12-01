@@ -345,7 +345,11 @@ if callable(load_auto_scheduler_settings):
             else:
                 st.error(str(_rank_flash.get("message") or "中央排程順位保存驗證失敗。"))
         _active_run = (_auto_status.get("active_run") or {}) if isinstance(_auto_status, dict) else {}
-        if isinstance(_active_run, dict) and _active_run.get("pending_jobs"):
+        # H258R4: paused manual batches retain evidence, but are not live Workers.
+        _paused_batch = bool(isinstance(_active_run, dict) and _active_run.get("paused_at"))
+        if _paused_batch:
+            st.info("H258-R4｜先前手動批次已結束／暫停待補跑；保留未完成清單，不視為 Worker 卡住。")
+        if isinstance(_active_run, dict) and _active_run.get("pending_jobs") and not _paused_batch:
             _pending_labels = [AUTO_JOB_LABELS.get(str(x), str(x)) for x in (_active_run.get("pending_jobs") or [])]
             _current_job_key = str(_active_run.get("current_job") or _active_run.get("last_job") or "")
             _current_job_label = AUTO_JOB_LABELS.get(_current_job_key, _current_job_key or "尚未開始")
@@ -370,6 +374,7 @@ if callable(load_auto_scheduler_settings):
         _last_wakeup_text = str((_auto_status or {}).get("last_wakeup_at") or "")
         _m4.metric("最後喚醒", _last_wakeup_text or "尚未執行")
         _m5.metric("喚醒來源", str((_auto_status or {}).get("last_wakeup_source") or "未標記"))
+        st.caption("例行排程各工作最後狀態與上方手動批次回執為不同驗收口徑；手動成功不會覆寫例行歷史。")
         # H158: central heartbeat success is NOT the same as completed Page07.
         # Surface the last authoritative per-job result without rewriting history.
         _h158_jobs = (_auto_status.get("jobs") or {}) if isinstance(_auto_status, dict) else {}
@@ -435,7 +440,7 @@ if callable(load_auto_scheduler_settings):
             except (ValueError,TypeError):
                 pass
         if _auto_cfg.get("enabled"):
-            if isinstance(_active_run, dict) and _active_run.get("pending_jobs"):
+            if isinstance(_active_run, dict) and _active_run.get("pending_jobs") and not _paused_batch:
                 _current_job_key = str(_active_run.get("current_job") or _active_run.get("last_job") or "")
                 _current_job_label = AUTO_JOB_LABELS.get(_current_job_key, _current_job_key or "尚未開始")
                 if _progress_age_min is not None and _progress_age_min <= 35:
