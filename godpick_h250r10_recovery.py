@@ -84,17 +84,23 @@ def proof_reason(row,a,ident):
     return 'ADJUSTED_INVALID_PROOF'
 
 
-def plan(rows,a,kind,limit,cfg,fetch=None):
+def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     import godpick_h250r7_tracking as r
     from godpick_h250r9_evidence import resolve, MAP, encode
     from godpick_h258r19_market_scope import cross_transfer, scope_review, endpoint_review
+    full=cfg.get('h258r17_full_scan') is True
+    r22=full and cfg.get('h258r22_reprobe') is True
+    if fallback_fetch is None and fetch is None and r22:
+        fallback_fetch=lambda *args:r.fetch_adjusted(*args,host='query2.finance.yahoo.com')
     fetch=fetch or r.fetch_adjusted
     # Reuse the verified R9 raw calculations. R10 owns only adjusted query
     # scheduling and a separate diagnostic record. Do not call provider twice.
     changes,st,g=r.build_extended_plan(rows,a,kind,max(len(rows),limit),dict(cfg,adjusted_max_symbols=0))
     stats=Counter(st);gaps=Counter(g);ids=Counter(r.text(x.get('record_id')) for x in rows)
-    diags={};metadata={};groups=defaultdict(list);eligible_keys=[];mappings={}
+    diags={};metadata={};groups=defaultdict(list);eligible_keys=[];mappings={};migration=set()
     idx=r.TASKS.index(kind);field=GAP_FIELDS[idx];now=a.cal.now
+    from godpick_h258r22_reference_audit import cohorts
+    stale_cohorts=cohorts(rows,a)
     if idx==0:
         for k in ('ADJUSTED_PENDING','ADJUSTED_PROVIDER_DEFERRED','ADJUSTED_SYMBOLS_ATTEMPTED','ADJUSTED_CORROBORATED','PAGE08_CURRENT_REUSED'):
             stats.pop(k,None)
@@ -115,6 +121,9 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
                     anchor=a.cal.days[i-1]
                     diag['reference_review']={'anchor_day':anchor,'reference':r.base_price(row),
                         'official_closes':{m:a.quotes.get((m,ident[2]),{}).get(anchor) for m in ('TWSE','TPEX')}}
+                    if rid in stale_cohorts:
+                        diag['reference_review']['stale_cohort']=stale_cohorts[rid]
+                        stats['STALE_REFERENCE_COHORT']+=1
             continue
         _,state,legacy=(r.current_delta,r.nday_delta,r.hits_delta)[idx](eff,a,eid)
         diag['state']=state
@@ -127,7 +136,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             diag['periods']=period_audit(dict(eff,**changes.get(rid,{})),a,eid)
         if idx or state!='READY':continue
         if r.adjusted_proof_valid(eff,a,eid):
-            stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None);continue
+            stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None);diag.pop('alternate_endpoint_review',None);diag.pop('alternate_attempt_reason',None);continue
         reason=proof_reason(eff,a,eid);stats[reason]+=1
         old_day=r.parse(eff.get(r.ADJ_PROOF)).get('day')
         if reason=='ADJUSTED_OLD_DAY' and isinstance(old_day,str) and r.adjusted_proof_valid(eff,a,eid,asof=old_day):
@@ -146,6 +155,20 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         old=r.parse(row.get(field))
         if prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and isinstance(old.get('raw_endpoint_review'),dict):
             diag['raw_endpoint_review']=old['raw_endpoint_review']
+        if prev and isinstance(old.get('alternate_endpoint_review'),dict):diag['alternate_endpoint_review']=old['alternate_endpoint_review']
+        if prev and isinstance(old.get('alternate_attempt_reason'),str):diag['alternate_attempt_reason']=old['alternate_attempt_reason']
+        # R19 added numeric endpoint diagnosis, but existing R17 attempts had
+        # no numbers and were still held by the old six-hour cooldown. Reprobe
+        # once per old uninstrumented attempt, NOT on every manual click.
+        prior_doc=r.parse(row.get(ATTEMPT))
+        old_review=old.get('raw_endpoint_review')
+        old_review=old_review if isinstance(old_review,dict) else {}
+        if (r22 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and
+                prior_doc.get('probe_revision')!='R22' and
+                not all(isinstance(old_review.get(k),dict) and
+                        'official_close' in old_review[k] and
+                        'provider_raw' in old_review[k] for k in ('start','end'))):
+            migration.add(rid)
         groups[eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
@@ -154,7 +177,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     for key,items in groups.items():
         # A successful prior session must not impose its cooldown on a new session.
         # Failed queries retain their existing cooldown, including across dates.
-        due=[x for x in items if x[4] is None or now-x[4][0]>=cooldown or (x[4][1]=='ADJUSTED_CORROBORATED' and isinstance(x[4][2],str) and x[4][2]<a.latest)]
+        due=[x for x in items if x[0] in migration or x[4] is None or now-x[4][0]>=cooldown or (x[4][1]=='ADJUSTED_CORROBORATED' and isinstance(x[4][2],str) and x[4][2]<a.latest)]
         if due:
             rank=min((x[4][0].isoformat() if x[4] else '') for x in due)
             eligible_keys.append((rank,key,due))
@@ -163,7 +186,6 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             if x[0] not in due_ids:
                 stats['ADJUSTED_COOLDOWN']+=1;diags[x[0]][1]['adjusted']='COOLDOWN'
     # Full manual scan gets a bounded multi-wave envelope, not an unlimited retry.
-    full=cfg.get('h258r17_full_scan') is True
     cap=max(0,min(int(cfg.get('adjusted_max_symbols',768 if full else 128)),768 if full else 256))
     if idx==0:
         stats['ADJUSTED_SYMBOL_CAP']=cap
@@ -186,6 +208,19 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         due=due[:budget]
         if not due:continue
         chosen.append((rank,key,due));reserved.update(x[0] for x in due);budget-=len(due)
+    def probe(key, due, deadline):
+        start=min(x[3][3] for x in due)
+        primary=fetch(*key,start,a.latest)
+        alternate=None; alternate_reason=''
+        # Query a second chart host only when primary endpoints fail exact
+        # exchange corroboration. Same provider, not independent price proof.
+        # The alternate must independently pass the unchanged official gate.
+        if r22 and fallback_fetch is not None and time.monotonic()<deadline and any(
+            r.adjusted_delta(x[2],a,x[3],primary)[1] in ('OFFICIAL_RAW_MISMATCH','PROVIDER_ENDPOINT_MISSING') for x in due):
+            try:alternate=fallback_fetch(*key,start,a.latest);alternate_reason='RETURNED'
+            except Exception as exc:
+                msg=str(exc);alternate_reason=msg if isinstance(exc,ValueError) and re.fullmatch(r'[A-Z0-9_]{1,70}',msg) else 'PROVIDER_ERROR'
+        return primary,alternate,alternate_reason
     if chosen:
         # Cooperative wall budget: finish an already started read-only wave.
         deadline=time.monotonic()+query_seconds
@@ -196,12 +231,17 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
                 if start and time.monotonic()>=deadline:
                     stats['ADJUSTED_QUERY_BUDGET_REACHED']=1;break
                 wave=chosen[start:start+8]
-                fs={ex.submit(fetch,*key,min(x[3][3] for x in due),a.latest):key for _,key,due in wave}
+                fs={ex.submit(probe,key,due,deadline):key for _,key,due in wave}
                 for f in as_completed(fs):
-                    try:results[fs[f]]=(f.result(),'')
+                    try:
+                        primary,alternate,alternate_reason=f.result()
+                        results[fs[f]]=(primary,'',alternate,alternate_reason)
+                        if alternate_reason:
+                            stats['ADJUSTED_ALTERNATE_QUERIES']+=1
+                            if alternate_reason=='HTTP_429':gaps['ADJUSTED_FETCH_HTTP_429']+=1
                     except Exception as exc:
                         s=str(exc);reason=s if isinstance(exc,ValueError) and re.fullmatch(r'[A-Z0-9_]{1,70}',s) else 'PROVIDER_ERROR'
-                        results[fs[f]]=(None,reason);gaps['ADJUSTED_FETCH_'+reason]+=1
+                        results[fs[f]]=(None,reason,None,'');gaps['ADJUSTED_FETCH_'+reason]+=1
                 if gaps.get('ADJUSTED_FETCH_HTTP_429',0):
                     stats['ADJUSTED_RATE_LIMITED']=1;break
     stats['ADJUSTED_SYMBOLS_ATTEMPTED']=len(results) if idx==0 else 0
@@ -219,23 +259,34 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             diag=diags[rid][1]
             if key not in results or rid not in reserved:
                 stats['ADJUSTED_PROVIDER_DEFERRED']+=1;diag['adjusted']='QUEUED';continue
-            provider,reason=results[key];delta={}
+            provider,reason,alternate,alternate_reason=results[key];delta={}
             if provider is not None:delta,reason=r.adjusted_delta(eff,a,eid,provider)
+            if alternate is not None and not delta:
+                alt_delta,alt_reason=r.adjusted_delta(eff,a,eid,alternate)
+                if alt_delta:
+                    delta,reason=alt_delta,alt_reason
+                    stats['ADJUSTED_ALTERNATE_VERIFIED']+=1
+                else:
+                    diag['alternate_endpoint_review']=endpoint_review(a,eid,alternate)
+                    diag['alternate_attempt_reason']=alt_reason
+            elif alternate_reason and not delta:
+                diag['alternate_attempt_reason']=alternate_reason
             if rid not in due_ids:
                 # Reuse a successful response only; a failed shared response
                 # must not extend another record's cooldown.
                 if not delta:continue
                 stats['ADJUSTED_SHARED_REUSED']+=1
                 stats['ADJUSTED_COOLDOWN']-=1
-            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason})
+            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R22'} if r22 else {})})
+            if rid in migration:stats['ADJUSTED_LEGACY_REPROBED']+=1
             metadata.setdefault(rid,{})[ATTEMPT]=attempt
             if delta:
                 changes.setdefault(rid,{}).update(delta)
                 if mappings[rid]:changes[rid][MAP]=encode(mappings[rid])
                 elif r.text(row.get(MAP)):changes[rid][MAP]=''
-                stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None)
+                stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None);diag.pop('alternate_endpoint_review',None);diag.pop('alternate_attempt_reason',None)
             else:
-                stats['ADJUSTED_ATTEMPT_FAILED']+=1;diag['adjusted']=reason;gaps[reason]+=1
+                stats['ADJUSTED_ATTEMPT_FAILED']+=1;diag['adjusted']=reason;diag['previous_attempt_reason']=reason;gaps[reason]+=1
                 if reason=='OFFICIAL_RAW_MISMATCH' and provider is not None:diag['raw_endpoint_review']=endpoint_review(a,eid,provider)
     if idx==0:
         stats['ADJUSTED_PENDING']=sum(1 for _,d in diags.values() if d.get('adjusted') not in (None,'VERIFIED'))
@@ -374,5 +425,5 @@ def diagnostic_details(df):
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []
-            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {})})
-    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對'])
+            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {}),'第二端點核對':r.compact(doc.get('alternate_endpoint_review') or {}),'第二端點原因':str(doc.get('alternate_attempt_reason') or '')})
+    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對','第二端點核對','第二端點原因'])

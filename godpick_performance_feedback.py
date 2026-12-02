@@ -579,6 +579,11 @@ def build_godpick_performance_profile(records: list[dict[str, Any]] | pd.DataFra
     if df.empty:
         return _empty_profile("沒有可用股神推薦紀錄")
     df = df.loc[:, ~df.columns.duplicated()].copy()
+    from godpick_h258r22_reference_audit import excluded_from_learning
+    excluded=df.apply(excluded_from_learning,axis=1).astype(bool)
+    total_records=len(df);stale_excluded=int(excluded.sum());df=df.loc[~excluded].copy()
+    if df.empty:
+        empty=_empty_profile("舊參考價異常樣本已隔離");empty.setdefault("data_quality",{}).update(total_records=total_records,excluded_stale_reference=stale_excluded);return empty
     df["_feedback_return_pct"] = _tracking_return_series(df)
     df["_feedback_suspicious"] = _suspicious_horizon_mask(df)
     df["_feedback_business_age"] = _business_age_series(df)
@@ -597,6 +602,7 @@ def build_godpick_performance_profile(records: list[dict[str, Any]] | pd.DataFra
     ].copy()
     if valid.empty:
         empty = _empty_profile("股神推薦紀錄缺少可計算報酬欄位")
+        empty.setdefault("data_quality",{}).update(total_records=total_records,excluded_stale_reference=stale_excluded)
         empty["near_threshold_shadow_diagnostics"] = near_threshold_shadow
         return empty
 
@@ -623,7 +629,8 @@ def build_godpick_performance_profile(records: list[dict[str, Any]] | pd.DataFra
         "message": "ok",
         "baseline": {k: round(v, 4) if isinstance(v, float) else v for k, v in baseline.items()},
         "data_quality": {
-            "total_records": int(len(df)),
+            "total_records": total_records,
+            "excluded_stale_reference":stale_excluded,
             "trusted_records": int(len(valid)),
             "effective_weighted_samples": round(float(pd.to_numeric(valid["_feedback_weight"], errors="coerce").fillna(0.0).sum()), 2),
             "formal_or_radar_records": int((~df["_feedback_sample_type"].astype(str).str.startswith(("C", "D"))).sum()),

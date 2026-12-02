@@ -476,9 +476,13 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
     brier_values: list[float] = []
     error_taxonomy: dict[str, int] = {}
     total = 0
+    stale_excluded=0
+    from godpick_h258r22_reference_audit import excluded_from_learning
     for raw in rows:
         if not isinstance(raw, dict):
             continue
+        if excluded_from_learning(raw):
+            stale_excluded+=1;continue
         outcome = _outcome_value(raw)
         if outcome is None:
             continue
@@ -518,6 +522,7 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
         "version": LEARNING_SYSTEM_VERSION,
         "built_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "eligible_samples": total,
+        "excluded_stale_reference":stale_excluded,
         "global_metrics": global_stats,
         "route_stats": {k: _stats(v) for k, v in groups.items()},
         "regime_stats": {k: _stats(v) for k, v in regimes.items()},

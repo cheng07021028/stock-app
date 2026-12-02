@@ -78,15 +78,23 @@ def safe_tracking_message(job,message):
     # Never forward exception text, provider URLs, credentials or row identities.
     if job == 'macro_full' and str(message or '').startswith('H258R10_MACRO_BUDGET：'):
         return '大盤時間預算已達；部分未完成，保留既有資料'
+    if job=='feedback_learning':
+        m=re.search(r'｜H258R21新聞及H82/H89 (完成|待核)',str(message or ''))
+        if not m:return ''
+        extra=re.findall(r'｜(H83新聞|H82學習|H89學習) (SUCCESS|PENDING)(?=｜|$)',str(message or ''))
+        return 'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
     if job not in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
         return ''
     text=str(message or '')
     if not re.match(r'^R(?:[789]|10) (?:推薦後績效|正式N日績效|隔日命中追蹤)｜',text):return ''
     labels={'IDENTITY_PENDING':'原始身分待證','CALENDAR_GAP':'交易日曆缺口','QUOTE_PENDING':'行情待證','ADJUSTED_PENDING':'還原價待證','DEFERRED':'待分批','CLOSED_PUBLICATION_RESOLVED':'休市推薦已對應','OFFICIAL_MARKET_RESOLVED':'市場已對應','ADJUSTED_NEW_CONFIRMED':'新增還原確認','ADJUSTED_CORROBORATED':'還原已核對','ADJUSTED_PROVIDER_DEFERRED':'還原待查詢','ADJUSTED_COOLDOWN':'還原冷卻','ADJUSTED_ATTEMPT_FAILED':'還原查詢未證','DIAGNOSTICS_CONFIRMED':'診斷已保存','WORK_VERIFIED':'執行已確認','ADJUSTED_RATE_LIMITED':'來源限流','ADJUSTED_ATTEMPTS_CONFIRMED':'還原查詢履歷已保存','ADJUSTED_SYMBOL_CAP':'單輪股票查詢上限','ADJUSTED_SYMBOLS_ATTEMPTED':'實查股票','ADJUSTED_SYMBOLS_DEFERRED':'待查股票','ADJUSTED_HISTORICAL_VERIFIED':'歷史還原已核實（非當日）','ADJUSTED_QUERY_BUDGET_REACHED':'查詢預算已達','ADJUSTED_SHARED_REUSED':'同股證據重用','ADJUSTED_FULL_SCAN':'手動完整查詢模式','MARKET_SCOPE_REVIEW':'市場身分待核紀錄','ADJUSTED_CROSS_MARKET_REVIEW':'跨市場還原待核'}
-    result=['H258R19'] if '｜H258R19' in text else ['H258R17'] if '｜H258R17' in text else ['H258R15'] if '｜H258R15' in text else []
+    labels.update({'ADJUSTED_LEGACY_REPROBED':'舊衝突重新核查','ADJUSTED_ALTERNATE_QUERIES':'第二端點查詢','ADJUSTED_ALTERNATE_VERIFIED':'第二端點核實','STALE_REFERENCE_COHORT':'舊參考價群組隔離'})
+    result=['H258R22'] if '｜H258R22' in text else ['H258R19'] if '｜H258R19' in text else ['H258R17'] if '｜H258R17' in text else ['H258R15'] if '｜H258R15' in text else []
     for pat,label in [(r'08權威 (\d{1,7}) 筆','歷史'),(r'永久確認 (\d{1,7}) 筆','永久確認'),(r'官方補證查詢 (\d{1,7})','官方補證查詢'),(r'核實行情 (\d{1,7})','新增核實行情'),(r'個股月報查詢 (\d{1,7})','個股月報查詢'),(r'月報診斷 (\d{1,7})','月報待核診斷'),(r'市場範圍待核 (\d{1,7})','市場範圍待核行情')]:
         m=re.search(pat,text)
         if m:result.append(label+' '+m.group(1)+' 筆')
+    day=re.search(r'官方至 (\d{4}-\d{2}-\d{2})',text)
+    if day:result.append('官方至 '+day.group(1))
     for k,label in labels.items():
         m=re.search(r'(?<![A-Z_])'+k+r' (\d{1,7})(?!\d)',text)
         if m:result.append(label+' '+m.group(1))
@@ -109,8 +117,8 @@ class ProgressPublisher:
         # Actions log is an independent progress channel if Contents telemetry
         # temporarily fails. Only known job IDs and numeric/status fields.
         kind=event.get('event');job=event.get('job')
-        from godpick_h258r9_execution import STAGES
-        if kind=='job_stage' and (job!='macro_full' or event.get('stage') not in STAGES):return
+        from godpick_h258r9_execution import valid_stage
+        if kind=='job_stage' and not valid_stage(job,event.get('stage')):return
         if kind in ('run_start','run_complete') or (kind in ('job_start','job_complete','job_stage') and job in self.labels):
             print('H258-R5 progress '+json.dumps({'event':kind,'job':job if job in self.labels else None,'status':event.get('status') if event.get('status') in RESULTS else None,'returned':event.get('completed_jobs'),'total':event.get('total_jobs')},ensure_ascii=False),flush=True)
         if not self.enabled:return
@@ -387,13 +395,19 @@ def clear_poll(st):
         st.session_state.pop(k,None)
 
 
-def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
+def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_scope=False):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
-        try:plan=plan_enabled(config,labels)
-        except Exception:plan=[]
-        st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期、總開關及例行完成/冷卻紀錄；直接啟動專用 Worker，不經中央到期判斷；共用資料寫入須安全序列化。07固定最後且保留資料前置條件。實際計畫以Worker回報為準。')
+        st.markdown('#### H258-R21｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
+        if full_scope:
+            from godpick_h258r21_full_scope import full_plan
+            plan=full_plan()
+            st.caption('固定14項，不依中央設定、啟用勾選、日期、時段、例行冷卻或舊批次狀態。每次明確點擊送出新派工；有活動寫入時由Actions安全排隊。07保留核心資料及正式交易品質門檻。')
+        else:
+            try:plan=plan_enabled(config,labels)
+            except Exception:plan=[]
+            st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期、總開關及例行完成/冷卻紀錄；直接啟動專用 Worker，不經中央到期判斷；共用資料寫入須安全序列化。07固定最後且保留資料前置條件。實際計畫以Worker回報為準。')
+        token=owner=repo=''
         receipt=obj(st.session_state.get('_r5_receipt'));rid=str(receipt.get('run_id') or '');api=None;probe=None;probe_msg='';snap={};status=obj(st.session_state.get('_r6_runtime_status'));request_id=str(receipt.get('request_id') or '');queue={};queue_owner=None;queue_state='';recovery={};discovery_msg=''
         try:
             token,owner,repo=credentials(st);api=API(token,owner,repo)
@@ -449,18 +463,22 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
         queue_locked=bool(request_id and (not queue.get('available') or queue_state not in ('VERIFIED','INCOMPLETE','EXPIRED')))
         busy=bool(number(probe) or m['state'] in ACTIVE or queue_locked)
         disabled=bool(not plan or cool or probe is None or busy or unknown_receipt or (not request_id and number(rid) and not snap.get('available')) or not callable(dispatch))
-        if st.button(f'🚀 手動強制執行全部已啟用工作（{len(plan)}項）',key='h250r5_force_enabled',type='primary',disabled=disabled,use_container_width=True):
+        if full_scope:disabled=not callable(dispatch)
+        if st.button('🚀 隨時一鍵強制更新全部14項' if full_scope else f'🚀 手動強制執行全部已啟用工作（{len(plan)}項）',key='h250r5_force_enabled',type='primary',disabled=disabled,use_container_width=True):
             st.session_state['_r5_click_epoch']=time.time();st.session_state['_v191_h19_autocatchup_try_epoch']=time.time()
             st.info('正在受理手動強制更新：核對專用工作流程及建立永久派工，尚未開始業務更新。')
             st.progress(0.,text=f'派工中｜0 / {len(plan)} 項已返回')
             try:
                 branch=str(_r8_setting('GITHUB_CODE_BRANCH', 'main', st=st) or 'main').strip()
                 if branch!='main':raise ValueError('nonmain')
-                active,msg=active_manual(token=token,owner=owner,repo=repo)
+                if not token or not part(owner) or not part(repo):
+                    st.error('未派工：目前APP缺少有效GitHub憑證或儲存庫設定。請看H162診斷；未啟動任何工作。');return
+                if full_scope:active,msg='', ''
+                else:active,msg=active_manual(token=token,owner=owner,repo=repo)
                 if active is None:st.warning('未派送：'+msg);return
                 if active:st.session_state['_r5_receipt']={'ok':True,'run_id':active,'manual_job':MODE,'message':msg}
                 else:
-                    details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details)
+                    details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details,**({'full_scope':True} if full_scope else {}))
                     # Any ambiguous response is held until user confirms Actions; never auto-resend.
                     st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),**details}
                     if not ok:st.session_state['_r5_receipt']['uncertain']=True;st.error(str(msg))
@@ -505,7 +523,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                             ok,msg,details=submit(Store(token,owner,repo),request_id);st.session_state['_r5_receipt']={**receipt,**details,'message':msg};st.info(msg);clear_poll(st);st.rerun()
                     else:st.info('舊版人工派工：等待原中央 Worker；不會中斷正在寫入的批次。')
                 if direct_request and queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and m['state']=='completed':
-                    st.warning('本次專用 Run 已結束；仍有未驗收的永久派工鎖。已開始但未返回的工作可能有部分寫入，不會自動重跑。')
+                    st.warning(('本次專用 Run 已結束；舊回執仍待查核，但不阻擋新的固定14項派工。' if full_scope else '本次專用 Run 已結束；仍有未驗收的永久派工鎖。')+'已開始但未返回的工作可能有部分寫入，不會自動重跑。')
                     st.caption('請先在第08頁重新載入並核對 GitHub 權威紀錄（不要按儲存或刪除），再關閉本次未完成回執。此操作不執行股票更新。')
                     ack=st.checkbox('已查核本次 GitHub 日誌與權威資料，接受保留未返回項目為待查；僅關閉舊批次，不重跑',key='h258r16_close_ack_'+request_id)
                     if st.button('核對並關閉已終止的人工批次（解除舊鎖）',key='h258r16_close_'+request_id,disabled=not ack):
@@ -554,12 +572,13 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                     elapsed=f'｜已執行 {secs//60} 分 {secs%60} 秒'
                 except (ValueError,TypeError):elapsed=''
                 st.info(('目前工作：'+labels.get(k,k)+elapsed) if m['state']=='in_progress' else ('最後開始但未返回：'+labels.get(k,k)+'｜遠端是否仍在執行尚未核實'))
-                from godpick_h258r9_execution import STAGES
+                from godpick_h258r9_execution import valid_stage
                 stage_name=m['rows'][k].get('stage')
-                if k=='macro_full' and stage_name in STAGES:
+                if valid_stage(k,stage_name):
                     st.caption('目前子任務：'+stage_name+'｜子任務開始 '+str(m['rows'][k].get('stage_at') or '未取得'))
-                    from godpick_h258r9_execution import MACRO_BUDGET_SECONDS
-                    st.caption(f'H258-R10 大盤共用查詢預算 {MACRO_BUDGET_SECONDS} 秒；只在安全階段停止新查詢，不強制終止寫入。')
+                    if k=='macro_full':
+                        from godpick_h258r9_execution import MACRO_BUDGET_SECONDS
+                        st.caption(f'H258-R10 大盤共用查詢預算 {MACRO_BUDGET_SECONDS} 秒；只在安全階段停止新查詢，不強制終止寫入。')
                 try:
                     last=datetime.fromisoformat(str(m['updated'] or '').replace('Z','+00:00'))
                     if last.tzinfo is None:last=last.replace(tzinfo=timezone(timedelta(hours=8)))
@@ -593,12 +612,14 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             if table:st.dataframe(table,hide_index=True,use_container_width=True,height=min(620,38*(len(table)+1)+8))
         if snap.get('progress_error') and not m['batch']:st.caption('尚未取得逐項遠端回報：'+str(snap['progress_error'])+'。若流程已完成，須核對永久履歷；不推測進度。')
         if busy:
-            st.info(('已有人工批次排隊／執行中，已鎖定重複派送。' if number(probe) or m['state'] in ACTIVE else '本次永久派工尚未終結或遠端狀態未核實，已鎖定重複派送。')+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))
+            st.info(('可送出新的14項獨立派工；若已有寫入批次，新的Run將安全排隊，舊批次保留查核。' if full_scope else ('已有人工批次排隊／執行中，已鎖定重複派送。' if number(probe) or m['state'] in ACTIVE else '本次永久派工尚未終結或遠端狀態未核實，已鎖定重複派送。'))+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))
             if not request_id and number(probe) and str(probe)!=rid and st.button('切換查看目前活動人工批次',key='h250r6_follow_active'):
                 st.session_state['_r5_receipt']={'ok':True,'run_id':str(probe),'manual_job':MODE,'message':'使用者選擇活動Run'};st.rerun()
-        elif probe is None:st.warning('活動批次未能查核，暫停派送：'+str(probe_msg))
+        elif probe is None:st.warning(('活動批次未能查核；仍可嘗試建立新永久派工，須由GitHub確認：' if full_scope else '活動批次未能查核，暫停派送：')+str(probe_msg))
 
-        if not request_id and recovery.get('available'):
+        if full_scope and token and part(owner) and part(repo):
+            recovery=recent_requests(st,token,owner,repo)
+        if (full_scope or not request_id) and recovery.get('available'):
             # Explicit operator selection. The view is marked as historical/recovered
             # and no request is created, edited or claimed here.
             recent=list(reversed(recovery.get('rows',[])))[:10]
@@ -614,7 +635,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                 if st.button('解除無法識別的舊 Run 追蹤',key='h250r6_ack_unknown',disabled=not ack):
                     st.session_state.pop('_r5_receipt',None);clear_poll(st);st.rerun()
         elif unknown_receipt and not recovery.get('available'):
-            st.caption('永久佇列未確認，保留安全鎖；請查核遠端權限。')
+            st.caption('永久佇列未確認；請查核遠端權限。' if full_scope else '永久佇列未確認，保留安全鎖；請查核遠端權限。')
         with st.expander('查看本次設定預計執行順序',expanded=False):
             for i,k in enumerate(plan,1):st.write(f'{i:02d}｜{labels.get(k,k)}')
         st.caption('人工進度每10秒自動核對；排隊與環境初始化也會顯示。遠端回報暫不可用時以同一派工永久工作履歷為準，或查看 GitHub Actions 逐項日誌。下方共用排程資訊不是本輪人工進度。')

@@ -368,8 +368,12 @@ def build_learning_state(records: pd.DataFrame | list[dict[str, Any]] | None, se
     horizon = int(lcfg["primary_horizon"])
     rows = []
     suspicious = 0
+    stale_excluded=0
+    from godpick_h258r22_reference_audit import excluded_from_learning
     for _, s in df.loc[:, ~df.columns.duplicated()].iterrows():
         row = s.to_dict()
+        if excluded_from_learning(row):
+            stale_excluded+=1;continue
         ret = _horizon_return(row, horizon)
         if ret is None:
             continue
@@ -393,7 +397,7 @@ def build_learning_state(records: pd.DataFrame | list[dict[str, Any]] | None, se
     n = len(clean)
     min_n = int(lcfg["minimum_clean_samples"])
     if clean.empty:
-        return {"version": VERSION, "available": False, "generated_at": datetime.now().isoformat(timespec="seconds"), "clean_samples": 0, "excluded_suspicious_proxy": suspicious, "reason": "沒有乾淨成熟樣本", "execution_policy": {"entry_bias_pct": 0.0}}
+        return {"version": VERSION, "available": False, "generated_at": datetime.now().isoformat(timespec="seconds"), "clean_samples": 0, "excluded_suspicious_proxy": suspicious, "excluded_stale_reference":stale_excluded, "reason": "沒有乾淨成熟樣本", "execution_policy": {"entry_bias_pct": 0.0}}
 
     selection_win = float(clean["selection_success"].mean())
     selection_fail = float(clean["selection_failure"].mean())
@@ -432,7 +436,7 @@ def build_learning_state(records: pd.DataFrame | list[dict[str, Any]] | None, se
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "primary_horizon": horizon,
         "clean_samples": n,
-        "excluded_suspicious_proxy": suspicious,
+        "excluded_suspicious_proxy": suspicious, "excluded_stale_reference":stale_excluded,
         "selection": {
             "success_rate": round(selection_win, 4), "failure_rate": round(selection_fail, 4),
             "avg_return": round(float(clean["return"].mean()), 4),

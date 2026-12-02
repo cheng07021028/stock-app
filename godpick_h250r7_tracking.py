@@ -262,7 +262,7 @@ def _close_match(x,y):
     return x is not None and y is not None and abs(x-y)<=max(.011,y*1e-5)
 
 
-def fetch_adjusted(m,c,start,end,timeout=6):
+def fetch_adjusted(m,c,start,end,timeout=6,*,host='query1.finance.yahoo.com'):
     """Market-specific Yahoo adjusted close; no raw-price fallback.
     Verify explicit symbol, explicit adjusted array and exact Taipei sessions.
     HTTP failure is a gap, never a performance observation.
@@ -272,7 +272,8 @@ def fetch_adjusted(m,c,start,end,timeout=6):
     symbol=c+('.TW' if m=='TWSE' else '.TWO')
     begin=datetime.fromisoformat(start).replace(tzinfo=TZ)
     until=datetime.fromisoformat(end).replace(tzinfo=TZ)+timedelta(days=1)
-    response=requests.get('https://query1.finance.yahoo.com/v8/finance/chart/'+symbol,
+    if host not in ('query1.finance.yahoo.com','query2.finance.yahoo.com'):raise ValueError('BAD_PROVIDER_HOST')
+    response=requests.get('https://'+host+'/v8/finance/chart/'+symbol,
         params={'period1':int(begin.timestamp()),'period2':int(until.timestamp()),'interval':'1d','includeAdjustedClose':'true','events':'div,splits'},
         headers={'User-Agent':'Mozilla/5.0'},timeout=(3,timeout))
     if response.status_code!=200:raise ValueError('HTTP_'+str(response.status_code))
@@ -439,7 +440,19 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
     try:
         items=live_gap_items(rows,a)
         if not items:return a,{'status':'NO_QUOTE_GAPS','requests':0,'verified':0}
-        result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=120 if extended else 45)
+        prior={}
+        if extended:
+            for row in rows:
+                for field in GAP_FIELDS:
+                    for item in parse(row.get(field)).get('source_review',[]) or []:
+                        if not isinstance(item,dict):continue
+                        k=(item.get('market'),item.get('day'),item.get('code'))
+                        v=prior.setdefault(k,{})
+                        for prefix in ('daily','monthly'):
+                            if str(item.get(prefix+'_observed_at',''))>str(v.get(prefix+'_observed_at','')):
+                                v.update({x:item[x] for x in (prefix+'_observed_at',prefix+'_status') if x in item})
+        kwargs={'prior_reviews':prior} if extended else {}
+        result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=120 if extended else 45,**kwargs)
         verified=sum(len(x.get('verified_codes',[])) for x in result['targets'])
         summary={'status':'RECHECKED','requests':result['requests'],'verified':verified,
                  'target_days':len(result['targets']),'counts':dict(Counter(x['status'] for x in result['targets'])),
@@ -455,18 +468,17 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
             for c in target.get('codes',[]):
                 m,d=target['market'],target['day']
                 if d in a.bars.get((m,c),{}):continue
-                review[m,d,c]=dict(market=m,day=d,code=c,daily_status=target.get('source_reason',target['status']))
+                k=(m,d,c)
+                # Only real source requests renew cooldown. Deferred/cooldown
+                # targets preserve the previous observation and its reason.
+                if target['status'] not in ('COOLDOWN','BUDGET_DEFERRED','QUEUED','H190_PARTITION_MISSING'):
+                    status=target.get('source_reason',target['status'])
+                    if status=='TARGET_QUOTES_VERIFIED' and c not in target.get('verified_codes',[]):status='NO_TARGET_QUOTES_CONFIRMED'
+                    review[k]=dict(market=m,day=d,code=c,daily_status=status)
+                    if target.get('observed_at'):review[k]['daily_observed_at']=target['observed_at']
         try:
             # Daily and monthly endpoints can share the same exchange limit.
             limited={t['market'] for t in result['targets'] if t.get('source_reason')=='HTTP_429'}
-            prior={}
-            for row in rows:
-                for field in GAP_FIELDS:
-                    doc=parse(row.get(field))
-                    for item in doc.get('source_review',[]) or []:
-                        if not isinstance(item,dict) or not item.get('monthly_observed_at'):continue
-                        k=(item.get('market'),item.get('day'),item.get('code'))
-                        if str(item['monthly_observed_at'])>str(prior.get(k,{}).get('monthly_observed_at','')):prior[k]=item
             monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75,prior_reviews=prior)
             summary['monthly_requests']=monthly['requests']
             summary['monthly_reviewed']=len(monthly['reviews'])
@@ -543,7 +555,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
         details={'outcome':outcome,'authority_count':len(rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
         if r10:
-            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
+            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R22' if cfg.get('h258r22_reprobe') else 'H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
         if r10 and ok and pending:
             # Keep evidence and permanent-write outcomes visible even in the
@@ -555,10 +567,12 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             msg=headline+'｜'+('、'.join(f'{k} {v}' for k,v in stats.items()))
         if r10:
             marker='｜H258R19｜H258R17' if cfg.get('h258r17_gap_review') else '｜H258R19｜H258R15'
+            if cfg.get('h258r22_reprobe'):marker='｜H258R22'+marker
             if kind==TASKS[0]:marker+=f" 查詢上限 {stats.get('ADJUSTED_SYMBOL_CAP',0)}／實查 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／待查股票 {stats.get('ADJUSTED_SYMBOLS_DEFERRED',0)}"
             if gap_recovery is not None:
                 details['official_gap_recovery']=gap_recovery
                 marker+=f"／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}／個股月報查詢 {gap_recovery.get('monthly_requests',0)}／月報診斷 {gap_recovery.get('monthly_reviewed',0)}／市場範圍待核 {gap_recovery.get('scope_reviewed',0)}"
+            if cfg.get('h258r22_reprobe'):marker+=f'／官方至 {a.latest}'
             msg=msg.replace('｜WORK_VERIFIED 1','｜WORK_VERIFIED 1'+marker,1) if '｜WORK_VERIFIED 1' in msg else msg+marker
         if not ok:
             msg+='｜遠端未確認，不計成功'

@@ -101,7 +101,7 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
     return {'requests':count,'reviews':out,'remaining_groups':len(queue)-count,'cooldown_groups':cooled}
 
 
-def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False, archive=None, max_seconds=None):
+def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False, archive=None, max_seconds=None, prior_reviews=None):
     from godpick_h250r7_tracking import load_archive
     if not 1<=budget<=12:raise ValueError('budget outside 1..12')
     root=Path(root);p=root/'data/h190';a=archive if archive is not None else load_archive(root,now);queue,scope_reviews=routing_plan(items,a);result=[];count=0
@@ -119,6 +119,7 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
     if durable:
         queue.sort(key=lambda x:(last(*x[:2]).get('at',''),-len(x[2]),x[0],x[1]))
     rate_limited=False
+    prior_reviews=prior_reviews if isinstance(prior_reviews,dict) else None
     if apply and http is None:
         import requests
         http=requests.Session()
@@ -129,7 +130,24 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
         # R12 permits verified additive receipts after the original immutable supplement.
         # The existing ledger still rate-limits repeated date requests.
         if not apply:continue
-        if durable:
+        if durable and prior_reviews is not None:
+            due=[];cooled=[]
+            for c in codes:
+                prior=prior_reviews.get((m,d,c),{})
+                try:
+                    stamp=datetime.fromisoformat(prior.get('daily_observed_at',''))
+                    status=prior.get('daily_status','')
+                    if stamp.tzinfo is None or stamp>now:raise ValueError('invalid review time')
+                    # Positive additions are immutable. A genuinely missing
+                    # target is not repeatedly requested every new runner.
+                    wait=168 if status=='NO_TARGET_QUOTES_CONFIRMED' else 24
+                    if now-stamp<timedelta(hours=wait):cooled.append(c);continue
+                except (ValueError,TypeError):pass
+                due.append(c)
+            if cooled:row['cooled_codes']=cooled
+            if not due:row['status']='COOLDOWN';continue
+            codes=due;row['codes']=codes
+        if durable and prior_reviews is None:
             prev=last(m,d)
             if prev:
                 stamp=datetime.fromisoformat(prev['at'])
@@ -138,6 +156,7 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
                     row['status']='COOLDOWN';continue
         if count>=budget or rate_limited or (deadline is not None and time.monotonic()>=deadline):row['status']='BUDGET_DEFERRED';continue
         count+=1
+        row['observed_at']=now.isoformat()
         try:
             params={'date':d.replace('-',''),'type':'ALLBUT0999','response':'json'} if m=='TWSE' else {'date':d.replace('-','/'),'type':'EW','response':'json'}
             raw=ar._get(http,ar.URLS[m],params,12)

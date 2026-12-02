@@ -123,6 +123,7 @@ def render_summary(st,df):
     st.caption("H250-R13｜歷史缺口診斷（已保存狀態，非即時全數核實；R13 已鑑識的 N 日樣本僅統計已核實期間，不影響原始歷史資料）。")
     st.dataframe(diagnostics_table(df),hide_index=True,use_container_width=True)
     st.caption('H258-R19｜市場轉換、興櫃範圍、停牌／換股、休市參考價及還原端點衝突獨立揭露；仍未核實的歷史紀錄不算成功，且不得用其他股票或價格代替。')
+    st.caption("H258-R22｜新增舊參考價共同日期鑑識；僅隔離已核對的異常群組，不修改推薦日期、原價或既有推薦紀錄。")
     st.caption("R13｜各成熟期間保存證據分類；總筆數含未到期及待證，不以歷史總數直接當勝率母體。")
     st.dataframe(period_summary(df),hide_index=True,use_container_width=True)
     with st.expander("歷史身分與行情待證明細",expanded=False):
@@ -133,7 +134,7 @@ def render_summary(st,df):
             safe=detail.copy()
             for c in safe.columns:
                 safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-            st.download_button("下載 R17 待證原因明細（CSV）",safe.to_csv(index=False).encode("utf-8-sig"),file_name="H258R17_EvidenceReview.csv",mime="text/csv",key="h258r17_evidence_review")
+            st.download_button("下載 R22 待證原因明細（CSV）",safe.to_csv(index=False).encode("utf-8-sig"),file_name="H258R22_EvidenceReview.csv",mime="text/csv",key="h258r17_evidence_review")
     queue=queue_from_rows(df.to_dict("records"))
     if queue:
         st.download_button("下載官方行情精確補證清單",pd.DataFrame(queue,columns=["market","day","code","reason"]).to_csv(index=False,encoding="utf-8-sig").encode("utf-8-sig"),file_name="H250R10_GapQueue.csv",mime="text/csv",key="h250r10_gap_queue")

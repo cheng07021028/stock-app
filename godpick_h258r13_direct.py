@@ -30,14 +30,14 @@ def submit(store, rid, *, post=None):
         return False, 'R13 派送結果未知：'+type(exc).__name__, {}
 
 
-def dispatch(*,token,owner,repo,branch='main',receipt=None,**kw):
+def dispatch(*,token,owner,repo,branch='main',receipt=None,full_scope=False,**kw):
     if receipt is not None:receipt.clear()
     if branch!='main':return False,'R13 專用工作流程僅使用 main'
     try:
         store=q.Store(token,owner,repo)
-        row,new=q.enqueue(store,MODE,route=ROUTE)
+        row,new=q.enqueue(store,MODE,route=ROUTE,full_scope=full_scope)
         rid=row['id']
-        if receipt is not None:receipt.update(request_id=rid,route=ROUTE)
+        if receipt is not None:receipt.update(request_id=rid,route=ROUTE,full_scope=bool(row.get('full_scope')))
         if not new:return True,'R13 已有人工永久派工 '+rid+'；不建立新批次'
         ok,msg,details=submit(store,rid)
         if receipt is not None:receipt.update(details)
@@ -55,6 +55,9 @@ def validate_result(doc,row):
     if not isinstance(doc,dict) or doc.get('version')!='H258-R13' or row.get('route')!=ROUTE:return False
     plan=doc.get('planned_jobs');results=doc.get('results');jobs=row.get('jobs') or {};identity=row.get('owner')
     if not q.valid_force_plan(plan) or not isinstance(results,list) or not all(isinstance(r,dict) for r in results):return False
+    if row.get('full_scope') is True:
+        from godpick_h258r21_full_scope import full_plan
+        if plan!=full_plan():return False
     if doc.get('request_id')!=row.get('id') or doc.get('batch_id')!=identity or row.get('plan_owner')!=identity or row.get('planned_jobs')!=plan:return False
     if [r.get('job') for r in results]!=plan or set(jobs)!=set(plan):return False
     for r in results:
@@ -136,7 +139,7 @@ def close_interrupted(store,rid,identity,*,acknowledged=False):
     return q.change_request(store,rid,update)
 
 
-def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
+def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
     """No scheduler lock, due slot, cooldown, completed key, or old status read.
     Workflow concurrency serializes shared business writers; only safe read-level
     parallelism inside existing handlers is retained. Per-request journal is CAS.
@@ -145,6 +148,9 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
     from godpick_h258r9_execution import observe_job
     from godpick_h250r6_monitor import safe_tracking_message
     if not q.valid_force_plan(plan):raise q.GuardError('R13 invalid plan')
+    if full_scope:
+        from godpick_h258r21_full_scope import full_plan
+        if plan!=full_plan():raise q.GuardError('R21 incomplete full plan')
     if not all(callable(handlers.get(k)) for k in plan):raise q.GuardError('R13 missing handler; no partial start')
     q.note_force_plan(store,rid,identity,plan)
     def progress(event):
@@ -161,7 +167,10 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
             opts.update(h258r17_full_scan=True,adjusted_max_symbols=768,adjusted_query_seconds=360)
         if job in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
             opts.update(h258r17_gap_review=True,official_gap_days=12)
-        deps=list(jc.get('dependencies') or []) if jc.get('require_dependencies') else []
+        if full_scope:
+            from godpick_h258r21_full_scope import manual_options
+            opts=manual_options(job,opts)
+        deps=list(jc.get('dependencies') or []) if jc.get('require_dependencies') and not full_scope else []
         if job==REC:deps=list(dict.fromkeys([*H155_REQUIRED_REFRESH_JOBS,*deps]))
         missing=[d for d in deps if states.get(d)!='SUCCESS']
         t=time.monotonic();started=q.stamp();progress({'event':'job_start','job':job,'index':i,'total_jobs':len(plan),'started_at':started})
@@ -194,6 +203,15 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
             # user records, traceback strings or credentials in progress receipts.
             codes=re.findall(r'\b(?:H190_[A-Z_]+|H258_CALENDAR_[A-Z_]+|H258R10_MACRO_BUDGET|H138_[A-Z_]+|H250R12_[A-Z_]+|HTTP [1-5][0-9]{2})\b',str(result.get('message') or ''))
             counts=[]
+            if job==REC:
+                seal=(result.get('details') or {}).get('h138_auto_seal') or {} if isinstance(result.get('details'),dict) else {}
+                if isinstance(seal,dict) and seal:
+                    for k in ('status','eod_status','remote_status','recovery_status','error_type'):
+                        v=str(seal.get(k,'') or '')
+                        if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)
+                    counts.append('封存已確認 '+str(int(seal.get('confirmed') is True)))
+                prior=[v for k,v in states.items() if k!=REC]
+                if any(v!='SUCCESS' for v in prior):counts.append('非核心前置警示 '+str(sum(v!='SUCCESS' for v in prior)))
             if job=='record_latest_price':
                 summary=(result.get('details') or {}).get('summary') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(summary,dict):
@@ -233,9 +251,14 @@ def main():
     if os.getenv('GITHUB_ACTIONS')!='true':raise q.GuardError('R13 requires dedicated Actions worker')
     row=q.request_view(store,rid)
     if row.get('route')!=ROUTE:raise q.GuardError('R13 non-direct request rejected')
-    raw=json.loads((BASE_DIR/SETTINGS_FILE).read_text('utf-8'))
-    verify_restored_settings(raw,BASE_DIR)
-    cfg=normalize_settings(raw);plan=plan_enabled(cfg,JOB_LABELS,raw=raw)
+    full_scope=row.get('full_scope') is True
+    if full_scope:
+        from godpick_h258r21_full_scope import full_config,full_plan
+        cfg=full_config();plan=full_plan()
+    else:
+        raw=json.loads((BASE_DIR/SETTINGS_FILE).read_text('utf-8'))
+        verify_restored_settings(raw,BASE_DIR)
+        cfg=normalize_settings(raw);plan=plan_enabled(cfg,JOB_LABELS,raw=raw)
     if not q.valid_force_plan(plan):raise q.GuardError('R13 no verified enabled jobs')
     import godpick_auto_update_tasks as tasks
     try:
@@ -251,8 +274,8 @@ def main():
     claimed=q.claim(store,rid,MODE,identity,route=ROUTE)
     if not claimed:raise q.GuardError('R13 request not claimed; no duplicate execution')
     os.environ['GODPICK_PAGE17_FULL_REFRESH']='1'
-    print('H258-R16 dedicated manual worker '+identity+' | '+rid+' | '+str(len(plan))+' jobs',flush=True)
-    _,ok=execute(store,rid,identity,cfg,plan,tasks.TASK_HANDLERS,emit=ProgressPublisher.worker(JOB_LABELS))
+    print(('H258-R21' if full_scope else 'H258-R16')+' dedicated manual worker '+identity+' | '+rid+' | '+str(len(plan))+' jobs',flush=True)
+    _,ok=execute(store,rid,identity,cfg,plan,tasks.TASK_HANDLERS,emit=ProgressPublisher.worker(JOB_LABELS),full_scope=full_scope)
     return 0 if ok else 1
 
 if __name__=='__main__':

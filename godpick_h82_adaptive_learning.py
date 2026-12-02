@@ -317,8 +317,10 @@ def extract_mature_learning_samples(records: pd.DataFrame | list[dict[str, Any]]
         latest_date = pd.Timestamp.today().normalize()
 
     rows = []
+    from godpick_h258r22_reference_audit import excluded_from_learning
     for _, s in df.iterrows():
         row = s.to_dict()
+        if excluded_from_learning(row):continue
         stype = _sample_type(row)
         weight = _sample_weight(row, stype)
         eligible_flag = _text(row.get("是否納入權重校正"))
@@ -448,11 +450,14 @@ def build_learning_state(records: pd.DataFrame | list[dict[str, Any]] | None, se
     cfg = _settings(settings)
     raw_df = records.copy() if isinstance(records, pd.DataFrame) else pd.DataFrame(records or [])
     raw_df = raw_df.loc[:, ~raw_df.columns.duplicated()].copy() if not raw_df.empty else raw_df
+    from godpick_h258r22_reference_audit import excluded_from_learning
+    stale_excluded=sum(excluded_from_learning(r) for r in raw_df.to_dict("records"))
     suspicious_all = 0
     proxy_candidate_rows = 0
     if not raw_df.empty:
         for _, _srow in raw_df.iterrows():
             _r = _srow.to_dict()
+            if excluded_from_learning(_r):continue
             has_perf = any(_num(_r.get(_k), None) is not None for _k in [
                 "推薦後1日%", "推薦後3日%", "推薦後5日%", "推薦後10日%", "推薦後20日%",
                 "可執行交易1日%", "可執行交易3日%", "可執行交易5日%", "可執行交易10日%", "可執行交易20日%",
@@ -467,7 +472,7 @@ def build_learning_state(records: pd.DataFrame | list[dict[str, Any]] | None, se
             "version": VERSION, "available": False, "frozen": True, "freeze_reasons": ["沒有成熟可學習樣本"],
             "generated_at": _now(), "source_signature": source_signature, "settings_fingerprint": _settings_fingerprint(cfg),
             "baseline": {"sample": 0, "effective_sample": 0.0, "avg_return": 0.0, "win_rate": 0.0, "loss5_rate": 0.0},
-            "segments": {}, "error_summary": {}, "directives": ["等待成熟樣本後再啟用自適應。"], "data_quality": {"mature_samples": 0},
+            "segments": {}, "error_summary": {}, "directives": ["等待成熟樣本後再啟用自適應。"], "data_quality": {"mature_samples": 0,"excluded_stale_reference":stale_excluded},
         }
 
     ret = pd.to_numeric(samples["報酬%"], errors="coerce").clip(-winsor, winsor)
@@ -520,6 +525,7 @@ def build_learning_state(records: pd.DataFrame | list[dict[str, Any]] | None, se
         "directives": _learning_directives(errors),
         "quality_warnings": quality_warnings,
         "data_quality": {
+            "excluded_stale_reference":stale_excluded,
             "mature_samples": int(len(samples)),
             "suspicious_proxy_samples": suspicious,
             "suspicious_proxy_candidate_rows": int(proxy_candidate_rows),
