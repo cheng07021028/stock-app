@@ -22,6 +22,51 @@ def targets(items,a):
     return sorted(((m,d,sorted(cs)) for (m,d),cs in out.items()),key=lambda x:(-len(x[2]),x[0],x[1]))
 
 
+def source_error(exc):
+    # No raw response/URL/token in diagnostics.
+    msg=str(exc)
+    if re.fullmatch(r'HTTP [1-5][0-9]{2}',msg):return msg.replace(' ','_')
+    if isinstance(exc,ValueError):
+        if 'conflict' in msg or 'immutable' in msg:return 'ARCHIVE_CONFLICT'
+        if 'date' in msg:return 'DATE_UNPROVEN'
+        if 'coverage' in msg:return 'COVERAGE_INSUFFICIENT'
+        return 'REPORT_VALIDATION_FAILED'
+    return 'SOURCE_UNAVAILABLE'
+
+
+def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None):
+    """Target only missing endpoints, using existing H213 official monthly parser.
+    Monthly rows are diagnostic evidence only, NEVER injected into H190 or used
+    to fill a return. A zero-volume report is not proof of delisting/suspension.
+    """
+    from godpick_h213_quality_gate import monthly,URLS
+    if not 0<=budget<=12:raise ValueError('monthly budget outside 0..12')
+    if http is None:
+        import requests
+        http=requests.Session()
+    now=now or datetime.now(ar.TZ);queue=defaultdict(set)
+    for m,d,codes in targets(items,a):
+        for c in codes:
+            if re.fullmatch(r'[1-9]\d{3}',c):queue[m,c,d[:7]].add(d)
+    out=[];count=0;deadline=time.monotonic()+max_seconds;limited=set()
+    for (m,c,month),days in sorted(queue.items(),key=lambda x:(-len(x[1]),x[0])):
+        if count>=budget or time.monotonic()>=deadline or m in limited:continue
+        count+=1
+        try:
+            params={'date':month.replace('-','')+'01','stockNo':c,'response':'json'} if m=='TWSE' else {'date':month.replace('-','/')+'/01','code':c,'response':'json'}
+            raw=ar._get(http,URLS[m],params,12)
+            _,states=monthly(raw,m,c,month,now)
+            for d in sorted(days):
+                status=states.get(d,'NOT_LISTED_IN_REPORT')
+                if status=='POSITIVE_QUOTE':status='MONTHLY_POSITIVE_SCOPE_REVIEW'
+                out.append(dict(market=m,day=d,code=c,monthly_status=status))
+        except Exception as exc:
+            code=source_error(exc)
+            if code=='HTTP_429':limited.add(m)
+            out.extend(dict(market=m,day=d,code=c,monthly_status=code) for d in sorted(days))
+    return {'requests':count,'reviews':out,'remaining_groups':len(queue)-count}
+
+
 def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False, archive=None, max_seconds=None):
     from godpick_h250r7_tracking import load_archive
     if not 1<=budget<=12:raise ValueError('budget outside 1..12')
@@ -71,7 +116,7 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
             found=[c for c in codes if c in verified]
             row.update(status='TARGET_QUOTES_VERIFIED' if found else 'NO_TARGET_QUOTES_CONFIRMED',added=n,verified_codes=found,remaining_codes=[c for c in codes if c not in verified])
         except Exception as exc:
-            row.update(status='SOURCE_OR_ARCHIVE_CONFLICT',error_type=type(exc).__name__)
+            row.update(status='SOURCE_OR_ARCHIVE_CONFLICT',error_type=type(exc).__name__,source_reason=source_error(exc))
             if str(exc)=='HTTP 429':rate_limited=True
         if durable:
             attempts[m+'|'+d]={'at':now.isoformat(),'status':row['status'],'requested':len(codes),'verified':len(row.get('verified_codes',[]))}

@@ -405,16 +405,17 @@ def exact_commit(rows,patch,sig,h,p):
 # R15: bounded official gap recovery once per worker/session. No publication of
 # recommendation identities, no mutation of existing H190 bars or references.
 _R15_RECOVERY_DONE=set()
-def recover_live_gaps(rows,a,root,*,budget=4):
+_R17_REVIEWS={}
+def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
     from godpick_h250r10_recovery import live_gap_items
-    from tools.h250r10_gap_repair import recover
+    from tools.h250r10_gap_repair import recover,monthly_review
     key=(str(Path(root).resolve()),a.latest)
     if key in _R15_RECOVERY_DONE:return a,{'status':'ALREADY_CHECKED','requests':0,'verified':0}
     _R15_RECOVERY_DONE.add(key)
     try:
         items=live_gap_items(rows,a)
         if not items:return a,{'status':'NO_QUOTE_GAPS','requests':0,'verified':0}
-        result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=45)
+        result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=120 if extended else 45)
         verified=sum(len(x.get('verified_codes',[])) for x in result['targets'])
         summary={'status':'RECHECKED','requests':result['requests'],'verified':verified,
                  'target_days':len(result['targets']),'counts':dict(Counter(x['status'] for x in result['targets']))}
@@ -422,13 +423,34 @@ def recover_live_gaps(rows,a,root,*,budget=4):
         return a,{'status':'SOURCE_PENDING','error_type':type(exc).__name__,'requests':0,'verified':0}
     # Reload even when requested rows were absent: a full daily report may
     # contain other new positive quotes. Do not swallow an archive integrity error.
-    return (load_archive(root) if result['requests'] else a),summary
+    a=load_archive(root) if result['requests'] else a
+    if extended:
+        review={}
+        for target in result['targets']:
+            for c in target.get('codes',[]):
+                m,d=target['market'],target['day']
+                if d in a.bars.get((m,c),{}):continue
+                review[m,d,c]=dict(market=m,day=d,code=c,daily_status=target.get('source_reason',target['status']))
+        try:
+            # Daily and monthly endpoints can share the same exchange limit.
+            limited={t['market'] for t in result['targets'] if t.get('source_reason')=='HTTP_429'}
+            monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75)
+            summary['monthly_requests']=monthly['requests']
+            summary['monthly_reviewed']=len(monthly['reviews'])
+            summary['monthly_remaining_groups']=monthly['remaining_groups']
+            for item in monthly['reviews']:
+                k=(item['market'],item['day'],item['code'])
+                review.setdefault(k,dict(market=k[0],day=k[1],code=k[2])).update(item)
+        except Exception as exc:
+            summary['monthly_error']=type(exc).__name__
+        _R17_REVIEWS[key]=review
+    return a,summary
 
 
 def task(kind,cfg=None,*,root=ROOT,r10=False):
     """Return scheduler contract. No source list/snapshot writes, no Page07 rerun."""
     from godpick_auto_update_tasks import _report
-    t=time.perf_counter();cfg=cfg or {};title={TASKS[0]:'推薦後績效',TASKS[1]:'正式N日績效',TASKS[2]:'隔日命中追蹤'}[kind]
+    t=time.perf_counter();cfg=dict(cfg or {});title={TASKS[0]:'推薦後績效',TASKS[1]:'正式N日績效',TASKS[2]:'隔日命中追蹤'}[kind]
     try:
         import godpick_h241_github_records as h
         import godpick_persistence_service as p
@@ -461,8 +483,13 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 return _report(False,title+'｜H258_CALENDAR_REFRESH_PENDING｜'+str(retry_exc)[:180]+'｜'+str(recovery.get('refresh',''))+'｜補證錯誤 '+str(recovery.get('errors',{}))[:240]+'；未確認不算成功',details={'outcome':'CALENDAR_PENDING','confirmed':0,'calendar_recovery':recovery},started=t)
         gap_recovery=None
         if r10 and os.getenv('GITHUB_ACTIONS')=='true' and cfg.get('official_gap_preflight',True):
-            gap_recovery_budget=max(1,min(int(cfg.get('official_gap_days',4)),8))
-            a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget)
+            extended=cfg.get('h258r17_gap_review') is True
+            gap_recovery_budget=max(1,min(int(cfg.get('official_gap_days',4)),12 if extended else 8))
+            if extended:
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True)
+                cfg['_h258r17_source_reviews']=_R17_REVIEWS.get((str(Path(root).resolve()),a.latest),{})
+            else:
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget)
         limit=archive_limit(cfg,kind)
         if r10:
             from godpick_h250r10_recovery import plan as plan_r10, FIELDS
@@ -482,7 +509,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
         details={'outcome':outcome,'authority_count':len(rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
         if r10:
-            details.update(tracking_release='H258R15',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
+            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
         if r10 and ok and pending:
             # Keep evidence and permanent-write outcomes visible even in the
@@ -493,11 +520,11 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             if gaps:headline+='｜主要缺口：'+'、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
             msg=headline+'｜'+('、'.join(f'{k} {v}' for k,v in stats.items()))
         if r10:
-            marker='｜H258R15'
+            marker='｜H258R17' if cfg.get('h258r17_gap_review') else '｜H258R15'
             if kind==TASKS[0]:marker+=f" 查詢上限 {stats.get('ADJUSTED_SYMBOL_CAP',0)}／實查 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／待查股票 {stats.get('ADJUSTED_SYMBOLS_DEFERRED',0)}"
             if gap_recovery is not None:
                 details['official_gap_recovery']=gap_recovery
-                marker+=f"／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}"
+                marker+=f"／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}／個股月報查詢 {gap_recovery.get('monthly_requests',0)}／月報診斷 {gap_recovery.get('monthly_reviewed',0)}"
             msg=msg.replace('｜WORK_VERIFIED 1','｜WORK_VERIFIED 1'+marker,1) if '｜WORK_VERIFIED 1' in msg else msg+marker
         if not ok:
             msg+='｜遠端未確認，不計成功'

@@ -124,6 +124,12 @@ def render_summary(st,df):
     with st.expander("歷史身分與行情待證明細",expanded=False):
         detail=diagnostic_details(df)
         st.dataframe(detail,hide_index=True,use_container_width=True)
+        if not detail.empty:
+            # Download only the diagnostic columns (no credentials or full trading records).
+            safe=detail.copy()
+            for c in safe.columns:
+                safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
+            st.download_button("下載 R17 待證原因明細（CSV）",safe.to_csv(index=False).encode("utf-8-sig"),file_name="H258R17_EvidenceReview.csv",mime="text/csv",key="h258r17_evidence_review")
     queue=queue_from_rows(df.to_dict("records"))
     if queue:
         st.download_button("下載官方行情精確補證清單",pd.DataFrame(queue,columns=["market","day","code","reason"]).to_csv(index=False,encoding="utf-8-sig").encode("utf-8-sig"),file_name="H250R10_GapQueue.csv",mime="text/csv",key="h250r10_gap_queue")

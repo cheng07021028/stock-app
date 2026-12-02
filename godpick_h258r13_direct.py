@@ -158,8 +158,9 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
         opts.update({'only_active':False} if job=='record_latest_price' else {'process_all':True,'stale_minutes':0} if job=='record_performance' else {'process_all':True} if job=='recommend_list_performance' else {})
         if job=='recommend_list_performance':
             # Manual refresh gets a larger but still bounded provider wave budget.
-            opts.setdefault('adjusted_max_symbols',256)
-            opts.setdefault('adjusted_query_seconds',150)
+            opts.update(h258r17_full_scan=True,adjusted_max_symbols=768,adjusted_query_seconds=360)
+        if job in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
+            opts.update(h258r17_gap_review=True,official_gap_days=12)
         deps=list(jc.get('dependencies') or []) if jc.get('require_dependencies') else []
         if job==REC:deps=list(dict.fromkeys([*H155_REQUIRED_REFRESH_JOBS,*deps]))
         missing=[d for d in deps if states.get(d)!='SUCCESS']

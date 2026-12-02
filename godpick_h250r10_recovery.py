@@ -104,6 +104,12 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         if state in ('AMBIGUOUS_OFFICIAL_MARKET','CLOSED_REFERENCE_PRICE_UNCORROBORATED','CLOSED_ANCHOR_QUOTE_PENDING','NOT_DUE'):
             diag.update(state='NOT_DUE' if state=='NOT_DUE' else 'QUOTE_PENDING',reasons=[state])
             if state=='CLOSED_ANCHOR_QUOTE_PENDING':diag['missing']=anchor_gaps(a,ident)
+            if state=='CLOSED_REFERENCE_PRICE_UNCORROBORATED':
+                i=bisect_left(a.cal.days,ident[3])
+                if i:
+                    anchor=a.cal.days[i-1]
+                    diag['reference_review']={'anchor_day':anchor,'reference':r.base_price(row),
+                        'official_closes':{m:a.quotes.get((m,ident[2]),{}).get(anchor) for m in ('TWSE','TPEX')}}
             continue
         _,state,legacy=(r.current_delta,r.nday_delta,r.hits_delta)[idx](eff,a,eid)
         diag['state']=state
@@ -125,6 +131,8 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         if legacy:stats['PAGE08_CURRENT_REUSED']+=1 # legacy label is not a strict adjusted proof
         diag['adjusted']=reason
         prev=prior_attempt(row,eid,now)
+        if prev and isinstance(prev[1],str) and re.fullmatch(r'[A-Z0-9_]{1,70}',prev[1]):
+            diag['previous_attempt_reason']=prev[1]
         groups[eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
@@ -141,11 +149,13 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         for x in items:
             if x[0] not in due_ids:
                 stats['ADJUSTED_COOLDOWN']+=1;diags[x[0]][1]['adjusted']='COOLDOWN'
-    cap=max(0,min(int(cfg.get('adjusted_max_symbols',128)),256))
+    # Full manual scan gets a bounded multi-wave envelope, not an unlimited retry.
+    full=cfg.get('h258r17_full_scan') is True
+    cap=max(0,min(int(cfg.get('adjusted_max_symbols',768 if full else 128)),768 if full else 256))
     if idx==0:
         stats['ADJUSTED_SYMBOL_CAP']=cap
         stats['ADJUSTED_SYMBOLS_ELIGIBLE']=len(eligible_keys)
-    query_seconds=max(1,min(int(cfg.get('adjusted_query_seconds',90)),180))
+    query_seconds=max(1,min(int(cfg.get('adjusted_query_seconds',360 if full else 90)),360 if full else 180))
     eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=[];results={};reserved=set()
     # Reserve at most limit unique record slots BEFORE network I/O. Raw
     # changes for other rows retain half the budget when both queues have work.
@@ -153,7 +163,14 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     budget=limit if not changes or limit==1 else max(1,limit//2)
     for rank,key,due in eligible_keys:
         if len(chosen)>=cap or not budget:break
-        due=sorted(due,key=lambda x:(x[4][0] if x[4] else datetime.min.replace(tzinfo=now.tzinfo),x[0]))[:budget]
+        # A selected symbol can also corroborate other pending endpoints for that
+        # same symbol without another network request. Never bypass cooldown
+        # merely to select a symbol. Prioritize due records before reuse.
+        due=sorted(due,key=lambda x:(x[4][0] if x[4] else datetime.min.replace(tzinfo=now.tzinfo),x[0]))
+        if full:
+            due_ids={x[0] for x in due}
+            due += sorted((x for x in groups[key] if x[0] not in due_ids),key=lambda x:x[0])
+        due=due[:budget]
         if not due:continue
         chosen.append((rank,key,due));reserved.update(x[0] for x in due);budget-=len(due)
     if chosen:
@@ -179,13 +196,24 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         stats['ADJUSTED_SYMBOLS_SELECTED']=len(chosen)
         stats['ADJUSTED_SYMBOLS_DEFERRED']=max(0,len(eligible_keys)-len(results))
         stats['ADJUSTED_QUERY_SECONDS']=query_seconds
+    selected_items={key:due for _,key,due in chosen}
     for _,key,due in eligible_keys:
-        for rid,row,eff,eid,prev in due:
+        selected=selected_items.get(key,[])
+        due_ids={x[0] for x in due}
+        # Preserve all unselected due rows as queued; cooled rows may only be
+        # processed when their own symbol was fetched in this wave.
+        for rid,row,eff,eid,prev in [*due,*(x for x in selected if x[0] not in due_ids and key in results)]:
             diag=diags[rid][1]
             if key not in results or rid not in reserved:
                 stats['ADJUSTED_PROVIDER_DEFERRED']+=1;diag['adjusted']='QUEUED';continue
             provider,reason=results[key];delta={}
             if provider is not None:delta,reason=r.adjusted_delta(eff,a,eid,provider)
+            if rid not in due_ids:
+                # Reuse a successful response only; a failed shared response
+                # must not extend another record's cooldown.
+                if not delta:continue
+                stats['ADJUSTED_SHARED_REUSED']+=1
+                stats['ADJUSTED_COOLDOWN']-=1
             attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason})
             metadata.setdefault(rid,{})[ATTEMPT]=attempt
             if delta:
@@ -197,6 +225,20 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
                 stats['ADJUSTED_ATTEMPT_FAILED']+=1;diag['adjusted']=reason;gaps[reason]+=1
     if idx==0:
         stats['ADJUSTED_PENDING']=sum(1 for _,d in diags.values() if d.get('adjusted') not in (None,'VERIFIED'))
+        if full:stats['ADJUSTED_FULL_SCAN']=1
+    # Keep per-target source classifications in the existing protected diagnostic
+    # field. This is source review only, not price evidence.
+    reviews=cfg.get('_h258r17_source_reviews') or {}
+    for rid,(row,diag) in diags.items():
+        if diag.get('missing'):
+            old=r.parse(row.get(field))
+            prior={(x.get('market'),x.get('day'),x.get('code')):x for x in (old.get('source_review') or []) if isinstance(x,dict)}
+            available=[]
+            for item in diag['missing']:
+                k=(item['market'],item['day'],item['code'])
+                v={**prior.get(k,{}),**reviews.get(k,{})}
+                if v:available.append(v)
+            if available:diag['source_review']=available
     # Stable diagnosis: no timestamp churn for unchanged historical gaps.
     for rid,(row,diag) in diags.items():
         value=r.compact(diag)
@@ -309,5 +351,5 @@ def diagnostic_details(df):
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []
-            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or '')})
-    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日'])
+            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or [])})
+    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果'])
