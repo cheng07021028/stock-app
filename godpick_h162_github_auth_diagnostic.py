@@ -18,19 +18,20 @@ from urllib.parse import quote
 
 import requests
 
-VERSION = "V191-H258-R18"
+VERSION = "V191-H258-R20"
 _PROBE_PREFIX = "data/.h162_auth_probe_"
 _TIMEOUT = (3, 12)
 
 
 def resolve_config(*, secrets: Mapping | None = None, environ: Mapping | None = None,
                    retry=False) -> dict[str, Any]:
-    from godpick_h258r8_credentials import resolve_token, resolve_token_for_probe, setting
+    from godpick_h258r8_credentials import resolve_token, resolve_token_for_probe, setting, inspect_secret_structure
     resolver = resolve_token_for_probe if retry else resolve_token
     auth = resolver(secrets=secrets, environ=environ)
     def get(name, default=""):
         return setting(name, default, secrets=secrets, environ=environ)
     return {**auth,
+            "structure": inspect_secret_structure(secrets) if not auth["token"] else {},
             "owner": get("GITHUB_REPO_OWNER", "cheng07021028"),
             "repo": get("GITHUB_REPO_NAME", "stock-app"),
             "branch": get("GITHUB_RUNTIME_DATA_BRANCH") or get("GITHUB_REPO_BRANCH", "runtime-data")}
@@ -38,7 +39,7 @@ def resolve_config(*, secrets: Mapping | None = None, environ: Mapping | None = 
 
 def public_config(config: Mapping) -> dict[str, Any]:
     """Only whitelisted, non-secret output; never return token or its fingerprint."""
-    return {
+    result = {
         "憑證來源": str(config.get("source") or "未設定"),
         "Secrets有設定": bool(config.get("secrets_present")),
         "環境變數有設定": bool(config.get("env_present")),
@@ -51,6 +52,20 @@ def public_config(config: Mapping) -> dict[str, Any]:
         "診斷版本": VERSION,
         "本次本機讀取次數": int(config.get("read_attempts", 1)),
     }
+
+    structure = config.get("structure") or {}
+    if structure:
+        result.update({
+            "Secrets最上層鍵數": structure.get("root_keys"),
+            "存在github區段": structure.get("github_section", False),
+            "github區段鍵數": structure.get("github_keys"),
+            "已識別非機密GitHub設定鍵數": structure.get("known_config_keys", 0),
+            "其他區段疑似Token鍵數": structure.get("misplaced_token_keys", 0),
+            "大小寫或空白差異鍵數": structure.get("spelling_variants", 0),
+            "Secrets結構檢查異常": structure.get("structure_error", False),
+            "背景Secrets代理": structure.get("headless_proxy", False),
+        })
+    return result
 
 
 def _valid(config: Mapping) -> tuple[bool, str]:

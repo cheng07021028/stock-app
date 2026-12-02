@@ -18,6 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace, ModuleType
 import sys
+import threading
+from collections.abc import Mapping
 from typing import Any
 import re
 
@@ -70,13 +72,51 @@ class _CacheDecorator:
         return None
 
 
+_HEADLESS_LOAD_LOCK = threading.RLock()
+
+
+class _HeadlessSecrets(Mapping):
+    """Read through to live Streamlit Secrets; never copy or cache values.
+
+    A service imported while sys.modules contains our shim can retain the shim
+    for the life of the process. An empty dict would permanently hide Secrets.
+    CI without Streamlit keeps the existing environment-only behavior.
+    """
+    def _source(self):
+        runtime = sys.modules.get("streamlit.runtime.secrets")
+        if runtime is not None:
+            live = getattr(runtime, "secrets_singleton", None)
+            if live is not None and live is not self:
+                return live
+        module = sys.modules.get("streamlit")
+        if module is not None and not vars(module).get("_stock_app_headless_shim", False):
+            live = getattr(module, "secrets", None)
+            if live is not None and live is not self:
+                return live
+        return self._original if self._original is not None else {}
+
+    def __init__(self):
+        module = sys.modules.get("streamlit")
+        live = getattr(module, "secrets", None) if module is not None else None
+        self._original = live if live is not None and not isinstance(live, _HeadlessSecrets) else None
+
+    def __getitem__(self, key):
+        return self._source()[key]
+
+    def __iter__(self):
+        return iter(self._source())
+
+    def __len__(self):
+        return len(self._source())
+
+
 class HeadlessStreamlit:
     """Enough Streamlit surface for page definitions and non-UI worker functions."""
     def __init__(self):
         self.session_state = _SessionState()
         self.cache_data = _CacheDecorator()
         self.cache_resource = _CacheDecorator()
-        self.secrets = {}
+        self.secrets = _HeadlessSecrets()
         self.sidebar = _NoopElement()
 
     def stop(self):
@@ -208,39 +248,41 @@ def load_page_namespace(page_path: str | Path, *, base_dir: str | Path | None = 
     source = _strip_auth_guard(source)
     source = re.sub(r"(?m)^\s*import streamlit as st\s*$", "st = __HEADLESS_ST__", source)
     source = re.sub(r"(?m)^\s*from streamlit import .*?$", "# V191 headless: streamlit import removed", source)
-    st = HeadlessStreamlit()
-    if session_state:
-        st.session_state.update(session_state)
-    if page07_market_preflight is not None:
-        st.session_state["v191_h21_page07_market_preflight"] = dict(page07_market_preflight)
-    ns: dict[str, Any] = {
-        "__name__": f"_godpick_headless_{path.stem}",
-        "__file__": str(path),
-        "__package__": None,
-        "__HEADLESS_ST__": st,
-        "__page07_market_preflight__": page07_market_preflight,
-    }
-    # Some imported business modules (for example utils.py) import streamlit
-    # themselves.  Inject the same shim as a temporary module so the headless
-    # runner can execute in CI where Streamlit is intentionally absent.
-    previous_streamlit = sys.modules.get("streamlit")
-    fake_module = ModuleType("streamlit")
-    for attr in ["session_state", "cache_data", "cache_resource", "secrets", "sidebar"]:
-        setattr(fake_module, attr, getattr(st, attr))
-    def _module_getattr(name):
-        return getattr(st, name)
-    fake_module.__getattr__ = _module_getattr  # type: ignore[attr-defined]
-    sys.modules["streamlit"] = fake_module
-    try:
-        code = compile(source, str(path), "exec")
-        exec(code, ns, ns)
-    finally:
-        if previous_streamlit is None:
-            sys.modules.pop("streamlit", None)
-        else:
-            sys.modules["streamlit"] = previous_streamlit
-    ns["__headless_st__"] = st
-    return ns
+    with _HEADLESS_LOAD_LOCK:
+        st = HeadlessStreamlit()
+        if session_state:
+            st.session_state.update(session_state)
+        if page07_market_preflight is not None:
+            st.session_state["v191_h21_page07_market_preflight"] = dict(page07_market_preflight)
+        ns: dict[str, Any] = {
+            "__name__": f"_godpick_headless_{path.stem}",
+            "__file__": str(path),
+            "__package__": None,
+            "__HEADLESS_ST__": st,
+            "__page07_market_preflight__": page07_market_preflight,
+        }
+        # Some imported business modules (for example utils.py) import streamlit
+        # themselves.  Inject the same shim as a temporary module so the headless
+        # runner can execute in CI where Streamlit is intentionally absent.
+        previous_streamlit = sys.modules.get("streamlit")
+        fake_module = ModuleType("streamlit")
+        fake_module._stock_app_headless_shim = True
+        for attr in ["session_state", "cache_data", "cache_resource", "secrets", "sidebar"]:
+            setattr(fake_module, attr, getattr(st, attr))
+        def _module_getattr(name):
+            return getattr(st, name)
+        fake_module.__getattr__ = _module_getattr  # type: ignore[attr-defined]
+        sys.modules["streamlit"] = fake_module
+        try:
+            code = compile(source, str(path), "exec")
+            exec(code, ns, ns)
+        finally:
+            if previous_streamlit is None:
+                sys.modules.pop("streamlit", None)
+            else:
+                sys.modules["streamlit"] = previous_streamlit
+        ns["__headless_st__"] = st
+        return ns
 
 
 __all__ = ["HeadlessStreamlit", "load_page_namespace"]

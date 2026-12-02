@@ -8,7 +8,7 @@ import os
 import re
 import time
 
-VERSION = "V191-H258-R18"
+VERSION = "V191-H258-R20"
 
 _MISSING = object()
 
@@ -127,10 +127,58 @@ def setting(name, default='', *, secrets=None, environ=None, st=None, env_first=
     return _clean(vals[0]) or _clean(vals[1]) or default
 
 
+def inspect_secret_structure(secrets=None, *, st=None):
+    """Admin diagnostic only. Fixed labels/counts, never arbitrary keys/values.
+
+    Do not automatically take credentials from unrelated sections or ambiguous
+    spelling variants. No file writes, environment mutations, or network calls.
+    """
+    if secrets is None:
+        secrets, failed = _secrets(st)
+    else:
+        failed = False
+    report = {'root_keys': None, 'github_section': False, 'github_keys': None,
+              'misplaced_token_keys': 0, 'spelling_variants': 0,
+              'known_config_keys': 0, 'structure_error': failed,
+              'headless_proxy': type(secrets).__name__ == '_HeadlessSecrets'}
+    if secrets is None:
+        return report
+    def keys(obj):
+        return [k for k in obj.keys() if isinstance(k, str)]
+    try:
+        root = keys(secrets)
+        report['root_keys'] = len(root)
+        expected = {'GITHUB_REPO_OWNER','GITHUB_REPO_NAME','GITHUB_CODE_BRANCH',
+                    'GITHUB_RUNTIME_DATA_BRANCH','GITHUB_REPO_BRANCH','WATCHLIST_GITHUB_PATH'}
+        report['known_config_keys'] = len(expected.intersection(root))
+        report['spelling_variants'] = sum(k != 'GITHUB_TOKEN' and k.strip().casefold() == 'github_token' for k in root)
+        for name in root:
+            # Inspect only mappings, never serialize keys or scalar values.
+            value, err = _read(secrets, name)
+            if err:
+                report['structure_error'] = True
+                continue
+            if name == 'github':
+                report['github_section'] = True
+            if not callable(getattr(value, 'keys', None)):
+                continue
+            nested = keys(value)
+            if name == 'github':
+                report['github_keys'] = len(nested)
+                report['known_config_keys'] += len(expected.intersection(nested))
+                report['spelling_variants'] += sum(k != 'GITHUB_TOKEN' and k.strip().casefold() == 'github_token' for k in nested)
+            else:
+                report['misplaced_token_keys'] += sum(k.strip().casefold() == 'github_token' for k in nested)
+                report['spelling_variants'] += int(name != 'github' and name.strip().casefold() == 'github' and 'GITHUB_TOKEN' in nested)
+    except Exception:
+        report['structure_error'] = True
+    return report
+
+
 def diagnostic_message(state):
     return {
         'SECRETS_INVALID': 'Secrets 內 GITHUB_TOKEN 已存在但為空白、遮罩或格式不符；請填入完整實際憑證（不使用舊環境憑證）。',
-        'SECRETS_UNAVAILABLE': 'H258-R18：Streamlit Secrets 載入異常，並非已證明未設定；請核對 TOML、Secrets 儲存及 APP 部署狀態，再按唯讀檢查。',
+        'SECRETS_UNAVAILABLE': 'H258-R20：Streamlit Secrets 載入異常，並非已證明未設定；請核對 TOML、Secrets 儲存及 APP 部署狀態，再按唯讀檢查。',
         'ENV_INVALID': '環境憑證為空白或遮罩；請檢查部署設定。',
-        'MISSING': 'H258-R18：本次讀取成功，但最上層／[github] 與環境變數均無有效設定；請核對本 APP 的 Secrets 是否已儲存。',
+        'MISSING': 'H258-R20：本次讀取成功，但最上層／[github] 與環境變數均無有效設定；請核對本 APP 的 Secrets 是否已儲存。',
     }.get(state, '找不到有效的 GITHUB_TOKEN；請檢查 Secrets。')

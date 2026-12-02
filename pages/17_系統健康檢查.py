@@ -102,9 +102,16 @@ with st.expander("🔐 H162｜GitHub 安全授權診斷（runtime-data／僅管�
         # R18: show current local configuration independently from historical
         # API probe results; do not persist any credentials in session state.
         _h162_live = _h162_current_public_config(secrets=st.secrets)
-        st.caption("H258-R18｜目前本機憑證讀取狀態（非 GitHub 授權結果）")
+        st.caption("H258-R20｜目前本機憑證讀取狀態（非 GitHub 授權結果）")
         st.dataframe(pd.DataFrame([{"檢查": k, "狀態": str(v)} for k, v in _h162_live.items()]),
                      use_container_width=True, hide_index=True)
+        if _h162_live.get("憑證解析狀態") == "MISSING":
+            if _h162_live.get("其他區段疑似Token鍵數") or _h162_live.get("大小寫或空白差異鍵數"):
+                st.warning("發現疑似位置或拼寫不符的設定鍵；請移到最上層或 [github]，不會自動採用其他區段的憑證。")
+            elif _h162_live.get("已識別非機密GitHub設定鍵數") == 0:
+                st.warning("目前生效的 Secrets 未見已知 GitHub 設定鍵。請核對正在使用的 APP、Secrets 儲存結果及部署載入；不是 GitHub 拒絕授權。")
+            else:
+                st.warning("目前已讀到部分 GitHub 設定，但未讀到 GITHUB_TOKEN；請核對該鍵位置及名稱。")
         _h162_confirm = st.checkbox(
             "我了解：小型寫入測試會在 runtime-data 建立專用臨時檔，驗證後自動清除",
             key="h162_confirm_temporary_contents_probe",

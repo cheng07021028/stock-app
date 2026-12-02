@@ -153,7 +153,7 @@ def test_probe_read_and_write_share_one_credential_snapshot():
 def test_page_live_diagnostic_keeps_admin_gate_and_labels_previous_probe():
     source=(ROOT/'pages/17_系統健康檢查.py').read_text()
     ast.parse(source)
-    assert 'H258-R18｜目前本機憑證讀取狀態' in source
+    assert 'H258-R20｜目前本機憑證讀取狀態' in source
     assert '上次人工授權測試' in source
     assert '_h162_old_local_failure_recovered(_h162_report, _h162_live)' in source
     assert '!= "admin"' in source
