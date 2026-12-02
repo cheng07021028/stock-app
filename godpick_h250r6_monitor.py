@@ -63,9 +63,9 @@ def safe_tracking_message(job,message):
         return ''
     text=str(message or '')
     if not re.match(r'^R(?:[789]|10) (?:推薦後績效|正式N日績效|隔日命中追蹤)｜',text):return ''
-    labels={'IDENTITY_PENDING':'原始身分待證','CALENDAR_GAP':'交易日曆缺口','QUOTE_PENDING':'行情待證','ADJUSTED_PENDING':'還原價待證','DEFERRED':'待分批','CLOSED_PUBLICATION_RESOLVED':'休市推薦已對應','OFFICIAL_MARKET_RESOLVED':'市場已對應','ADJUSTED_NEW_CONFIRMED':'新增還原確認','ADJUSTED_CORROBORATED':'還原已核對','ADJUSTED_PROVIDER_DEFERRED':'還原待查詢','ADJUSTED_COOLDOWN':'還原冷卻','ADJUSTED_ATTEMPT_FAILED':'還原查詢未證','DIAGNOSTICS_CONFIRMED':'診斷已保存','WORK_VERIFIED':'執行已確認','ADJUSTED_RATE_LIMITED':'來源限流','ADJUSTED_ATTEMPTS_CONFIRMED':'還原查詢履歷已保存'}
-    result=[]
-    for pat,label in [(r'08權威 (\d{1,7}) 筆','歷史'),(r'永久確認 (\d{1,7}) 筆','永久確認')]:
+    labels={'IDENTITY_PENDING':'原始身分待證','CALENDAR_GAP':'交易日曆缺口','QUOTE_PENDING':'行情待證','ADJUSTED_PENDING':'還原價待證','DEFERRED':'待分批','CLOSED_PUBLICATION_RESOLVED':'休市推薦已對應','OFFICIAL_MARKET_RESOLVED':'市場已對應','ADJUSTED_NEW_CONFIRMED':'新增還原確認','ADJUSTED_CORROBORATED':'還原已核對','ADJUSTED_PROVIDER_DEFERRED':'還原待查詢','ADJUSTED_COOLDOWN':'還原冷卻','ADJUSTED_ATTEMPT_FAILED':'還原查詢未證','DIAGNOSTICS_CONFIRMED':'診斷已保存','WORK_VERIFIED':'執行已確認','ADJUSTED_RATE_LIMITED':'來源限流','ADJUSTED_ATTEMPTS_CONFIRMED':'還原查詢履歷已保存','ADJUSTED_SYMBOL_CAP':'單輪股票查詢上限','ADJUSTED_SYMBOLS_ATTEMPTED':'實查股票','ADJUSTED_SYMBOLS_DEFERRED':'待查股票','ADJUSTED_HISTORICAL_VERIFIED':'歷史還原已核實（非當日）','ADJUSTED_QUERY_BUDGET_REACHED':'查詢預算已達'}
+    result=['H258R15'] if '｜H258R15' in text else []
+    for pat,label in [(r'08權威 (\d{1,7}) 筆','歷史'),(r'永久確認 (\d{1,7}) 筆','永久確認'),(r'官方補證查詢 (\d{1,7})','官方補證查詢'),(r'核實行情 (\d{1,7})','新增核實行情')]:
         m=re.search(pat,text)
         if m:result.append(label+' '+m.group(1)+' 筆')
     for k,label in labels.items():

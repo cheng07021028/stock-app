@@ -83,6 +83,10 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
     for i,job in enumerate(plan,1):
         jc=cfg['jobs'][job];opts=copy.deepcopy(jc.get('options') or {})
         opts.update({'only_active':False} if job=='record_latest_price' else {'process_all':True,'stale_minutes':0} if job=='record_performance' else {'process_all':True} if job=='recommend_list_performance' else {})
+        if job=='recommend_list_performance':
+            # Manual refresh gets a larger but still bounded provider wave budget.
+            opts.setdefault('adjusted_max_symbols',256)
+            opts.setdefault('adjusted_query_seconds',150)
         deps=list(jc.get('dependencies') or []) if jc.get('require_dependencies') else []
         if job==REC:deps=list(dict.fromkeys([*H155_REQUIRED_REFRESH_JOBS,*deps]))
         missing=[d for d in deps if states.get(d)!='SUCCESS']

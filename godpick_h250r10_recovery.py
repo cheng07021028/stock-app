@@ -141,7 +141,11 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         for x in items:
             if x[0] not in due_ids:
                 stats['ADJUSTED_COOLDOWN']+=1;diags[x[0]][1]['adjusted']='COOLDOWN'
-    cap=max(0,min(int(cfg.get('adjusted_max_symbols',128)),128))
+    cap=max(0,min(int(cfg.get('adjusted_max_symbols',128)),256))
+    if idx==0:
+        stats['ADJUSTED_SYMBOL_CAP']=cap
+        stats['ADJUSTED_SYMBOLS_ELIGIBLE']=len(eligible_keys)
+    query_seconds=max(1,min(int(cfg.get('adjusted_query_seconds',90)),180))
     eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=[];results={};reserved=set()
     # Reserve at most limit unique record slots BEFORE network I/O. Raw
     # changes for other rows retain half the budget when both queues have work.
@@ -154,7 +158,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         chosen.append((rank,key,due));reserved.update(x[0] for x in due);budget-=len(due)
     if chosen:
         # Cooperative wall budget: finish an already started read-only wave.
-        deadline=time.monotonic()+90
+        deadline=time.monotonic()+query_seconds
         # Issue only one wave at a time. A rate-limit response stops new waves
         # and preserves the untouched symbols for a later scheduled execution.
         with ThreadPoolExecutor(max_workers=min(8,len(chosen))) as ex:
@@ -171,6 +175,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
                 if gaps.get('ADJUSTED_FETCH_HTTP_429',0):
                     stats['ADJUSTED_RATE_LIMITED']=1;break
     stats['ADJUSTED_SYMBOLS_ATTEMPTED']=len(results) if idx==0 else 0
+    if idx==0:
+        stats['ADJUSTED_SYMBOLS_SELECTED']=len(chosen)
+        stats['ADJUSTED_SYMBOLS_DEFERRED']=max(0,len(eligible_keys)-len(results))
+        stats['ADJUSTED_QUERY_SECONDS']=query_seconds
     for _,key,due in eligible_keys:
         for rid,row,eff,eid,prev in due:
             diag=diags[rid][1]
@@ -202,6 +210,32 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     stats['DIAGNOSTICS_PLANNED']=sum(rid in metadata for rid in selected)
     stats['DEFERRED']=len(all_ids)-len(selected)
     return patches,dict(stats),dict(gaps)
+
+
+def live_gap_items(rows,a):
+    """Exact current official quote deficits across all three trackers.
+
+    Never use guessed dates/markets or the old diagnostic queue as authority.
+    Closed reference mismatches and ambiguous identities remain audit items,
+    not requests to substitute prices.
+    """
+    import godpick_h250r7_tracking as r
+    from godpick_h250r9_evidence import resolve
+    ids=Counter(r.text(row.get('record_id')) for row in rows);out=set()
+    for row in rows:
+        ident=r.identity(row,a.cal.now)
+        if not ident or ids[ident[0]]!=1:continue
+        eff,_,state=resolve(row,a)
+        if state in ('CLOSED_REFERENCE_PRICE_UNCORROBORATED','AMBIGUOUS_OFFICIAL_MARKET','NOT_DUE'):continue
+        if state=='CLOSED_ANCHOR_QUOTE_PENDING':
+            items=anchor_gaps(a,ident)
+        elif state=='CALENDAR_GAP':continue
+        else:
+            eid=r.identity(eff,a.cal.now)
+            if not eid:continue
+            items=[x for kind in r.TASKS for x in gap_days(a,eid,kind)]
+        for x in items:out.add((x['market'],x['day'],x['code'],x['reason']))
+    return [dict(market=m,day=d,code=c,reason=reason) for m,d,c,reason in sorted(out)]
 
 
 def diagnostics_table(df):
@@ -275,5 +309,5 @@ def diagnostic_details(df):
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []
-            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else ''})
-    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態'])
+            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or '')})
+    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日'])

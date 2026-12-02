@@ -22,10 +22,12 @@ def targets(items,a):
     return sorted(((m,d,sorted(cs)) for (m,d),cs in out.items()),key=lambda x:(-len(x[2]),x[0],x[1]))
 
 
-def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False):
+def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False, archive=None, max_seconds=None):
     from godpick_h250r7_tracking import load_archive
     if not 1<=budget<=12:raise ValueError('budget outside 1..12')
-    root=Path(root);p=root/'data/h190';a=load_archive(root,now);queue=targets(items,a);result=[];count=0
+    root=Path(root);p=root/'data/h190';a=archive if archive is not None else load_archive(root,now);queue=targets(items,a);result=[];count=0
+    live=now is None
+    deadline=time.monotonic()+max_seconds if max_seconds is not None else None
     now=now or datetime.now(ar.TZ)
     ledger=p/'h258r7_gap_attempts.json'
     attempts={}
@@ -55,12 +57,12 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
                 if stamp.tzinfo is None or stamp>now:raise ValueError('invalid gap attempt time')
                 if now-stamp<timedelta(hours=24 if prev.get('status')!='NO_TARGET_QUOTES_CONFIRMED' else 168):
                     row['status']='COOLDOWN';continue
-        if count>=budget or rate_limited:row['status']='BUDGET_DEFERRED';continue
+        if count>=budget or rate_limited or (deadline is not None and time.monotonic()>=deadline):row['status']='BUDGET_DEFERRED';continue
         count+=1
         try:
             params={'date':d.replace('-',''),'type':'ALLBUT0999','response':'json'} if m=='TWSE' else {'date':d.replace('-','/'),'type':'EW','response':'json'}
             raw=ar._get(http,ar.URLS[m],params,12)
-            obs=now.isoformat()
+            obs=(datetime.now(ar.TZ) if live else now).isoformat()
             if missing_partition:
                 parsed=ar.parse_daily(raw,m,d,observed_at=obs)
                 n=len(parsed['rows']) if ar.save_day(p,parsed) else 0
