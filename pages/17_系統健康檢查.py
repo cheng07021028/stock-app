@@ -84,9 +84,12 @@ try:
     from godpick_h162_github_auth_diagnostic import (
         run_readonly_probe as _h162_readonly_probe,
         run_write_probe as _h162_write_probe,
+        current_public_config as _h162_current_public_config,
+        old_local_failure_recovered as _h162_old_local_failure_recovered,
     )
 except Exception:
     _h162_readonly_probe = _h162_write_probe = None
+    _h162_current_public_config = _h162_old_local_failure_recovered = None
 
 with st.expander("🔐 H162｜GitHub 安全授權診斷（runtime-data／僅管理員）", expanded=False):
     st.caption("只檢查目前 Streamlit 生效的憑證來源、儲存庫及資料分支；不顯示 Token 或任何憑證摘要。"
@@ -96,6 +99,12 @@ with st.expander("🔐 H162｜GitHub 安全授權診斷（runtime-data／僅管�
     elif not callable(_h162_readonly_probe) or not callable(_h162_write_probe):
         st.error("H162 授權診斷服務未載入；請確認 godpick_h162_github_auth_diagnostic.py 已部署。")
     else:
+        # R18: show current local configuration independently from historical
+        # API probe results; do not persist any credentials in session state.
+        _h162_live = _h162_current_public_config(secrets=st.secrets)
+        st.caption("H258-R18｜目前本機憑證讀取狀態（非 GitHub 授權結果）")
+        st.dataframe(pd.DataFrame([{"檢查": k, "狀態": str(v)} for k, v in _h162_live.items()]),
+                     use_container_width=True, hide_index=True)
         _h162_confirm = st.checkbox(
             "我了解：小型寫入測試會在 runtime-data 建立專用臨時檔，驗證後自動清除",
             key="h162_confirm_temporary_contents_probe",
@@ -104,12 +113,15 @@ with st.expander("🔐 H162｜GitHub 安全授權診斷（runtime-data／僅管�
         if _h162_c1.button("🔎 檢查目前憑證與儲存庫（唯讀）",
                           key="h162_readonly_github_auth", use_container_width=True):
             st.session_state["h162_auth_diagnostic_result"] = _h162_readonly_probe(secrets=st.secrets)
+            st.session_state["h162_auth_diagnostic_time"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
         if _h162_c2.button("🧪 測試 Contents 寫入／回讀／清除",
                           key="h162_write_github_auth", disabled=not _h162_confirm,
                           use_container_width=True):
             st.session_state["h162_auth_diagnostic_result"] = _h162_write_probe(secrets=st.secrets)
+            st.session_state["h162_auth_diagnostic_time"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
         _h162_report = st.session_state.get("h162_auth_diagnostic_result")
         if isinstance(_h162_report, dict):
+            st.caption("上次人工授權測試：" + str(st.session_state.get("h162_auth_diagnostic_time") or "舊版未記錄時間"))
             _h162_public = _h162_report.get("config") or {}
             if _h162_public:
                 st.dataframe(pd.DataFrame([
@@ -118,10 +130,12 @@ with st.expander("🔐 H162｜GitHub 安全授權診斷（runtime-data／僅管�
             _h162_steps = _h162_report.get("steps") or []
             if _h162_steps:
                 st.dataframe(pd.DataFrame(_h162_steps), use_container_width=True, hide_index=True)
-            if _h162_report.get("ok"):
-                st.success(str(_h162_report.get("message") or "授權測試完成"))
+            if _h162_old_local_failure_recovered(_h162_report, _h162_live):
+                st.info("前次本機憑證讀取警告已不符合目前狀態；請重新執行唯讀授權檢查。尚未驗證 GitHub 權限。")
+            elif _h162_report.get("ok"):
+                st.success("上次測試：" + str(_h162_report.get("message") or "授權測試完成"))
             else:
-                st.error(str(_h162_report.get("message") or "授權測試未完成"))
+                st.error("上次測試：" + str(_h162_report.get("message") or "授權測試未完成"))
             if _h162_public.get("兩處憑證不同"):
                 st.warning("H162 發現環境變數與 Streamlit Secrets 的 Token 不同；"
                            "推薦紀錄保存已改為 Secrets 優先，若需排除舊憑證請檢查雲端部署環境。")

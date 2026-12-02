@@ -18,14 +18,16 @@ from urllib.parse import quote
 
 import requests
 
-VERSION = "V191-H258-R8"
+VERSION = "V191-H258-R18"
 _PROBE_PREFIX = "data/.h162_auth_probe_"
 _TIMEOUT = (3, 12)
 
 
-def resolve_config(*, secrets: Mapping | None = None, environ: Mapping | None = None) -> dict[str, Any]:
-    from godpick_h258r8_credentials import resolve_token, setting
-    auth = resolve_token(secrets=secrets, environ=environ)
+def resolve_config(*, secrets: Mapping | None = None, environ: Mapping | None = None,
+                   retry=False) -> dict[str, Any]:
+    from godpick_h258r8_credentials import resolve_token, resolve_token_for_probe, setting
+    resolver = resolve_token_for_probe if retry else resolve_token
+    auth = resolver(secrets=secrets, environ=environ)
     def get(name, default=""):
         return setting(name, default, secrets=secrets, environ=environ)
     return {**auth,
@@ -46,6 +48,8 @@ def public_config(config: Mapping) -> dict[str, Any]:
         "憑證解析狀態": str(config.get("state") or ""),
         "Secrets位置": {"root": "最上層", "github": "github 區段"}.get(config.get("secret_location"), "未找到"),
         "Secrets讀取異常": bool(config.get("secret_access_error")),
+        "診斷版本": VERSION,
+        "本次本機讀取次數": int(config.get("read_attempts", 1)),
     }
 
 
@@ -142,7 +146,11 @@ def _result_item(label: str, status: int | str, detail: str) -> dict[str, str]:
 def run_readonly_probe(*, secrets: Mapping | None = None, environ: Mapping | None = None,
                        transport: Any = requests) -> dict[str, Any]:
     """Read-only proof of the active credential/branch. No records are downloaded."""
-    cfg = resolve_config(secrets=secrets, environ=environ)
+    cfg = resolve_config(secrets=secrets, environ=environ, retry=True)
+    return _readonly_with_config(cfg, transport)
+
+
+def _readonly_with_config(cfg: Mapping, transport: Any) -> dict[str, Any]:
     safe = public_config(cfg)
     ok, reason = _valid(cfg)
     if not ok:
@@ -183,12 +191,14 @@ def run_write_probe(*, secrets: Mapping | None = None, environ: Mapping | None =
     The generated path is unique, always under data/.h162_auth_probe_*.json;
     an unsuccessful cleanup is conspicuously reported to the operator.
     """
-    cfg = resolve_config(secrets=secrets, environ=environ)
+    cfg = resolve_config(secrets=secrets, environ=environ, retry=True)
     safe = public_config(cfg)
     ok, reason = _valid(cfg)
     if not ok:
         return {"ok": False, "config": safe, "steps": [], "message": reason}
-    checked = run_readonly_probe(secrets=secrets, environ=environ, transport=transport)
+    # Verify and write using one resolved credential snapshot; a second
+    # resolution could switch credentials between preflight and mutation.
+    checked = _readonly_with_config(cfg, transport)
     if not checked["ok"]:
         checked["message"] = "唯讀診斷未通過；禁止建立測試檔。"
         return checked
@@ -273,3 +283,17 @@ def run_write_probe(*, secrets: Mapping | None = None, environ: Mapping | None =
                     if succeeded else "寫入或回讀／清除未完全成功；不代表推薦紀錄可以永久保存。"),
         "probe_path": "" if removed or not created else path,
     }
+
+
+def current_public_config(*, secrets=None, environ=None):
+    """Live local credential check: no network, no writes, no secret output."""
+    return public_config(resolve_config(secrets=secrets, environ=environ))
+
+
+def old_local_failure_recovered(report, current):
+    """Never promote an old probe to success; only retire a stale local error."""
+    if not isinstance(report, dict) or report.get('ok') or report.get('steps') or report.get('probe_path'):
+        return False
+    old = report.get('config') or {}
+    return (old.get('憑證解析狀態') in {'MISSING','SECRETS_UNAVAILABLE','SECRETS_INVALID','ENV_INVALID'}
+            and current.get('憑證解析狀態') in {'SECRETS_OK','ENV_FALLBACK'})

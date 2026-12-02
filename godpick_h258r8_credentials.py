@@ -6,6 +6,9 @@ Secrets never silently select a possibly obsolete environment credential.
 from __future__ import annotations
 import os
 import re
+import time
+
+VERSION = "V191-H258-R18"
 
 _MISSING = object()
 
@@ -15,7 +18,14 @@ def _read(source, key):
     if source is None:
         return _MISSING, False
     try:
+        # Streamlit Secrets.get can be wrapped by older runtime branch guards
+        # that swallow loader failures. Its item access preserves the error.
+        # Plain mappings also distinguish absent keys from failed reads.
+        if callable(getattr(type(source), '__getitem__', None)):
+            return source[key], False
         return source.get(key, _MISSING), False
+    except KeyError:
+        return _MISSING, False
     except Exception:
         return _MISSING, True
 
@@ -83,7 +93,25 @@ def resolve_token(*, secrets=None, environ=None, st=None):
             'secret_location': location, 'secret_access_error': unavailable or err,
             'secrets_present': secret is not _MISSING, 'env_present': env is not _MISSING,
             'sources_match': _clean(secret) == _clean(env) if sv and ev else None,
-            'sources_conflict': bool(sv and ev and _clean(secret) != _clean(env))}
+            'sources_conflict': bool(sv and ev and _clean(secret) != _clean(env)),
+            'resolver_version': VERSION}
+
+
+def resolve_token_for_probe(*, secrets=None, environ=None, st=None, sleep=time.sleep):
+    """Bounded local re-read for an explicit diagnostic only; never cache a token.
+
+    Explicit invalid credentials do not retry or select an old environment value.
+    Background and routine page calls continue using the immediate resolver.
+    """
+    result = resolve_token(secrets=secrets, environ=environ, st=st)
+    attempts = 1
+    for delay in (0.2, 0.5):
+        if result['state'] not in {'MISSING', 'SECRETS_UNAVAILABLE'}:
+            break
+        sleep(delay)
+        result = resolve_token(secrets=secrets, environ=environ, st=st)
+        attempts += 1
+    return {**result, 'read_attempts': attempts}
 
 
 def setting(name, default='', *, secrets=None, environ=None, st=None, env_first=True):
@@ -102,7 +130,7 @@ def setting(name, default='', *, secrets=None, environ=None, st=None, env_first=
 def diagnostic_message(state):
     return {
         'SECRETS_INVALID': 'Secrets 內 GITHUB_TOKEN 已存在但為空白、遮罩或格式不符；請填入完整實際憑證（不使用舊環境憑證）。',
-        'SECRETS_UNAVAILABLE': 'Streamlit Secrets 讀取未成功，且無有效環境憑證；請檢查 TOML 語法、Secrets 儲存與部署狀態，再按唯讀檢查。',
+        'SECRETS_UNAVAILABLE': 'H258-R18：Streamlit Secrets 載入異常，並非已證明未設定；請核對 TOML、Secrets 儲存及 APP 部署狀態，再按唯讀檢查。',
         'ENV_INVALID': '環境憑證為空白或遮罩；請檢查部署設定。',
-        'MISSING': '未找到 GITHUB_TOKEN；請將它放在 Secrets 最上層（任何 [區段] 之前），或明確的 [github] 區段。',
+        'MISSING': 'H258-R18：本次讀取成功，但最上層／[github] 與環境變數均無有效設定；請核對本 APP 的 Secrets 是否已儲存。',
     }.get(state, '找不到有效的 GITHUB_TOKEN；請檢查 Secrets。')

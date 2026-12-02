@@ -17,8 +17,8 @@
       "sha256": "cc0d3ecc0688af8fdb0da200ca251534f4030a4018e642855531059bf22bccdf"
     },
     ".github/workflows/h250_acceptance.yml": {
-      "git_blob": "c4b60fcb9bbd63662a76d6b1d351226081c8f141",
-      "sha256": "b54817bb4332511d0a6c1f149888c26e4e66fb995a203052a8a86df388a6cea7"
+      "git_blob": "d2ee519848b57e7c38023937796ac875cde61303",
+      "sha256": "f61f761e2d68663972b02c5d537d0d0ba6045eb1311d70381cad57dbe8a11984"
     },
     "app_auth_core.py": {
       "git_blob": "bd7814314d2c56a45ffdc484fb02ce4c0afbfc66",
@@ -61,8 +61,8 @@
       "sha256": "f253d2c91b4b320c6b463becb3c6053bcc04e0c8d878edb7de7841fbf2439b0e"
     },
     "godpick_h162_github_auth_diagnostic.py": {
-      "git_blob": "63e2d4449dcbc3ecc1e7ece37f36d01dd18f5196",
-      "sha256": "2aea8c08fca6b610e4ffd7f314c9d450e1baec3ff131d366fe567b97df17c640"
+      "git_blob": "077ac883302bd480f787b003749c0740b2580ce9",
+      "sha256": "bc81520fe46af1ba699b3019f488d6df5eb8999100716b03d14ec79a802b69f7"
     },
     "godpick_h166_operational_readiness.py": {
       "git_blob": "3e3f6bfbcb2ff9d65dc321094a7fa883f18aa9e7",
@@ -181,8 +181,8 @@
       "sha256": "a0f743fa384f9a7b9b6275ea86bb22590886d38a7d8cbe8bebe8c719ec344a2e"
     },
     "godpick_h258r8_credentials.py": {
-      "git_blob": "57157a667847d0ec10db4ba9f5e2ac7534af9c27",
-      "sha256": "f7888c17ff4d12b20c2c3b982277216f40468e1e7543b248e282883977b76c44"
+      "git_blob": "ac72d568cfb662341917f1c4b8dabaaeedbb12a4",
+      "sha256": "165bea86759829395a0bffe0ecd4127a17d14d5044361ac61d2de6b6ad360725"
     },
     "godpick_h258r9_execution.py": {
       "git_blob": "f5f1bbca553ae8ff7483a45412c9fdfa6eaccdc5",
@@ -229,8 +229,8 @@
       "sha256": "6c967af826be0199c495a3333bbff729da1cdba23553b9a0744e1ce860c395af"
     },
     "pages/17_系統健康檢查.py": {
-      "git_blob": "2b381e484a65ff3d92f170c861d3d170b08dd361",
-      "sha256": "c922ce311d04d2284fa79ed88975d008aa540a1e9e1c4a0da356aaff9d4e34b9"
+      "git_blob": "9547a7a1eb765428f019e0f2c1f498d7a3e2ba5d",
+      "sha256": "b1e09d45dc0f64a8ac86f9e88f8f35fad360ead6675f595fbd7c5e15e91dafec"
     },
     "pages/32_隔日預測與AI績效學習.py": {
       "git_blob": "d916d80b2f4473add0e4fa64b00d77259e9577d3",
@@ -251,6 +251,10 @@
     "requirements.txt": {
       "git_blob": "9db58f5627183eacac57d74ed7916bdb715b1100",
       "sha256": "48c42056913415cb245a219d79023076dd82a7ced095e81cc5af3b6c81ccdabc"
+    },
+    "runtime_branch_bootstrap.py": {
+      "git_blob": "2a254c5d0e05a25f132cb5aa0e1d435742227a92",
+      "sha256": "fac2ce9692cbe1ea989fb73734a670a4dfac062f91012b08987d12630a025e8e"
     },
     "stock_master_service.py": {
       "git_blob": "5e0c701ba4468e6051cde7786705a9d1e2738be2",
@@ -368,6 +372,10 @@
       "git_blob": "b2c3e95bec11cf0dbf6a40f39d01e842fcef3a0d",
       "sha256": "48c23383e8a4f68b4d4b887b5a63d328a8dbce6c32c834235ad4214e03be474a"
     },
+    "tests/test_h258r18_secrets_boot.py": {
+      "git_blob": "1263e042ddce0ed5304686642e0691cfb3518800",
+      "sha256": "dc8d4f6d5387a1d0268fc7b220687ebb6bb688e24bc4513f41324f98d830fa00"
+    },
     "tests/test_h258r1_monitor.py": {
       "git_blob": "b4c330a618ab9e837746e4ae4391486e0a3f91c6",
       "sha256": "ad53c92f21449f8d1d8d5c88d746d7ec2a48afcf1296c00804fbb4e43f0c36fd"
@@ -417,8 +425,8 @@
       "sha256": "aaa23aa1577a61a7c0171d3f136f592654c8e804c1a92b907eb2f13fa7992dcc"
     },
     "tools/h250_acceptance.py": {
-      "git_blob": "635f1892fbceea74e07459fb247af4228734ae4d",
-      "sha256": "373b1a988e5d843e7d987ff137f5fa0bcf6769ae112f052d7940746764c5d237"
+      "git_blob": "8ba05d8f2523d2020d18fc8b65d7d206211cd221",
+      "sha256": "92abdda08b2d4fb2add9c7812479c117a91b31b612fef639241e4437d4d90439"
     },
     "tools/h250r10_gap_repair.py": {
       "git_blob": "2cf66357b534c9891ab21fd45b12a152f40afd5e",
@@ -437,6 +445,6 @@
       "sha256": "514a73c1d280996640f8c4a0afa7109a57e4a98f1250edc294e993b2fd62ce24"
     }
   },
-  "release": "V191-H258-R17",
+  "release": "V191-H258-R18",
   "version": "V191-H250"
 }

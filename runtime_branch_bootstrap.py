@@ -120,7 +120,14 @@ def install_runtime_branch_guard() -> bool:
             return RUNTIME_DATA_BRANCH
         try:
             return original_get(self, key, default)
+        except KeyError:
+            return default
         except Exception:
+            # R18: never convert credential/config loader failures into a
+            # missing key. Preserve the legacy soft fallback for unrelated
+            # optional UI settings only. No credential values are logged.
+            if str(key).upper().startswith("GITHUB_") or str(key) == "github":
+                raise
             return default
 
     def guarded_getitem(self: Any, key: Any) -> Any:
