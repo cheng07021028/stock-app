@@ -85,8 +85,14 @@ class Store:
             if current_sha!=sha:raise Conflict('H249 CAS conflict')
             raise GuardError('H249 write HTTP 422; validation or repository rule; review')
         if r.status_code not in (200,201):raise GuardError('H249 write HTTP '+str(r.status_code))
-        observed,_=self.read(path)
-        if observed!=obj:raise Conflict('H249 write readback changed; no execution')
+        # Contents may briefly return the preceding blob or 404 after a
+        # successful PUT. Only the exact committed payload is accepted.
+        for n in range(4):
+            observed,observed_sha=self.read(path)
+            if observed==obj:return
+            if observed is not None and observed_sha!=sha:break
+            if n<3:time.sleep(0.25*(2**n))
+        raise Conflict('H249 write readback changed; no execution')
     def change(self,path,fn):
         for _ in range(4):
             obj,sha=self.read(path);new,value=fn(copy.deepcopy(obj))
@@ -202,15 +208,20 @@ def note_not_invoked(store,rid,identity,job,reason):
     return change_request(store,rid,update)
 
 
-def note_job(store,rid,identity,job,state,*,result=None):
+def note_job(store,rid,identity,job,state,*,result=None,event_id=None):
     if job not in MODES or state not in ('STARTED','RETURNED'):raise GuardError('H249 invalid job event')
+    if event_id is not None and not re.fullmatch(r'[0-9a-f]{32}',str(event_id)):raise GuardError('H249 invalid event identity')
     def update(r):
         if r['state']!='CLAIMED' or r['owner']!=identity:raise GuardError('H249 claim ownership lost')
         if r.get('plan_owner')==identity and job not in (r.get('planned_jobs') or []):raise GuardError('H258-R6 job outside exact plan')
         prev=r['jobs'].get(job)
+        # Only the same in-process event can be acknowledged twice. A new
+        # handler invocation still fails the duplicate STARTED guard.
+        if event_id is not None and prev and prev.get('event_id')==event_id and prev.get('state')==state:return True
         if state=='STARTED' and prev is not None:raise GuardError('H249 duplicate manual job')
         if state=='RETURNED' and (not prev or prev.get('state')!='STARTED'):raise GuardError('H249 missing start')
         entry={'state':state,'at':stamp(),'invoked':True}
+        if event_id is not None:entry['event_id']=event_id
         if state=='RETURNED' and isinstance(result,dict):
             entry['status']='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
             # Do not put raw provider messages or credentials in telemetry.

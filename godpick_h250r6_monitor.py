@@ -45,6 +45,25 @@ class API:
         if len(raw)>2_000_000:return None,'response too large'
         v=json.loads(raw)
         return (v,'') if isinstance(v,dict) else (None,'invalid document')
+    def progress_cursor(self,path,expected):
+        """Recover the CAS cursor for only this run's telemetry, never a business file."""
+        d,msg=self.get('/contents/'+path,params={'ref':'runtime-data','_':time.time_ns()})
+        if d is None:
+            if msg=='HTTP 404':return None
+            raise RuntimeError('progress read unavailable')
+        sha=d.get('sha');raw=base64.b64decode(d.get('content',''),validate=False)
+        if d.get('encoding')!='base64' or not re.fullmatch(r'[0-9a-f]{40}',str(sha or '')) or len(raw)>2_000_000:raise ValueError('invalid progress cursor')
+        import hashlib
+        if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=sha:raise ValueError('progress blob mismatch')
+        remote=json.loads(raw)
+        if not isinstance(remote,dict) or any(remote.get(k)!=expected.get(k) for k in ('version','batch_id','mode','plan')):raise ValueError('progress identity mismatch')
+        if remote==expected:return sha
+        if type(remote.get('seq')) is not int or remote['seq']>=expected['seq'] or remote.get('phase')=='BUSINESS_RETURNED':raise ValueError('progress newer or conflicting')
+        for k,v in obj(remote.get('rows')).items():
+            local=obj(obj(expected.get('rows')).get(k))
+            if not local or (obj(v).get('status') in RESULTS and v!=local):raise ValueError('progress terminal row conflict')
+        return sha
+
     def write(self,path,value,sha):
         body={'message':'H250-R6 manual progress '+value['batch_id'],'branch':'runtime-data','content':base64.b64encode(json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()).decode()}
         if sha:body['sha']=sha
@@ -77,7 +96,7 @@ def safe_tracking_message(job,message):
 class ProgressPublisher:
     """A single writer for one run attempt. On conflict/timeout stop telemetry only."""
     def __init__(self, api, run, attempt, labels):
-        self.api=api; self.path=path_for(run,attempt); self.labels=set(labels); self.sha=None; self.enabled=True
+        self.api=api; self.path=path_for(run,attempt); self.labels=set(labels); self.sha=None; self.enabled=True; self.recovering=False
         self.doc={'version':'H250-R6','batch_id':f'{run}.{attempt}','mode':MODE,'plan':[],'rows':{},'phase':'NOT_STARTED','updated_at':now(),'seq':0}
     @classmethod
     def worker(cls,labels):
@@ -121,9 +140,21 @@ class ProgressPublisher:
                 if doc['phase']!='EXECUTING':raise ValueError('invalid end')
                 doc['phase']='BUSINESS_RETURNED'
             else:return
-            doc['seq']+=1;doc['updated_at']=now();self.sha=self.api.write(self.path,doc,self.sha)
+            doc['seq']+=1;doc['updated_at']=now()
         except Exception as exc:
-            self.enabled=False;print('H250-R6 telemetry stopped (business continues): '+type(exc).__name__,flush=True)
+            self.enabled=False;print('H250-R6 telemetry stopped (business continues): '+type(exc).__name__,flush=True);return
+        try:
+            if self.recovering:self.sha=self.api.progress_cursor(self.path,doc)
+            self.sha=self.api.write(self.path,doc,self.sha)
+            if self.recovering:print('H258-R16 telemetry recovered',flush=True)
+            self.recovering=False
+        except Exception as exc:
+            # Only real API implementations with a verified cursor can recover.
+            # Keep collecting events locally; retry once at the next event.
+            if callable(getattr(self.api,'progress_cursor',None)):
+                self.recovering=True;print('H258-R16 telemetry pending (business continues): '+type(exc).__name__,flush=True)
+            else:
+                self.enabled=False;print('H250-R6 telemetry stopped (business continues): '+type(exc).__name__,flush=True)
 
 def matches_run(d,run):
     path=str(d.get('path') or '').split('@')[0]
@@ -257,6 +288,13 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
                 if entry.get('state')=='RETURNED' and entry.get('status')==v.get('status'):
                     detail=next((x for x in arr(obj(q.get('_direct_result')).get('results')) if isinstance(x,dict) and x.get('job')==j and x.get('status')==v['status']),{})
                     rows[j]={**rows.get(j,{}),'status':v['status'],'seconds':entry.get('seconds'),'finished_at':entry.get('at'),'message':str(detail.get('message') or rows.get(j,{}).get('message') or '永久回執已返回')[:500]}
+    # A terminal Actions run is not a running business job. Preserve the
+    # returned count; an interrupted invocation is not a returned failure.
+    terminal_partial=bool(known and state=='completed' and snap.get('conclusion') in ('failure','cancelled','timed_out','success','startup_failure','action_required','neutral','skipped','stale'))
+    if terminal_partial:
+        for k,v in list(rows.items()):
+            if v.get('status')=='RUNNING':
+                rows[k]={**v,'status':'INTERRUPTED','message':'Run 已終止；已開始但無返回證據，結果待查核'}
     counts={k:sum(v.get('status')==k for v in rows.values()) for k in RESULTS}; finished=sum(counts.values())
     all_ok=bool(batch and state=='completed' and snap.get('conclusion')=='success' and obj(batch.get('validation')).get('all_success') is True and counts['SUCCESS']==len(plan) and len(plan)>0 and obj(batch.get('summary')).get('executed')==len(plan) and obj(batch.get('summary')).get('success')==len(plan) and obj(batch.get('summary')).get('in_progress') is False and all(obj(batch.get('summary')).get(k)==0 for k in ('warning','failed','blocked')))
     quality_pending=bool(batch and state=='completed' and snap.get('conclusion') in ('failure','success') and finished==len(plan)>0 and counts['WARNING']>0 and counts['FAILED']==counts['BLOCKED']==0 and obj(batch.get('summary')).get('in_progress') is False and obj(batch.get('summary')).get('executed')==len(plan) and all(obj(batch.get('summary')).get(k.lower())==v for k,v in counts.items()))
@@ -264,9 +302,16 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
     if state in ACTIVE-{'in_progress'}: title='排隊中：等待專用 Worker 或安全寫入鎖，不代表已執行'
     elif state=='in_progress':title='執行中：'+(snap.get('phase') or ('逐項回報中' if rows else '等待本輪進度'))
     elif quality_pending:title='本輪工作皆已返回，品質證據仍待補；嚴格批次驗收未通過（非全部執行失敗）'
+    elif terminal_partial and finished<len(plan):title=f'批次已終止（{snap.get("conclusion")}）；{finished}/{len(plan)} 項已返回，未返回工作待查核，不再執行'
     elif state=='completed':title='全部工作已通過遠端驗收' if all_ok else ('批次已結束，存在警示／失敗或未取得完整遠端驗收' if snap.get('conclusion')=='success' else '批次未通過：'+str(snap.get('conclusion') or 'unknown'))
     else:title='已取得本輪永久回執；Actions 狀態未核實' if origin=='本輪永久計畫／回執' else '尚無可確認的本輪狀態'
-    return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'state':state,'batch':batch,'updated':q.get('updated_at') if origin=='本輪永久計畫／回執' else p.get('updated_at') if origin=='本輪遠端進度' else obj(batch).get('finished_at')}
+    updated=q.get('updated_at') if origin=='本輪永久計畫／回執' else p.get('updated_at') if origin=='本輪遠端進度' else obj(batch).get('finished_at')
+    if origin=='本輪遠端進度' and q.get('owner')==ident and q.get('plan_owner')==ident and q.get('planned_jobs')==plan:
+        try:
+            a=datetime.fromisoformat(str(updated).replace('Z','+00:00'));b=datetime.fromisoformat(str(q.get('updated_at')).replace('Z','+00:00'))
+            if b>a:updated=q['updated_at'];origin='本輪遠端進度＋永久履歷'
+        except (TypeError,ValueError):pass
+    return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'state':state,'batch':batch,'updated':updated}
 
 def credentials(st):
     return (str(_r8_setting('GITHUB_TOKEN', '', st=st) or '').strip(),str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st) or '').strip(),str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st) or '').strip())
@@ -345,7 +390,7 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R14｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
         try:plan=plan_enabled(config,labels)
         except Exception:plan=[]
         st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期、總開關及例行完成/冷卻紀錄；直接啟動專用 Worker，不經中央到期判斷；共用資料寫入須安全序列化。07固定最後且保留資料前置條件。實際計畫以Worker回報為準。')
@@ -459,7 +504,19 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                             from godpick_h249_queue import Store
                             ok,msg,details=submit(Store(token,owner,repo),request_id);st.session_state['_r5_receipt']={**receipt,**details,'message':msg};st.info(msg);clear_poll(st);st.rerun()
                     else:st.info('舊版人工派工：等待原中央 Worker；不會中斷正在寫入的批次。')
-                if queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and journal and all(obj(v).get('state')=='RETURNED' for v in journal.values()):
+                if direct_request and queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and m['state']=='completed':
+                    st.warning('本次專用 Run 已結束；仍有未驗收的永久派工鎖。已開始但未返回的工作可能有部分寫入，不會自動重跑。')
+                    st.caption('請先在第08頁重新載入並核對 GitHub 權威紀錄（不要按儲存或刪除），再關閉本次未完成回執。此操作不執行股票更新。')
+                    ack=st.checkbox('已查核本次 GitHub 日誌與權威資料，接受保留未返回項目為待查；僅關閉舊批次，不重跑',key='h258r16_close_ack_'+request_id)
+                    if st.button('核對並關閉已終止的人工批次（解除舊鎖）',key='h258r16_close_'+request_id,disabled=not ack):
+                        try:
+                            from godpick_h258r13_direct import close_interrupted
+                            from godpick_h249_queue import Store
+                            if close_interrupted(Store(token,owner,repo),request_id,queue_owner,acknowledged=ack):
+                                clear_poll(st);st.rerun()
+                            else:st.warning('尚未確認同一 Run 最新 Attempt 已終止；保留安全鎖。')
+                        except Exception as exc:st.warning('終止回執未確認：'+type(exc).__name__)
+                elif not direct_request and queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and journal and all(obj(v).get('state')=='RETURNED' for v in journal.values()):
                     if st.button('核對前次已終止批次，結束未驗收回執（不重跑）',key='h258r5_close_returned'):
                         try:
                             from godpick_h249_queue import Store,close_returned_force
@@ -485,6 +542,8 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             if snap.get('preclaim'):st.caption('已核對本次專用 Run；尚未認領，不計為業務工作已執行。')
             if snap.get('failed_phase'):st.warning('Actions 未通過階段：'+snap['failed_phase'])
             st.caption(f"Attempt {snap.get('attempt','待確認')}｜{m['origin']}｜最後回報 {m['updated'] or '尚未取得'}")
+            interrupted=[k for k,v in m['rows'].items() if v.get('status')=='INTERRUPTED']
+            if interrupted:st.warning('已終止／返回待核：'+ '、'.join(labels.get(k,k) for k in interrupted)+'；停止執行計時，保留原回執。')
             running=[k for k,v in m['rows'].items() if v.get('status')=='RUNNING']
             if running:
                 k=running[0];stamp=str(m['rows'][k].get('started_at') or '')
@@ -494,7 +553,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                     secs=max(0,int((datetime.now(timezone.utc)-t).total_seconds()))
                     elapsed=f'｜已執行 {secs//60} 分 {secs%60} 秒'
                 except (ValueError,TypeError):elapsed=''
-                st.info(('目前工作：' if m['state']=='in_progress' else '最後開始但未返回：')+labels.get(k,k)+elapsed)
+                st.info(('目前工作：'+labels.get(k,k)+elapsed) if m['state']=='in_progress' else ('最後開始但未返回：'+labels.get(k,k)+'｜遠端是否仍在執行尚未核實'))
                 from godpick_h258r9_execution import STAGES
                 stage_name=m['rows'][k].get('stage')
                 if k=='macro_full' and stage_name in STAGES:
@@ -528,7 +587,8 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             table=[]
             for i,k in enumerate(m['plan'],1):
                 item=m['rows'].get(k,{});state=item.get('status')
-                if not state:state='未派工' if not receipt else '未取得結果' if m['state']=='completed' else '等待／未回報'
+                if not state:state='未派工' if not receipt else '未開始／未回報' if m['state']=='completed' else '等待／未回報'
+                if state=='INTERRUPTED':state='已中斷／待核'
                 table.append({'順位':i,'工作':labels.get(k,k),'狀態':state,'秒數':item.get('seconds','—'),'訊息':str(item.get('message') or '')[:500]})
             if table:st.dataframe(table,hide_index=True,use_container_width=True,height=min(620,38*(len(table)+1)+8))
         if snap.get('progress_error') and not m['batch']:st.caption('尚未取得逐項遠端回報：'+str(snap['progress_error'])+'。若流程已完成，須核對永久履歷；不推測進度。')

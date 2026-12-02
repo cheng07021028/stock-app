@@ -63,6 +63,79 @@ def validate_result(doc,row):
     return doc.get('all_success') is True
 
 
+# R16: recovery is a control-plane operation only. No business handler is
+# replayed by receipt reconciliation or by closing an interrupted batch.
+def guard_code(exc):
+    text=str(exc)
+    if isinstance(exc,q.GuardError):
+        for pattern,code in ((r'H249 (?:read|write) HTTP ([1-5][0-9]{2})','CONTENTS_HTTP'),
+                (r'H249 transport','TRANSPORT'),(r'H249 (?:concurrent change|CAS conflict)','CAS'),
+                (r'H249 write readback','READBACK'),(r'H249 duplicate manual job','DUPLICATE'),
+                (r'H249 claim ownership lost','OWNER_LOST'),(r'H249 missing start','MISSING_START'),(r'H249 request not found','REQUEST_NOT_FOUND'),
+                (r'H249 runtime-data unavailable','BRANCH_UNAVAILABLE')):
+            m=re.search(pattern,text)
+            if m:return code+('_'+m.group(1) if m.groups() else '')
+        return 'GUARD_ERROR'
+    return type(exc).__name__
+
+
+def durable_job_event(store,rid,identity,job,state,*,result=None):
+    """Retry the SAME event, not the handler. A proven nonce is required.
+    A failed or unknown STARTED receipt cannot authorize a business call.
+    """
+    import uuid
+    event_id=uuid.uuid4().hex
+    for attempt in range(3):
+        try:
+            return q.note_job(store,rid,identity,job,state,result=result,event_id=event_id)
+        except q.GuardError as exc:
+            code=guard_code(exc)
+            print(f'H258-R16 journal {job} {state} {code} attempt {attempt+1}',flush=True)
+            if code not in ('TRANSPORT','CAS','READBACK','REQUEST_NOT_FOUND','CONTENTS_HTTP_404','CONTENTS_HTTP_500','CONTENTS_HTTP_502','CONTENTS_HTTP_503','CONTENTS_HTTP_504') or attempt==2:
+                raise
+            time.sleep(0.5*(2**attempt))
+    raise q.GuardError('H258-R16 event not confirmed')
+
+
+def terminal_evidence(store,rid,identity):
+    """Verify exact dedicated request and latest attempt, never just a 404."""
+    if not q.ID_RE.fullmatch(str(rid)) or not q.RUN_RE.fullmatch(str(identity)):return None
+    run,attempt=identity.split('.')
+    expected='Direct | force_enabled_jobs | '+rid
+    def read(url):
+        r=store._request('get',store.base+url)
+        if r.status_code!=200:return None
+        d=r.json()
+        if not isinstance(d,dict) or str(d.get('id'))!=run or str(d.get('run_attempt'))!=attempt:return None
+        if d.get('path','').split('@')[0]!='.github/workflows/'+WORKFLOW or d.get('event')!='workflow_dispatch' or d.get('display_title')!=expected or d.get('head_branch')!='main':return None
+        if d.get('status')!='completed' or d.get('conclusion') not in ('failure','cancelled','timed_out','success','startup_failure','action_required','neutral','skipped','stale'):return None
+        return d
+    exact=read(f'/actions/runs/{run}/attempts/{attempt}')
+    latest=read(f'/actions/runs/{run}') if exact else None
+    if not latest or latest.get('conclusion')!=exact.get('conclusion'):return None
+    return {'owner':identity,'conclusion':exact['conclusion'],'completed_at':str(exact.get('updated_at') or '')[:40]}
+
+
+def close_interrupted(store,rid,identity,*,acknowledged=False):
+    """Operator closes a terminal partial request without inventing results.
+    STARTED is kept as unknown; jobs absent from journal are never invoked.
+    No automatic re-dispatch, no record rollback, no success upgrade.
+    """
+    if acknowledged is not True:return False
+    def update(row):
+        if row.get('route')!=ROUTE or row.get('mode')!=MODE or row.get('owner')!=identity or row.get('state') not in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED'):return False
+        plan=row.get('planned_jobs');jobs=row['jobs']
+        if row.get('plan_owner')!=identity or not q.valid_force_plan(plan) or not set(jobs)<=set(plan):return False
+        evidence=terminal_evidence(store,rid,identity)
+        if not evidence:return False
+        uncertain=[k for k in plan if jobs.get(k,{}).get('state')=='STARTED']
+        not_started=[k for k in plan if k not in jobs]
+        row.update(state='INCOMPLETE',execution_ok=False,verification='DIRECT_TERMINAL_INTERRUPTED_REVIEW_CLOSED',updated_at=q.stamp(),
+                   interrupted_review={**evidence,'uncertain_jobs':uncertain,'not_started_jobs':not_started,'acknowledged':True})
+        return True
+    return q.change_request(store,rid,update)
+
+
 def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
     """No scheduler lock, due slot, cooldown, completed key, or old status read.
     Workflow concurrency serializes shared business writers; only safe read-level
@@ -96,7 +169,8 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
             q.note_not_invoked(store,rid,identity,job,why)
             result={'ok':False,'blocked':True,'message':('本輪必要前置未通過：'+','.join(missing)) if missing else '遠端永久寫入安全阻擋：'+breaker}
         else:
-            q.note_job(store,rid,identity,job,'STARTED')
+            durable_job_event(store,rid,identity,job,'STARTED')
+            print('H258-R16 handler enter '+job,flush=True)
             try:
                 with observe_job(job,progress):result=handlers[job](opts)
                 if not isinstance(result,dict) or type(result.get('ok')) is not bool:result={'ok':False,'message':'R13 處理器未返回有效結果'}
@@ -105,7 +179,8 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
             if job==REC and result.get('ok') and any(v!='SUCCESS' for v in states.values()):
                 result={**result,'warning':True,'message':str(result.get('message') or '')+'｜非核心前置未全數通過'}
             result.setdefault('duration_seconds',round(time.monotonic()-t,3))
-            q.note_job(store,rid,identity,job,'RETURNED',result=result)
+            print('H258-R16 handler returned '+job,flush=True)
+            durable_job_event(store,rid,identity,job,'RETURNED',result=result)
         state='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
         states[job]=state
         if _h1533_remote_failure(job,result):breaker=job
@@ -175,12 +250,12 @@ def main():
     claimed=q.claim(store,rid,MODE,identity,route=ROUTE)
     if not claimed:raise q.GuardError('R13 request not claimed; no duplicate execution')
     os.environ['GODPICK_PAGE17_FULL_REFRESH']='1'
-    print('H258-R13 dedicated manual worker '+identity+' | '+rid+' | '+str(len(plan))+' jobs',flush=True)
+    print('H258-R16 dedicated manual worker '+identity+' | '+rid+' | '+str(len(plan))+' jobs',flush=True)
     _,ok=execute(store,rid,identity,cfg,plan,tasks.TASK_HANDLERS,emit=ProgressPublisher.worker(JOB_LABELS))
     return 0 if ok else 1
 
 if __name__=='__main__':
     try:raise SystemExit(main())
     except Exception as exc:
-        print('::error::H258-R13 direct worker incomplete: '+type(exc).__name__,flush=True)
+        print('::error::H258-R16 direct worker incomplete: '+guard_code(exc),flush=True)
         raise SystemExit(1)
