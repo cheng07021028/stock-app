@@ -116,19 +116,21 @@ def queue_doc(obj,day):
         if any(j not in MODES or not isinstance(v,dict) or v.get('state') not in ('STARTED','RETURNED') for j,v in r['jobs'].items()):raise GuardError('H249 invalid job journal')
     return obj
 
-def enqueue(store,mode,now=None):
+def enqueue(store,mode,now=None,*,route=""):
+    if route not in ("", "direct_r13") or (route and mode!="force_enabled_jobs"):raise GuardError("invalid route")
     if mode not in MODES:raise GuardError('H249 unknown manual mode')
     now=now or clock();day=daytag(now);rid=day+'-'+uuid.uuid4().hex
     # Deduplicate pending same-mode across midnight. Same-day CAS covers competing sessions.
     oldday=daytag(now-timedelta(days=1));old,_=store.read(qpath(oldday))
     for r in queue_doc(old,oldday)['requests'].values():
-        if r['mode']==mode and r['state'] in ACTIVE and (now-parsed(r['created_at']))<timedelta(hours=24):return r,False
+        if r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE and (now-parsed(r['created_at']))<timedelta(hours=24):return r,False
     def update(obj):
         d=queue_doc(obj,day)
         for r in d['requests'].values():
-            if r['mode']==mode and r['state'] in ACTIVE:return d,(r,False)
+            if r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE:return d,(r,False)
         if len(d['requests'])>=MAX_DAY:raise GuardError('H249 daily queue capacity reached; no deletion')
         r={'id':rid,'mode':mode,'created_at':stamp(now),'updated_at':stamp(now),'state':'QUEUED','owner':'','jobs':{},'claims':0}
+        if route:r['route']=route
         d['requests'][rid]=r;return d,(r,True)
     return store.change(qpath(day),update)
 
@@ -140,10 +142,11 @@ def change_request(store,rid,fn):
         value=fn(r);return d,value
     return store.change(path,update)
 
-def claim(store,rid,mode,identity,now=None):
+def claim(store,rid,mode,identity,now=None,*,route=""):
     now=now or clock()
     if not RUN_RE.fullmatch(identity):raise GuardError('H249 invalid claim identity')
     def update(r):
+        if r.get('route','')!=route:raise GuardError('H249 dispatch route mismatch')
         if mode and mode!=r['mode']:raise GuardError('H249 dispatch mode mismatch')
         if r['state']=='CLAIMED' and r['owner']==identity and not r['jobs']:return r
         if r['state']=='CLAIMED':
@@ -166,14 +169,48 @@ def queue_candidates(store,now=None):
         d,_=store.read(qpath(day));out.extend(queue_doc(d,day)['requests'].values())
     return sorted(out,key=lambda r:(r['created_at'],r['id']))
 
+# H258-R6: a plan is authoritative only after the Worker has read the saved
+# enabled scope. Preserve compatibility with historical receipts lacking a plan.
+WORK_JOBS=MODES-{'force_enabled_jobs','full_refresh_and_recommend','market_refresh_and_recommend','h248_retry_due'}
+
+def valid_force_plan(plan):
+    return (isinstance(plan,list) and bool(plan) and all(isinstance(k,str) and k in WORK_JOBS for k in plan)
+            and len(set(plan))==len(plan) and 'godpick_recommendation' not in plan[:-1])
+
+def note_force_plan(store,rid,identity,plan):
+    if not valid_force_plan(plan):raise GuardError('H258-R6 invalid manual plan')
+    def update(r):
+        if r['mode']!='force_enabled_jobs' or r['state']!='CLAIMED' or r['owner']!=identity:
+            raise GuardError('H258-R6 plan owner mismatch')
+        if r.get('planned_jobs')==plan and r.get('plan_owner')==identity:return True
+        if r['jobs'] or (r.get('plan_owner')==identity and 'planned_jobs' in r):
+            raise GuardError('H258-R6 cannot replace a started plan')
+        r.update(planned_jobs=list(plan),plan_owner=identity,updated_at=stamp());return True
+    return change_request(store,rid,update)
+
+def note_not_invoked(store,rid,identity,job,reason):
+    # A pre-handler BLOCKED decision is not a business invocation. Do not fake
+    # STARTED or overwrite an uncertain invocation to make a queue look complete.
+    if reason not in ('DEPENDENCY','REMOTE_WRITE_BREAKER'):raise GuardError('H258-R6 invalid skip reason')
+    def update(r):
+        if (r['mode']!='force_enabled_jobs' or r['state']!='CLAIMED' or r['owner']!=identity
+                or r.get('plan_owner')!=identity or job not in (r.get('planned_jobs') or [])):
+            raise GuardError('H258-R6 skip owner/scope mismatch')
+        if job in r['jobs']:raise GuardError('H258-R6 existing invocation; no skip overwrite')
+        r['jobs'][job]={'state':'RETURNED','status':'BLOCKED','invoked':False,'reason':reason,'at':stamp()}
+        r['updated_at']=stamp();return True
+    return change_request(store,rid,update)
+
+
 def note_job(store,rid,identity,job,state,*,result=None):
     if job not in MODES or state not in ('STARTED','RETURNED'):raise GuardError('H249 invalid job event')
     def update(r):
         if r['state']!='CLAIMED' or r['owner']!=identity:raise GuardError('H249 claim ownership lost')
+        if r.get('plan_owner')==identity and job not in (r.get('planned_jobs') or []):raise GuardError('H258-R6 job outside exact plan')
         prev=r['jobs'].get(job)
         if state=='STARTED' and prev is not None:raise GuardError('H249 duplicate manual job')
         if state=='RETURNED' and (not prev or prev.get('state')!='STARTED'):raise GuardError('H249 missing start')
-        entry={'state':state,'at':stamp()}
+        entry={'state':state,'at':stamp(),'invoked':True}
         if state=='RETURNED' and isinstance(result,dict):
             entry['status']='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
             # Do not put raw provider messages or credentials in telemetry.
@@ -224,6 +261,7 @@ def record_execution(store,rid,identity,res):
         if r['state']!='CLAIMED' or r['owner']!=identity:raise GuardError('H249 claim ownership lost')
         clean_jobs=set(r['jobs'])=={x['job'] for x in compact} and all(r['jobs'].get(x['job'],{}).get('state')=='RETURNED' for x in compact)
         scope_ok=scope_verified(r['mode'],identity,compact,res.get('status') or {})
+        if r.get('plan_owner')==identity:scope_ok=scope_ok and r.get('planned_jobs')==[x['job'] for x in compact]
         r.update(state='EXECUTION_RECORDED',updated_at=stamp(),result=compact,execution_ok=clean and clean_jobs and scope_ok,verification='PENDING_EXISTING_REMOTE_VERIFIER');return True
     return change_request(store,rid,update)
 
@@ -242,6 +280,9 @@ def dispatch_page17(*,token,owner,repo,branch='main',manual_job='',wakeup_source
     if not manual_job:
         if receipt is not None:kwargs['receipt']=receipt
         return direct(**kwargs)
+    if manual_job=='force_enabled_jobs' and wakeup_source=='page17_h250r5_force_enabled':
+        from godpick_h258r13_direct import dispatch
+        return dispatch(token=token,owner=owner,repo=repo,branch=branch,receipt=receipt)
     if branch!='main':return False,'H249 永久派工僅允許已部署 main，未送出。'
     try:r,new=enqueue(Store(token,owner,repo),manual_job)
     except Exception as exc:return False,'H249 永久派工未確認；未呼叫Worker：'+type(exc).__name__
@@ -266,7 +307,33 @@ def reconcile_orphans(store,read_json,now=None):
         # or missing history is NOT evidence that the previous job failed/succeeded.
         if verify_remote_execution(store,r['id'],r['owner'],read_json):
             if finalize(store,r['id'],r['owner'],True)=='VERIFIED':recovered.append(r['id'])
+        elif close_exact_incomplete_force(store,r['id']):
+            recovered.append(r['id'])
     return recovered
+
+
+def close_exact_incomplete_force(store,rid):
+    """Release only a completed, fully accounted unsuccessful R6 force batch.
+    No business retry, no success upgrade, no inference from missing receipts.
+    The explicit older review action remains available for legacy batches.
+    """
+    def update(r):
+        plan=r.get('planned_jobs');owner=r.get('owner');rows=r.get('result')
+        if (r.get('mode')!='force_enabled_jobs' or r.get('state')!='EXECUTION_RECORDED'
+                or r.get('execution_ok') is not False or r.get('plan_owner')!=owner
+                or not valid_force_plan(plan) or not isinstance(rows,list)
+                or any(not isinstance(x,dict) for x in rows)
+                or [x.get('job') for x in rows]!=plan or set(r['jobs'])!=set(plan)):
+            return False
+        for x in rows:
+            j=x['job'];v=r['jobs'][j];key=str(x.get('run_key') or '')
+            if (v.get('state')!='RETURNED' or v.get('status')!=x.get('status')
+                    or x.get('status') not in ('SUCCESS','WARNING','FAILED','BLOCKED')
+                    or not key.startswith(j+'|FORCE|') or not key.endswith('|'+owner)):
+                return False
+        if all(x.get('status')=='SUCCESS' for x in rows) or not store.terminal(owner):return False
+        r.update(state='INCOMPLETE',verification='TERMINAL_EXACT_PLAN_RETURNED_NOT_VERIFIED',updated_at=stamp());return True
+    return change_request(store,rid,update)
 
 
 def close_returned_force(store,rid):
@@ -316,11 +383,13 @@ def worker_dispatch(manual_job,direct,*,store=None):
             else:os.environ['GODPICK_H249_REQUEST']=prior
 
     def try_claim(item,identity):
+        if request_view(store,item['id']).get('route')=='direct_r13':return None
         return claim(store,item['id'],item.get('mode'),identity)
 
     if rid:
         try:
             store=store or Store.worker();identity=batch()
+            if manual_job=='force_enabled_jobs':close_exact_incomplete_force(store,rid)
             req=try_claim({'id':rid,'mode':manual_job},identity)
             if not req:return {'ok':False,'message':'H249 exact request not claimed; check existing owner/receipt; no duplicate run','executed':[]}
             return run_claimed(req,identity)
@@ -334,7 +403,7 @@ def worker_dispatch(manual_job,direct,*,store=None):
     priority_candidates=[]
     try:
         store=store or Store.worker();identity=batch()
-        priority_candidates=[r for r in queue_candidates(store) if r.get('mode')=='force_enabled_jobs' and r.get('state') in ('QUEUED','CLAIMED','EXECUTION_RECORDED')]
+        priority_candidates=[r for r in queue_candidates(store) if r.get('route')!='direct_r13' and r.get('mode')=='force_enabled_jobs' and r.get('state') in ('QUEUED','CLAIMED','EXECUTION_RECORDED')]
     except GuardError as exc:
         print('H258-R5 priority queue read not confirmed: '+str(exc),flush=True)
     for item in priority_candidates:
@@ -354,7 +423,7 @@ def worker_dispatch(manual_job,direct,*,store=None):
     try:
         store=store or Store.worker();identity=batch()
         for item in queue_candidates(store):
-            if item.get('state') not in ('QUEUED','CLAIMED','EXECUTION_RECORDED'):continue
+            if item.get('route')=='direct_r13' or item.get('state') not in ('QUEUED','CLAIMED','EXECUTION_RECORDED'):continue
             req=try_claim(item,identity)
             if req:return run_claimed(req,identity)
         return result

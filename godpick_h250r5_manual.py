@@ -77,19 +77,21 @@ def verify_receipt(status, run_id, attempt, *, history=None):
     return True,f'R5 手動批次 {ident} 全部 {len(plan)} 項成功'
 
 
-def active_manual(*,token,owner,repo,http_get=None):
+def active_manual(*,token,owner,repo,http_get=None,direct=False):
     """Conservative active-mode probe. H249 CAS queue remains the stronger dedup."""
     if not token or not all(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',str(v or '')) for v in (owner,repo)):return None,'GitHub 設定不完整'
     if http_get is None:
         import requests
         http_get=requests.get
     try:
-        resp=http_get(f'https://api.github.com/repos/{owner}/{repo}/actions/workflows/godpick_auto_scheduler_v191.yml/runs',headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'},params={'event':'workflow_dispatch','per_page':100},timeout=(3,8))
+        workflow='godpick_manual_force_v191.yml' if direct else 'godpick_auto_scheduler_v191.yml'
+        prefix='Direct' if direct else 'Central'
+        resp=http_get(f'https://api.github.com/repos/{owner}/{repo}/actions/workflows/{workflow}/runs',headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'},params={'event':'workflow_dispatch','per_page':100},timeout=(3,8))
         if resp.status_code!=200:return None,f'GitHub HTTP {resp.status_code}'
         runs=resp.json().get('workflow_runs')
         if not isinstance(runs,list):return None,'GitHub 回應無工作清單'
         for r in runs:
-            if r.get('status') in ACTIVE and str(r.get('display_title') or '').startswith('Central | '+MODE+' | '):
+            if r.get('status') in ACTIVE and str(r.get('display_title') or '').startswith(prefix+' | '+MODE+' | '):
                 rid=str(r.get('id') or '')
                 return (rid if rid.isdigit() else None),'已有手動批次排隊／執行中'
         return '', '無已辨識的同模式活動批次'
@@ -147,7 +149,7 @@ _r5_legacy_render_button = render_button
 
 def render_button(st, config, labels, dispatch):
     from godpick_h250r6_monitor import render_panel
-    render_panel(st, config, labels, dispatch, plan_enabled, active_manual)
+    render_panel(st, config, labels, dispatch, plan_enabled, lambda **kw:active_manual(**kw,direct=True))
 
 def render_status(st, status, labels):
     # Page17's existing 8-second fragment supplies the terminal authority to

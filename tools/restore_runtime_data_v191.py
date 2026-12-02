@@ -13,8 +13,12 @@ from godpick_auto_scheduler import RUNTIME_ARTIFACTS
 def main():
     # All control-plane files must be readable before a worker may use them.
     required={"data/config/godpick_auto_scheduler_settings.json", "godpick_auto_scheduler_status.json", "godpick_auto_scheduler_history.json"}
+    direct=os.getenv("GODPICK_DIRECT_REQUEST", "") != ""
+    if direct:required={"data/config/godpick_auto_scheduler_settings.json"}
     restored=0; skipped=0; bad=[]
     for rel in RUNTIME_ARTIFACTS:
+        if direct and rel in {"godpick_auto_scheduler_status.json", "godpick_auto_scheduler_history.json"}:
+            skipped+=1;continue
         if rel=="godpick_records.json":
             # H241's sharded runtime head is the only record authority.
             skipped+=1;continue

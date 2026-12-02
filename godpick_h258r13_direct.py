@@ -1,0 +1,182 @@
+"""Dedicated explicit manual refresh. No due checker, no scheduled status writes.
+All business handlers are reused, with single invocation and verified durable receipts.
+"""
+from __future__ import annotations
+import copy
+import os
+import re
+import time
+from pathlib import Path
+import requests
+import godpick_h249_queue as q
+
+ROUTE = 'direct_r13'
+WORKFLOW = 'godpick_manual_force_v191.yml'
+MODE = 'force_enabled_jobs'
+REC = 'godpick_recommendation'
+
+
+def submit(store, rid, *, post=None):
+    """Same request ID can be re-dispatched; only one exact claim can execute."""
+    row = q.request_view(store, rid)
+    if row.get('route') != ROUTE or row.get('mode') != MODE or row.get('state') != 'QUEUED':
+        return False, 'R13 僅能重新送出尚未認領的同一人工派工', {}
+    try:
+        response = (post or requests.post)(store.base+'/actions/workflows/'+WORKFLOW+'/dispatches',
+            headers=store.headers, json={'ref':'main','inputs':{'request_id':rid}}, timeout=(5,15), allow_redirects=False)
+        code=int(response.status_code)
+        return code in (200,204), ('R13 專用人工流程已受理' if code in (200,204) else f'R13 專用流程派送 HTTP {code}'), {'http_status':code}
+    except Exception as exc:
+        return False, 'R13 派送結果未知：'+type(exc).__name__, {}
+
+
+def dispatch(*,token,owner,repo,branch='main',receipt=None,**kw):
+    if receipt is not None:receipt.clear()
+    if branch!='main':return False,'R13 專用工作流程僅使用 main'
+    try:
+        store=q.Store(token,owner,repo)
+        row,new=q.enqueue(store,MODE,route=ROUTE)
+        rid=row['id']
+        if receipt is not None:receipt.update(request_id=rid,route=ROUTE)
+        if not new:return True,'R13 已有人工永久派工 '+rid+'；不建立新批次'
+        ok,msg,details=submit(store,rid)
+        if receipt is not None:receipt.update(details)
+        return True, msg+'｜永久派工 '+rid+('；待專用 Worker 認領' if ok else '；尚未確認啟動，可重新送出同一派工，不會由中央排程接手')
+    except Exception as exc:return False,'R13 永久派工未確認：'+type(exc).__name__
+
+
+def result_path(rid,identity):
+    if not q.ID_RE.fullmatch(rid) or not q.RUN_RE.fullmatch(identity):raise q.GuardError('invalid direct identity')
+    return f'data/h249/direct-results/{rid}/{identity}.json'
+
+
+def validate_result(doc,row):
+    """Independent durable receipt, never infer all-success from green Actions."""
+    if not isinstance(doc,dict) or doc.get('version')!='H258-R13' or row.get('route')!=ROUTE:return False
+    plan=doc.get('planned_jobs');results=doc.get('results');jobs=row.get('jobs') or {};identity=row.get('owner')
+    if not q.valid_force_plan(plan) or not isinstance(results,list) or not all(isinstance(r,dict) for r in results):return False
+    if doc.get('request_id')!=row.get('id') or doc.get('batch_id')!=identity or row.get('plan_owner')!=identity or row.get('planned_jobs')!=plan:return False
+    if [r.get('job') for r in results]!=plan or set(jobs)!=set(plan):return False
+    for r in results:
+        k=r['job'];v=jobs[k];key=str(r.get('run_key') or '')
+        if r.get('status')!='SUCCESS' or v.get('state')!='RETURNED' or v.get('status')!='SUCCESS' or v.get('invoked') is not True or not key.startswith(k+'|FORCE|') or not key.endswith('|'+identity):return False
+    return doc.get('all_success') is True
+
+
+def execute(store,rid,identity,cfg,plan,handlers,*,emit=None):
+    """No scheduler lock, due slot, cooldown, completed key, or old status read.
+    Workflow concurrency serializes shared business writers; only safe read-level
+    parallelism inside existing handlers is retained. Per-request journal is CAS.
+    """
+    from godpick_auto_scheduler import H155_REQUIRED_REFRESH_JOBS, JOB_LABELS, _h1533_remote_failure, _H1533_REMOTE_FANOUT
+    from godpick_h258r9_execution import observe_job
+    from godpick_h250r6_monitor import safe_tracking_message
+    if not q.valid_force_plan(plan):raise q.GuardError('R13 invalid plan')
+    if not all(callable(handlers.get(k)) for k in plan):raise q.GuardError('R13 missing handler; no partial start')
+    q.note_force_plan(store,rid,identity,plan)
+    def progress(event):
+        if emit:
+            try:emit(event)
+            except Exception:pass
+    progress({'event':'run_start','pending_jobs':plan,'total_jobs':len(plan),'force_all':True})
+    rows=[];states={};breaker=''
+    for i,job in enumerate(plan,1):
+        jc=cfg['jobs'][job];opts=copy.deepcopy(jc.get('options') or {})
+        opts.update({'only_active':False} if job=='record_latest_price' else {'process_all':True,'stale_minutes':0} if job=='record_performance' else {'process_all':True} if job=='recommend_list_performance' else {})
+        deps=list(jc.get('dependencies') or []) if jc.get('require_dependencies') else []
+        if job==REC:deps=list(dict.fromkeys([*H155_REQUIRED_REFRESH_JOBS,*deps]))
+        missing=[d for d in deps if states.get(d)!='SUCCESS']
+        t=time.monotonic();started=q.stamp();progress({'event':'job_start','job':job,'index':i,'total_jobs':len(plan),'started_at':started})
+        if missing or (breaker and job in _H1533_REMOTE_FANOUT):
+            why='DEPENDENCY' if missing else 'REMOTE_WRITE_BREAKER'
+            q.note_not_invoked(store,rid,identity,job,why)
+            result={'ok':False,'blocked':True,'message':('本輪必要前置未通過：'+','.join(missing)) if missing else '遠端永久寫入安全阻擋：'+breaker}
+        else:
+            q.note_job(store,rid,identity,job,'STARTED')
+            try:
+                with observe_job(job,progress):result=handlers[job](opts)
+                if not isinstance(result,dict) or type(result.get('ok')) is not bool:result={'ok':False,'message':'R13 處理器未返回有效結果'}
+            except Exception as exc:result={'ok':False,'message':'R13 handler exception '+type(exc).__name__}
+            # Keep the recommendation advisory in the permanent result, not only UI.
+            if job==REC and result.get('ok') and any(v!='SUCCESS' for v in states.values()):
+                result={**result,'warning':True,'message':str(result.get('message') or '')+'｜非核心前置未全數通過'}
+            result.setdefault('duration_seconds',round(time.monotonic()-t,3))
+            q.note_job(store,rid,identity,job,'RETURNED',result=result)
+        state='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
+        states[job]=state
+        if _h1533_remote_failure(job,result):breaker=job
+        # Avoid storing arbitrary provider messages containing secrets. Existing
+        # tracking messages expose only whitelisted counters.
+        safe=safe_tracking_message(job,result.get('message'))
+        if missing:safe='本輪前置未通過：'+','.join(missing)
+        elif not safe:
+            # Whitelist machine codes and numeric counters; never persist raw URLs,
+            # user records, traceback strings or credentials in progress receipts.
+            codes=re.findall(r'\b(?:H190_[A-Z_]+|H258_CALENDAR_[A-Z_]+|H258R10_MACRO_BUDGET|H138_[A-Z_]+|H250R12_[A-Z_]+|HTTP [1-5][0-9]{2})\b',str(result.get('message') or ''))
+            counts=[]
+            if job=='record_latest_price':
+                summary=(result.get('details') or {}).get('summary') or {} if isinstance(result.get('details'),dict) else {}
+                if isinstance(summary,dict):
+                    for k in ('target','success','fail','waiting_new_trade','stale_quote','unverified_date'):
+                        if type(summary.get(k)) is int and 0<=summary[k]<=1000000:counts.append(k+' '+str(summary[k]))
+            safe='｜'.join([state,*dict.fromkeys(codes),*counts])[:500]
+            if safe==state:safe+='｜詳細資料請核對該模組的資料驗收'
+        row={'job':job,'status':state,'run_key':job+'|FORCE|'+started+'|'+identity,'seconds':round(time.monotonic()-t,3),'message':safe}
+        rows.append(row)
+        print('H258-R13 result '+job+' '+state+' '+str(row['seconds'])+'s',flush=True)
+        progress({'event':'job_complete','job':job,'status':state,'message':str(result.get('message') or ''),'direct_message':safe,'finished_at':q.stamp(),'duration_seconds':row['seconds'],'index':i,'total_jobs':len(plan),'completed_jobs':i})
+    doc={'version':'H258-R13','request_id':rid,'batch_id':identity,'planned_jobs':plan,'results':rows,'all_success':all(x['status']=='SUCCESS' for x in rows),'finished_at':q.stamp()}
+    path=result_path(rid,identity)
+    def save(old):
+        if old is not None and old!=doc:raise q.GuardError('R13 conflicting final receipt')
+        return doc,True
+    store.change(path,save)
+    remote,_=store.read(path)
+    if remote!=doc:raise q.GuardError('R13 final readback mismatch')
+    def finish(r):
+        if r.get('state')!='CLAIMED' or r.get('owner')!=identity or r.get('planned_jobs')!=plan:raise q.GuardError('R13 final owner mismatch')
+        if set(r['jobs'])!=set(plan) or any(r['jobs'][v['job']].get('state')!='RETURNED' or r['jobs'][v['job']].get('status')!=v['status'] for v in rows):raise q.GuardError('R13 incomplete journal')
+        ok=validate_result(remote,r)
+        r.update(state='VERIFIED' if ok else 'INCOMPLETE',execution_ok=ok,verification='DIRECT_REMOTE_VERIFIER_PASS' if ok else 'DIRECT_RETURNED_NOT_ALL_SUCCESS',result=[{k:x[k] for k in ('job','status','run_key')} for x in rows],updated_at=q.stamp())
+        return ok
+    ok=q.change_request(store,rid,finish)
+    progress({'event':'run_complete','total_jobs':len(plan),'completed_jobs':len(rows),'finished_at':q.stamp()})
+    return doc,ok
+
+
+def main():
+    from godpick_auto_scheduler import BASE_DIR,SETTINGS_FILE,JOB_LABELS,normalize_settings
+    from godpick_h250r5_manual import plan_enabled,verify_restored_settings
+    from godpick_h250r6_monitor import ProgressPublisher
+    import json
+    rid=os.environ.get('GODPICK_DIRECT_REQUEST','');identity=q.batch();store=q.Store.worker()
+    if os.getenv('GITHUB_ACTIONS')!='true':raise q.GuardError('R13 requires dedicated Actions worker')
+    row=q.request_view(store,rid)
+    if row.get('route')!=ROUTE:raise q.GuardError('R13 non-direct request rejected')
+    raw=json.loads((BASE_DIR/SETTINGS_FILE).read_text('utf-8'))
+    verify_restored_settings(raw,BASE_DIR)
+    cfg=normalize_settings(raw);plan=plan_enabled(cfg,JOB_LABELS,raw=raw)
+    if not q.valid_force_plan(plan):raise q.GuardError('R13 no verified enabled jobs')
+    import godpick_auto_update_tasks as tasks
+    try:
+        from godpick_h250r7_tracking import install_handlers
+        install_handlers(tasks)
+    except Exception as exc:
+        # Never fall back to the legacy empty-list tracker. Other independent
+        # handlers must still be allowed to run.
+        reason=type(exc).__name__
+        for k in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
+            tasks.TASK_HANDLERS[k]=lambda opts,reason=reason:{'ok':False,'message':'R13 verified tracking unavailable '+reason}
+    if not all(callable(tasks.TASK_HANDLERS.get(k)) for k in plan):raise q.GuardError('R13 handler missing')
+    claimed=q.claim(store,rid,MODE,identity,route=ROUTE)
+    if not claimed:raise q.GuardError('R13 request not claimed; no duplicate execution')
+    os.environ['GODPICK_PAGE17_FULL_REFRESH']='1'
+    print('H258-R13 dedicated manual worker '+identity+' | '+rid+' | '+str(len(plan))+' jobs',flush=True)
+    _,ok=execute(store,rid,identity,cfg,plan,tasks.TASK_HANDLERS,emit=ProgressPublisher.worker(JOB_LABELS))
+    return 0 if ok else 1
+
+if __name__=='__main__':
+    try:raise SystemExit(main())
+    except Exception as exc:
+        print('::error::H258-R13 direct worker incomplete: '+type(exc).__name__,flush=True)
+        raise SystemExit(1)

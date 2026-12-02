@@ -12,6 +12,8 @@ REQUIRED_TESTS={'test_h247_source_contract.py','test_h248_scheduler_contract.py'
 REQUIRED_TESTS.update({'test_h258r7_source_gaps.py','test_h258r8_credentials.py','test_h258r9_execution.py','test_h258r10_budget.py'})
 REQUIRED.update({'godpick_h258r8_credentials.py','godpick_h162_github_auth_diagnostic.py','godpick_h258r9_execution.py','pages/0_大盤走勢.py'})
 REQUIRED_TESTS.add('test_h258r12_warning_recovery.py')
+REQUIRED_TESTS.add('test_h258r13_direct.py')
+REQUIRED.update({'godpick_h258r13_direct.py','.github/workflows/godpick_manual_force_v191.yml','tools/restore_runtime_data_v191.py'})
 REQUIRED.update({'godpick_h250r10_recovery.py','godpick_h134_decision_vault.py'})
 REQUIRED.update({'tests/'+n for n in REQUIRED_TESTS})
 REQUIRED.update({'tools/h250r10_gap_repair.py','godpick_super_ai_market_context.py','godpick_h166_operational_readiness.py','tests/test_h188_superai_hits_repair.py'})
@@ -112,6 +114,15 @@ def runtime_gates(s,main,runs,now):
             if state in ('REVIEW_REQUIRED','EXECUTION_RECORDED','INCOMPLETE') or (state=='CLAIMED' and byid.get(owner,{}).get('status')=='completed'):uncertain.append({'request':r.get('id'),'state':state})
             actual=exact_rows(hist,owner)
             run=byid.get(owner,{})
+            if r.get('route')=='direct_r13':
+                from godpick_h258r13_direct import validate_result,result_path
+                if (state=='VERIFIED' and r.get('execution_ok') is True and r.get('verification')=='DIRECT_REMOTE_VERIFIER_PASS'
+                    and run.get('event')=='workflow_dispatch' and run.get('status')=='completed' and run.get('conclusion')=='success'
+                    and str(run.get('path','')).split('@')[0]=='.github/workflows/godpick_manual_force_v191.yml'
+                    and str(run.get('display_title',''))=='Direct | force_enabled_jobs | '+str(r.get('id'))):
+                    receipt=s.read(result_path(r['id'],owner))
+                    if validate_result(receipt,r) and len(rr)==14 and {x.get('job') for x in rr}==set(JOBS) and [histkey(x) for x in rr]==[histkey(x) for x in receipt['results']]:manual.append(r['id'])
+                continue
             if state=='VERIFIED' and r.get('execution_ok') is True and r.get('verification')=='REMOTE_VERIFIER_PASS' and (r.get('mode')=='full_refresh_and_recommend' and run.get('event')=='workflow_dispatch' or r.get('mode')=='force_enabled_jobs' and run.get('event') in ('schedule','workflow_dispatch') and r.get('plan_owner')==owner and r.get('planned_jobs')==[x.get('job') for x in rr] and all((r.get('jobs') or {}).get(j,{}).get('status')=='SUCCESS' for j in JOBS) and all(str(x.get('run_key') or '').startswith(str(x.get('job'))+'|FORCE|') and str(x.get('run_key') or '').endswith('|'+owner) for x in rr)) and run.get('status')=='completed' and run.get('conclusion')=='success' and len(rr)==len(actual)==14 and {x.get('job') for x in rr}==set(JOBS) and all(x.get('status')=='SUCCESS' for x in rr) and {histkey(x) for x in rr}=={histkey(x) for x in actual} and all((r.get('jobs') or {}).get(j,{}).get('state')=='RETURNED' for j in JOBS):manual.append(r.get('id'))
     for p in sorted(s.paths):
         m=re.fullmatch(r'data/h249/slots/(\d{8})/([a-z0-9_]+)_(\d{4})\.json',p)
@@ -183,7 +194,7 @@ def actions(root,snapshot=None):
             rid,attempt=v.split('.');r=requests.get(f'https://api.github.com/repos/{repo}/actions/runs/{rid}/attempts/{attempt}',headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},timeout=(5,20),allow_redirects=False)
             if r.status_code==200:
                 row=r.json()
-                if identity(row)==v and str(row.get('path','')).split('@')[0]=='.github/workflows/godpick_auto_scheduler_v191.yml':out.append(row)
+                if identity(row)==v and str(row.get('path','')).split('@')[0] in ('.github/workflows/godpick_auto_scheduler_v191.yml','.github/workflows/godpick_manual_force_v191.yml'):out.append(row)
     return out
 
 def main():
