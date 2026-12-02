@@ -17,12 +17,14 @@ FIELDS=(*GAP_FIELDS,ATTEMPT)
 
 def gap_days(a,ident,kind):
     import godpick_h250r7_tracking as r
+    from godpick_h258r19_market_scope import routed_archive, route_market
+    a=routed_archive(a,ident)
     _,m,c,d=ident
     if d not in a.cal.dayset:return []
     if kind==r.TASKS[0]: days=[d,a.latest]
     elif kind==r.TASKS[1]: days=max((a.cal.span(d,n) or [] for n in r.PERIODS),key=len,default=[])
     else: days=[d,*[x for x in a.cal.days if d<x<=a.latest]]
-    return [{'market':m,'code':c,'day':x,'reason':'STOCK_QUOTE_MISSING' if x in a.markets.get(m,{}) else 'MARKET_PARTITION_MISSING'}
+    return [{'market':route_market(m,c,x),'code':c,'day':x,'reason':'STOCK_QUOTE_MISSING' if x in a.markets.get(route_market(m,c,x),{}) else 'MARKET_PARTITION_MISSING'}
             for x in sorted(set(days)) if x not in a.bars.get((m,c),{})]
 
 
@@ -43,6 +45,8 @@ def period_audit(row,a,ident):
     """Fresh per-period evidence classification, not a legacy formula-only check."""
     import godpick_h250r7_tracking as r
     from godpick_h250r2_nday import proof, verified_value
+    from godpick_h258r19_market_scope import routed_archive
+    a=routed_archive(a,ident)
     _,m,c,d=ident; q=a.quotes.get((m,c),{});base=a.base(row,ident)
     src=dict(row,**{k:row.get(raw) for k,raw in zip(r.COLS,r.N_COLS)})
     src[r.PROOF]=row.get(r.NPROOF);p=proof(src,a.cal.now)
@@ -83,6 +87,7 @@ def proof_reason(row,a,ident):
 def plan(rows,a,kind,limit,cfg,fetch=None):
     import godpick_h250r7_tracking as r
     from godpick_h250r9_evidence import resolve, MAP, encode
+    from godpick_h258r19_market_scope import cross_transfer, scope_review, endpoint_review
     fetch=fetch or r.fetch_adjusted
     # Reuse the verified R9 raw calculations. R10 owns only adjusted query
     # scheduling and a separate diagnostic record. Do not call provider twice.
@@ -122,7 +127,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             diag['periods']=period_audit(dict(eff,**changes.get(rid,{})),a,eid)
         if idx or state!='READY':continue
         if r.adjusted_proof_valid(eff,a,eid):
-            stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';continue
+            stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None);continue
         reason=proof_reason(eff,a,eid);stats[reason]+=1
         old_day=r.parse(eff.get(r.ADJ_PROOF)).get('day')
         if reason=='ADJUSTED_OLD_DAY' and isinstance(old_day,str) and r.adjusted_proof_valid(eff,a,eid,asof=old_day):
@@ -130,9 +135,17 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             diag['prior_verified_day']=old_day
         if legacy:stats['PAGE08_CURRENT_REUSED']+=1 # legacy label is not a strict adjusted proof
         diag['adjusted']=reason
+        if cross_transfer(eid,a.latest):
+            diag['adjusted']='CROSS_MARKET_ADJUSTMENT_REVIEW'
+            stats['ADJUSTED_CROSS_MARKET_REVIEW']+=1
+            continue
         prev=prior_attempt(row,eid,now)
         if prev and isinstance(prev[1],str) and re.fullmatch(r'[A-Z0-9_]{1,70}',prev[1]):
             diag['previous_attempt_reason']=prev[1]
+        # Keep the last numeric endpoint comparison during cooldown.
+        old=r.parse(row.get(field))
+        if prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and isinstance(old.get('raw_endpoint_review'),dict):
+            diag['raw_endpoint_review']=old['raw_endpoint_review']
         groups[eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
@@ -220,9 +233,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
                 changes.setdefault(rid,{}).update(delta)
                 if mappings[rid]:changes[rid][MAP]=encode(mappings[rid])
                 elif r.text(row.get(MAP)):changes[rid][MAP]=''
-                stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED'
+                stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None)
             else:
                 stats['ADJUSTED_ATTEMPT_FAILED']+=1;diag['adjusted']=reason;gaps[reason]+=1
+                if reason=='OFFICIAL_RAW_MISMATCH' and provider is not None:diag['raw_endpoint_review']=endpoint_review(a,eid,provider)
     if idx==0:
         stats['ADJUSTED_PENDING']=sum(1 for _,d in diags.values() if d.get('adjusted') not in (None,'VERIFIED'))
         if full:stats['ADJUSTED_FULL_SCAN']=1
@@ -236,9 +250,14 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
             available=[]
             for item in diag['missing']:
                 k=(item['market'],item['day'],item['code'])
+                scope=scope_review(k[0],k[2],k[1],a)
                 v={**prior.get(k,{}),**reviews.get(k,{})}
+                if scope:v.update(market=k[0],day=k[1],code=k[2],**scope)
+                else:
+                    for key in ('scope_status','scope_source','successor','target_market'):v.pop(key,None)
                 if v:available.append(v)
             if available:diag['source_review']=available
+            if any(x.get('scope_status') for x in available):stats['MARKET_SCOPE_REVIEW']+=1
     # Stable diagnosis: no timestamp churn for unchanged historical gaps.
     for rid,(row,diag) in diags.items():
         value=r.compact(diag)
@@ -285,7 +304,7 @@ def diagnostics_table(df):
     import godpick_h250r7_tracking as r
     out=[];rows=df.to_dict('records');ids=Counter(r.text(row.get('record_id')) for row in rows)
     for field,label in zip(GAP_FIELDS,('推薦後績效','正式N日績效','隔日命中')):
-        counts=Counter();adjusted=Counter()
+        counts=Counter();adjusted=Counter();scope_rows=0;reference_rows=0;raw_conflicts=0
         for row in rows:
             rid=r.text(row.get('record_id'))
             if not rid or ids[rid]!=1:
@@ -293,9 +312,13 @@ def diagnostics_table(df):
             doc=r.parse(row.get(field))
             state=doc.get('state') if doc.get('version')==VERSION else None
             counts[state if isinstance(state,str) else 'NOT_AUDITED']+=1
+            if doc.get('version')==VERSION:
+                scope_rows+=int(any(isinstance(v,dict) and v.get('scope_status') for v in (doc.get('source_review') or [])))
+                reference_rows+=int('CLOSED_REFERENCE_PRICE_UNCORROBORATED' in (doc.get('reasons') or []))
+                raw_conflicts+=int(doc.get('adjusted')=='OFFICIAL_RAW_MISMATCH' or (doc.get('adjusted')=='COOLDOWN' and doc.get('previous_attempt_reason')=='OFFICIAL_RAW_MISMATCH'))
             adj=doc.get('adjusted') if doc.get('version')==VERSION else None
             if field==GAP_FIELDS[0]:adjusted[adj if isinstance(adj,str) else 'NOT_APPLICABLE']+=1
-        out.append({'任務':label,'已核實可計算':counts['READY'],'尚未到期':counts['NOT_DUE'],'原始身分待證':counts['IDENTITY_PENDING'],'行情／日曆待證':counts['QUOTE_PENDING']+counts['CALENDAR_GAP'],'其他待證':sum(n for k,n in counts.items() if k not in ('READY','NOT_DUE','IDENTITY_PENDING','QUOTE_PENDING','CALENDAR_GAP','NOT_AUDITED')),'未鑑識':counts['NOT_AUDITED'],'還原已核對':adjusted['VERIFIED'] if field==GAP_FIELDS[0] else None,'還原待證':sum(n for k,n in adjusted.items() if k not in ('VERIFIED','NOT_APPLICABLE')) if field==GAP_FIELDS[0] else None})
+        out.append({'任務':label,'已核實可計算':counts['READY'],'尚未到期':counts['NOT_DUE'],'原始身分待證':counts['IDENTITY_PENDING'],'行情／日曆待證':counts['QUOTE_PENDING']+counts['CALENDAR_GAP'],'其他待證':sum(n for k,n in counts.items() if k not in ('READY','NOT_DUE','IDENTITY_PENDING','QUOTE_PENDING','CALENDAR_GAP','NOT_AUDITED')),'未鑑識':counts['NOT_AUDITED'],'市場範圍待核(含於行情待證)':scope_rows,'休市基準待核(含於行情待證)':reference_rows,'還原端點衝突(含於還原待證)':raw_conflicts if field==GAP_FIELDS[0] else None,'還原已核對':adjusted['VERIFIED'] if field==GAP_FIELDS[0] else None,'還原待證':sum(n for k,n in adjusted.items() if k not in ('VERIFIED','NOT_APPLICABLE')) if field==GAP_FIELDS[0] else None})
     return pd.DataFrame(out)
 
 
@@ -351,5 +374,5 @@ def diagnostic_details(df):
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []
-            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or [])})
-    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果'])
+            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {})})
+    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對'])

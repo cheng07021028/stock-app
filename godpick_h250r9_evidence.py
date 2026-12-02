@@ -95,7 +95,10 @@ def saved_nday(row,n,now=None):
     p=decode(row.get('H250R7_N日原價證據'))
     if p.get('basis')!='H190_RAW_UNADJUSTED_PRICE_RETURN_NOT_NET':return None
     try:
-        if p['periods'][str(n)]['target']<=identity(row,now)[3]:return None
+        target=p['periods'][str(n)]['target']
+        if target<=identity(row,now)[3]:return None
+        from godpick_h258r19_market_scope import cross_transfer, TRANSFER
+        if cross_transfer(e,target) and p.get('market_route')!=TRANSFER:return None
     except (KeyError,TypeError):return None
     x=dict(row,市場別=e[1],推薦日期=e[3]);x[PROOF]=row.get('H250R7_N日原價證據');x[f'推薦後{n}日%']=row.get(f'官方原價推薦後{n}日%')
     return verified_value(x,n,now)
@@ -119,6 +122,7 @@ def render_summary(st,df):
     from godpick_h250r10_recovery import diagnostics_table, queue_from_rows, diagnostic_details, period_summary
     st.caption("H250-R13｜歷史缺口診斷（已保存狀態，非即時全數核實；R13 已鑑識的 N 日樣本僅統計已核實期間，不影響原始歷史資料）。")
     st.dataframe(diagnostics_table(df),hide_index=True,use_container_width=True)
+    st.caption('H258-R19｜市場轉換、興櫃範圍、停牌／換股、休市參考價及還原端點衝突獨立揭露；仍未核實的歷史紀錄不算成功，且不得用其他股票或價格代替。')
     st.caption("R13｜各成熟期間保存證據分類；總筆數含未到期及待證，不以歷史總數直接當勝率母體。")
     st.dataframe(period_summary(df),hide_index=True,use_container_width=True)
     with st.expander("歷史身分與行情待證明細",expanded=False):

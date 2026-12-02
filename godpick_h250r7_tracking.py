@@ -87,6 +87,8 @@ def load_archive(root=ROOT,now=None):
 
 
 def current_delta(r,a,ident):
+    from godpick_h258r19_market_scope import routed_archive, cross_transfer, TRANSFER
+    a=routed_archive(a,ident)
     _,m,c,d=ident
     if d not in a.cal.dayset:return {},a.cal.reason(d),False
     if any(x not in a.cal.cal for x in months(d,a.latest)):return {},'CALENDAR_GAP',False
@@ -101,12 +103,14 @@ def current_delta(r,a,ident):
             and 'Yahoo adjusted OHLC' in source and positive(r.get('最新價')) is not None
             and abs(positive(r.get('最新價'))-latest)<=max(.011,latest*1e-5))
     value=round((latest/base-1)*100,2)
-    proof=compact({'version':VERSION,'identity':ident,'base':base,'day':a.latest,'close':latest,'value':value,'basis':'H190_RAW_UNADJUSTED_PRICE_RETURN_NOT_NET'})
+    proof=compact({'version':VERSION,'identity':ident,'base':base,'day':a.latest,'close':latest,'value':value,'basis':'H190_RAW_UNADJUSTED_PRICE_RETURN_NOT_NET',**({'market_route':TRANSFER} if cross_transfer(ident,a.latest) else {})})
     delta={RAW_NOW:value,RAW_DATE:a.latest,RAW_PRICE:latest,RAW_PROOF:proof}
     return ({k:v for k,v in delta.items() if r.get(k)!=v},'READY',reused)
 
 
 def nday_delta(r,a,ident):
+    from godpick_h258r19_market_scope import routed_archive, cross_transfer, TRANSFER
+    a=routed_archive(a,ident)
     # Project the official-only metrics into R2's validated formula internally.
     # NEVER overwrite legacy adjusted returns or train AI with mixed price basis.
     src=dict(r)
@@ -117,7 +121,18 @@ def nday_delta(r,a,ident):
     if not a.base(r,ident):return {},'BASE_PENDING',False
     d,reason=compute(src,a.cal,a.quotes,force=True)
     out={raw:d[legacy] for raw,legacy in zip(N_COLS,COLS) if legacy in d}
-    if PROOF in d:out[NPROOF]=d[PROOF]
+    if PROOF in d:
+        doc=parse(d[PROOF])
+        if any(cross_transfer(ident,x['target']) for x in doc.get('periods',{}).values()):doc['market_route']=TRANSFER
+        out[NPROOF]=compact(doc) if 'market_route' in doc else d[PROOF]
+    elif cross_transfer(ident,a.latest):
+        # A previously stored raw proof can be re-sealed only with all its
+        # crossed sessions independently revalidated against the routed archive.
+        from godpick_h250r2_nday import proof
+        doc=proof(src,a.cal.now);q=a.quotes.get((ident[1],ident[2]),{})
+        entries=[(n,x) for n,x in doc.get('periods',{}).items() if isinstance(x,dict) and isinstance(x.get('target'),str) and cross_transfer(ident,x['target'])]
+        if entries and all(n.isdigit() and int(n) in PERIODS and (ds:=a.cal.span(ident[3],int(n))) and x['target']==ds[-1] and all(z in q for z in ds) and x.get('close')==q[ds[-1]] and verified_value(src,int(n),a.cal.now) is not None for n,x in entries):
+            doc['market_route']=TRANSFER;out[NPROOF]=compact(doc)
     # All mature periods must have either previously verified or newly computed evidence.
     merged=dict(src,**d)
     q=a.quotes.get((ident[1],ident[2]),{})
@@ -141,6 +156,8 @@ def level(r,keys):
 
 
 def hits_delta(r,a,ident):
+    from godpick_h258r19_market_scope import routed_archive, cross_transfer, TRANSFER
+    a=routed_archive(a,ident)
     bars,reason=a.span(ident)
     if not bars:return {},reason,False
     base=a.base(r,ident)
@@ -169,7 +186,7 @@ def hits_delta(r,a,ident):
     out['作戰追蹤資料源']='H190官方原價OHLC｜觸價非成交'
     same_day=bool(dates['進場點命中'] and dates['進場點命中']==dates['停損價觸發'])
     out['作戰命中摘要']='｜'.join(k+':'+out[k] for k in levels)+('｜同日進場/停損順序不明' if same_day else '')+'｜非實際成交'
-    out[HIT_PROOF]=compact({'version':VERSION,'identity':ident,'base':base,'first':bars[0][0],'last':bars[-1][0],'sessions':len(bars),'levels':levels,'dates':dates,'basis':'H190_RAW_TOUCH_NOT_FILL','same_day_ambiguous':same_day})
+    out[HIT_PROOF]=compact({'version':VERSION,'identity':ident,'base':base,'first':bars[0][0],'last':bars[-1][0],'sessions':len(bars),'levels':levels,'dates':dates,'basis':'H190_RAW_TOUCH_NOT_FILL','same_day_ambiguous':same_day,**({'market_route':TRANSFER} if cross_transfer(ident,a.latest) else {})})
     delta={k:v for k,v in out.items() if r.get(k)!=v}
     if delta:delta['作戰追蹤更新時間']=a.cal.now.isoformat(timespec='seconds')
     return delta,'READY' if any(levels.values()) else 'PLAN_PENDING',False
@@ -220,6 +237,8 @@ def identity_reasons(r,now,ids):
 
 
 def gap_reason(a,ident,kind):
+    from godpick_h258r19_market_scope import routed_archive, route_market
+    a=routed_archive(a,ident)
     _,m,c,d=ident
     if d[:7] not in a.cal.cal:return 'MISSING_RECOMMEND_MONTH:'+d[:7]
     if d not in a.cal.dayset:return 'RECOMMEND_DATE_NOT_VERIFIED_SESSION'
@@ -233,7 +252,8 @@ def gap_reason(a,ident,kind):
     else:ds=[x for x in a.cal.days if d<x<=a.latest]
     bad=next((x for x in ds if x not in bars),None)
     if bad:
-        return ('STOCK_QUOTE_MISSING:' if bad in a.markets.get(m,{}) else 'MARKET_PARTITION_MISSING:')+m+':'+bad[:7]
+        market=route_market(m,c,bad)
+        return ('STOCK_QUOTE_MISSING:' if bad in a.markets.get(market,{}) else 'MARKET_PARTITION_MISSING:')+market+':'+bad[:7]
     return 'OTHER_EVIDENCE_GAP'
 
 
@@ -276,6 +296,8 @@ def fetch_adjusted(m,c,start,end,timeout=6):
 def adjusted_proof_valid(r,a,ident,*,asof=None):
     # An earlier proof remains historical evidence, not a current-day quote.
     day=asof or a.latest
+    from godpick_h258r19_market_scope import cross_transfer
+    if cross_transfer(ident,day):return False
     if not isinstance(day,str) or day not in a.cal.dayset or day>a.latest:return False
     p=parse(r.get(ADJ_PROOF));_,m,c,d=ident;q=a.quotes.get((m,c),{});base=a.base(r,ident)
     try:
@@ -290,6 +312,8 @@ def adjusted_proof_valid(r,a,ident,*,asof=None):
 
 
 def adjusted_delta(r,a,ident,provider):
+    from godpick_h258r19_market_scope import cross_transfer
+    if cross_transfer(ident,a.latest):return {},'CROSS_MARKET_ADJUSTMENT_REVIEW'
     _,m,c,d=ident;q=a.quotes.get((m,c),{});base=a.base(r,ident)
     try:
         if provider['symbol']!=c+('.TW' if m=='TWSE' else '.TWO') or not re.fullmatch(r'[0-9a-f]{64}',provider['sha256']):return {},'PROVIDER_IDENTITY_MISMATCH'
@@ -407,7 +431,7 @@ def exact_commit(rows,patch,sig,h,p):
 _R15_RECOVERY_DONE=set()
 _R17_REVIEWS={}
 def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
-    from godpick_h250r10_recovery import live_gap_items
+    from godpick_h250r10_recovery import live_gap_items, GAP_FIELDS
     from tools.h250r10_gap_repair import recover,monthly_review
     key=(str(Path(root).resolve()),a.latest)
     if key in _R15_RECOVERY_DONE:return a,{'status':'ALREADY_CHECKED','requests':0,'verified':0}
@@ -418,14 +442,15 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
         result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=120 if extended else 45)
         verified=sum(len(x.get('verified_codes',[])) for x in result['targets'])
         summary={'status':'RECHECKED','requests':result['requests'],'verified':verified,
-                 'target_days':len(result['targets']),'counts':dict(Counter(x['status'] for x in result['targets']))}
+                 'target_days':len(result['targets']),'counts':dict(Counter(x['status'] for x in result['targets'])),
+                 'scope_reviewed':len(result.get('scope_reviews',[]))}
     except Exception as exc:
         return a,{'status':'SOURCE_PENDING','error_type':type(exc).__name__,'requests':0,'verified':0}
     # Reload even when requested rows were absent: a full daily report may
     # contain other new positive quotes. Do not swallow an archive integrity error.
     a=load_archive(root) if result['requests'] else a
     if extended:
-        review={}
+        review={(x['market'],x['day'],x['code']):x for x in result.get('scope_reviews',[])}
         for target in result['targets']:
             for c in target.get('codes',[]):
                 m,d=target['market'],target['day']
@@ -434,10 +459,19 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
         try:
             # Daily and monthly endpoints can share the same exchange limit.
             limited={t['market'] for t in result['targets'] if t.get('source_reason')=='HTTP_429'}
-            monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75)
+            prior={}
+            for row in rows:
+                for field in GAP_FIELDS:
+                    doc=parse(row.get(field))
+                    for item in doc.get('source_review',[]) or []:
+                        if not isinstance(item,dict) or not item.get('monthly_observed_at'):continue
+                        k=(item.get('market'),item.get('day'),item.get('code'))
+                        if str(item['monthly_observed_at'])>str(prior.get(k,{}).get('monthly_observed_at','')):prior[k]=item
+            monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75,prior_reviews=prior)
             summary['monthly_requests']=monthly['requests']
             summary['monthly_reviewed']=len(monthly['reviews'])
             summary['monthly_remaining_groups']=monthly['remaining_groups']
+            summary['monthly_cooldown_groups']=monthly.get('cooldown_groups',0)
             for item in monthly['reviews']:
                 k=(item['market'],item['day'],item['code'])
                 review.setdefault(k,dict(market=k[0],day=k[1],code=k[2])).update(item)
@@ -509,7 +543,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
         details={'outcome':outcome,'authority_count':len(rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
         if r10:
-            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
+            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
         if r10 and ok and pending:
             # Keep evidence and permanent-write outcomes visible even in the
@@ -520,11 +554,11 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             if gaps:headline+='｜主要缺口：'+'、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
             msg=headline+'｜'+('、'.join(f'{k} {v}' for k,v in stats.items()))
         if r10:
-            marker='｜H258R17' if cfg.get('h258r17_gap_review') else '｜H258R15'
+            marker='｜H258R19｜H258R17' if cfg.get('h258r17_gap_review') else '｜H258R19｜H258R15'
             if kind==TASKS[0]:marker+=f" 查詢上限 {stats.get('ADJUSTED_SYMBOL_CAP',0)}／實查 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／待查股票 {stats.get('ADJUSTED_SYMBOLS_DEFERRED',0)}"
             if gap_recovery is not None:
                 details['official_gap_recovery']=gap_recovery
-                marker+=f"／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}／個股月報查詢 {gap_recovery.get('monthly_requests',0)}／月報診斷 {gap_recovery.get('monthly_reviewed',0)}"
+                marker+=f"／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}／個股月報查詢 {gap_recovery.get('monthly_requests',0)}／月報診斷 {gap_recovery.get('monthly_reviewed',0)}／市場範圍待核 {gap_recovery.get('scope_reviewed',0)}"
             msg=msg.replace('｜WORK_VERIFIED 1','｜WORK_VERIFIED 1'+marker,1) if '｜WORK_VERIFIED 1' in msg else msg+marker
         if not ok:
             msg+='｜遠端未確認，不計成功'
