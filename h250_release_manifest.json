@@ -17,8 +17,8 @@
       "sha256": "cc0d3ecc0688af8fdb0da200ca251534f4030a4018e642855531059bf22bccdf"
     },
     ".github/workflows/h250_acceptance.yml": {
-      "git_blob": "078fdb80fdda4d6afdc6d096e62a7eb6bda624dd",
-      "sha256": "85622914e84d1872b4ff1afca9aeb25039354a7cecf78ec088823458a65c3932"
+      "git_blob": "b8cc7245729853918deeb38baf52ebd1785aebf1",
+      "sha256": "a7bf3c3c840ee9b49aa1a6784a08a801c54ffb0ba057d61685b33847df12189e"
     },
     "app_auth_core.py": {
       "git_blob": "bd7814314d2c56a45ffdc484fb02ce4c0afbfc66",
@@ -133,8 +133,8 @@
       "sha256": "3454ea0e1cf4ba6b473a1d7fea64754d60f12e6e5a093ed62ff69851a2fbd248"
     },
     "godpick_h250r6_monitor.py": {
-      "git_blob": "514b6c0bedad78944d699d00afe199b871508826",
-      "sha256": "63777a129c2a85b03955d25669e3338d3956e3824a40aba21df94c0a7d5c28b8"
+      "git_blob": "b5bb1ab5e9c64fb6804ebfb1c31537dbdda3e37e",
+      "sha256": "a2e70a7fe6514756eb10db4ac69afc23542eb19e71aa6e8b209f30b21f40089d"
     },
     "godpick_h250r7_tracking.py": {
       "git_blob": "96e5bf3c80406ddc8a503011664be3daa3f8eee0",
@@ -352,6 +352,10 @@
       "git_blob": "e252638ffb63f23f6d7483f51db269ce2c3fc9da",
       "sha256": "7ab9ac2e761703ee0fd4f0d34de87e9db323cce74d2bf4d319b8d779594e39e4"
     },
+    "tests/test_h258r14_manual_progress.py": {
+      "git_blob": "19d5444a89bf895b7bd004384d86ec1aa285b2a8",
+      "sha256": "865852c84d1c12d9f34a5d406601d5ac21b65d260be54b7605dab41ad7825e14"
+    },
     "tests/test_h258r1_monitor.py": {
       "git_blob": "b4c330a618ab9e837746e4ae4391486e0a3f91c6",
       "sha256": "ad53c92f21449f8d1d8d5c88d746d7ec2a48afcf1296c00804fbb4e43f0c36fd"
@@ -401,8 +405,8 @@
       "sha256": "aaa23aa1577a61a7c0171d3f136f592654c8e804c1a92b907eb2f13fa7992dcc"
     },
     "tools/h250_acceptance.py": {
-      "git_blob": "4eed373e4dab13f0d23bd0d7bccf7700ef1eee50",
-      "sha256": "9526b0d2d69e73b95502c43175f90309c4838afbc9b2d039cd24f363b842e43c"
+      "git_blob": "f715e3ae04aa36bf113bd483a2d02a6056014dbc",
+      "sha256": "5833a185f6594b85c5617f000ac8128551c3ef98adfd149e07ff34267d45c377"
     },
     "tools/h250r10_gap_repair.py": {
       "git_blob": "06f11b026a95b4adc77db79ccf4a2f47b125f1aa",
@@ -421,6 +425,6 @@
       "sha256": "514a73c1d280996640f8c4a0afa7109a57e4a98f1250edc294e993b2fd62ce24"
     }
   },
-  "release": "V191-H258-R13",
+  "release": "V191-H258-R14",
   "version": "V191-H250"
 }

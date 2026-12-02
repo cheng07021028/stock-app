@@ -30,7 +30,7 @@ class API:
     def __init__(self, token, owner, repo, http=None):
         if not token or not part(owner) or not part(repo): raise ValueError('GitHub configuration unavailable')
         self.base=f'https://api.github.com/repos/{owner}/{repo}'
-        self.headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'}
+        self.headers={'Accept':'application/vnd.github+json','Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28','Cache-Control':'no-cache'}
         self.http=http or requests
     def get(self, path, **kw):
         r=self.http.get(self.base+path,headers=self.headers,timeout=(2,5),**kw)
@@ -38,7 +38,7 @@ class API:
         d=r.json()
         return (d,'') if isinstance(d,dict) else (None,'invalid response')
     def read_json(self,path):
-        d,msg=self.get('/contents/'+path,params={'ref':'runtime-data'})
+        d,msg=self.get('/contents/'+path,params={'ref':'runtime-data','_':time.time_ns()})
         if d is None:return None,msg
         if d.get('encoding')!='base64':return None,'invalid encoding'
         raw=base64.b64decode(d.get('content',''))
@@ -153,20 +153,61 @@ def snapshot(api,run,*,queue_owner=None):
         else:
             d,msg=api.get('/actions/runs/'+str(run))
             if d is None or not matches_run(d,run):return {'available':False,'error':msg or 'Run identity mismatch'}
-        attempt=str(d['run_attempt']); phase=''; progress=None; error=''
+        attempt=str(d['run_attempt']); phase=''; failed_phase=''; progress=None; error=''
         # Pending jobs are not started. No unnecessary contents request until running.
         if d.get('status') in {'in_progress','completed'}:
             try:
                 j,_=api.get(f'/actions/runs/{run}/attempts/{attempt}/jobs',params={'per_page':20})
                 for job in arr(obj(j).get('jobs')):
                     for step in arr(obj(job).get('steps')):
+                        if obj(step).get('conclusion') in ('failure','timed_out','cancelled') and not failed_phase:failed_phase=str(step.get('name',''))[:150]
                         if obj(step).get('status')=='in_progress':phase=str(step.get('name',''))[:150];break
                     if phase:break
             except Exception:pass
             try:progress,error=api.read_json(path_for(run,attempt))
             except Exception as exc:error=type(exc).__name__
-        return {'available':True,'run_id':str(run),'attempt':attempt,'status':d.get('status'),'conclusion':d.get('conclusion'),'phase':phase,'progress':progress,'progress_error':error,'request_id':request_from_title(d) if not queue_owner else ''}
+        return {'available':True,'run_id':str(run),'attempt':attempt,'status':d.get('status'),'conclusion':d.get('conclusion'),'phase':phase,'failed_phase':failed_phase,'workflow':str(d.get('path','')).split('@')[0],'progress':progress,'progress_error':error,'request_id':request_from_title(d) if not queue_owner or str(d.get('path','')).split('@')[0]==DIRECT_WORKFLOW else ''}
     except Exception as exc:return {'available':False,'error':type(exc).__name__}
+
+def discover_direct_run(api, request_id):
+    """Find an exact dispatch title, never use a nearby/other active run.
+    Before claim this is only Actions startup evidence, not business ownership.
+    Multiple matches remain ambiguous until the permanent owner is known.
+    """
+    from godpick_h249_queue import ID_RE
+    if not ID_RE.fullmatch(str(request_id or '')):return '', '無效派工 ID'
+    try:
+        doc,msg=api.get('/actions/workflows/godpick_manual_force_v191.yml/runs',params={'event':'workflow_dispatch','branch':'main','per_page':100})
+        if not isinstance(doc,dict) or not isinstance(doc.get('workflow_runs'),list):return '',msg or 'Actions 清單未取得'
+        matches={str(r.get('id')) for r in doc['workflow_runs'] if isinstance(r,dict)
+                 and matches_run(r,str(r.get('id'))) and str(r.get('path','')).split('@')[0]==DIRECT_WORKFLOW
+                 and request_from_title(r)==request_id and r.get('head_branch')=='main'}
+        if len(matches)==1:return next(iter(matches)),''
+        if matches:return '', '同一派工有多個 Run，等待永久認領確認'
+        return '', '尚未找到本次專用 Run（可能尚未建立／API 尚未同步）'
+    except Exception as exc:return '',type(exc).__name__
+
+
+def preclaim_snapshot(st,api,request_id):
+    cache=obj(st.session_state.get('_r14_discovery'));t=time.monotonic();key=(api.base,request_id)
+    if cache.get('key')==key and t-cache.get('at',-1000)<8:return cache['value']
+    run,msg=discover_direct_run(api,request_id)
+    snap=get_snapshot(st,api,run) if run else {}
+    # Recheck identity after list lookup. Even exact unclaimed Run only supplies
+    # workflow phase; business rows must come from the durable owner.
+    if snap.get('available') and snap.get('workflow')==DIRECT_WORKFLOW and snap.get('request_id')==request_id:
+        snap={**snap,'progress':None,'preclaim':True};value=(run,snap,'')
+    else:value=('',{},msg or str(snap.get('error') or 'Run 身分尚未核實'))
+    st.session_state['_r14_discovery']={'key':key,'at':t,'value':value}
+    return value
+
+
+def progress_text(m,receipt,queue_state):
+    total=len(m['plan']);done=m['finished']
+    if not receipt:return f'尚未派工｜0 / {total} 項（設定預覽）'
+    if m['origin']=='設定預覽':return f'0 / {total} 項已確認返回（設定預覽；實際計畫待 Worker）'
+    return f'{done} / {total} 項已返回結果（{done/max(1,total):.1%}；非全部成功）'
+
 
 def valid_plan(p,labels):
     return isinstance(p,list) and bool(p) and all(isinstance(k,str) and k in labels for k in p) and len(set(p))==len(p) and 'godpick_recommendation' not in p[:-1]
@@ -233,7 +274,7 @@ def credentials(st):
 def get_snapshot(st,api,run,*,queue_owner=None):
     cache=st.session_state.get('_r6_poll') or {}; t=time.monotonic()
     key=(api.base,run,queue_owner)
-    if cache.get('key')==key and t-cache.get('at',-1000)<12:return cache['value']
+    if cache.get('key')==key and t-cache.get('at',-1000)<8:return cache['value']
     v=snapshot(api,run,queue_owner=queue_owner);st.session_state['_r6_poll']={'key':key,'at':t,'value':v};return v
 
 
@@ -241,15 +282,20 @@ def get_queue_snapshot(st,token,owner,repo,request_id):
     from godpick_h249_queue import Store,request_view
     cache=obj(st.session_state.get('_r15_manual_queue_poll'));t=time.monotonic()
     key=(owner,repo,request_id)
-    if cache.get('key')==key and t-cache.get('at',-1000)<12:return cache['value']
+    if cache.get('key')==key and t-cache.get('at',-1000)<8:return cache['value']
     try:
         store=Store(token,owner,repo)
         r=request_view(store,request_id)
         if r.get('route')=='direct_r13' and r.get('state') in ('VERIFIED','INCOMPLETE') and r.get('owner'):
             from godpick_h258r13_direct import result_path,validate_result
-            doc,_=store.read(result_path(request_id,r['owner']))
-            if isinstance(doc,dict) and doc.get('request_id')==request_id and doc.get('batch_id')==r['owner'] and doc.get('planned_jobs')==r.get('planned_jobs'):
-                r={**r,'_direct_result':doc,'_direct_verified':validate_result(doc,r)}
+            try:
+                doc,_=store.read(result_path(request_id,r['owner']))
+                if isinstance(doc,dict) and doc.get('request_id')==request_id and doc.get('batch_id')==r['owner'] and doc.get('planned_jobs')==r.get('planned_jobs'):
+                    r={**r,'_direct_result':doc,'_direct_verified':validate_result(doc,r)}
+            except Exception:
+                # Final receipt may be temporarily inaccessible. Keep the exact
+                # verified request journal, but never grant all-success from it.
+                r={**r,'_direct_verified':False}
         if r.get('mode')!=MODE:raise ValueError('mode mismatch')
         value={'available':True,'row':r}
     except Exception as e:value={'available':False,'error':type(e).__name__}
@@ -292,18 +338,18 @@ def verified_run_url(api,snap,run):
 
 
 def clear_poll(st):
-    for k in ('_r6_active_probe','_r6_poll','_r15_manual_queue_poll','_r1_recovery_poll'):
+    for k in ('_r6_active_probe','_r6_poll','_r15_manual_queue_poll','_r1_recovery_poll','_r14_discovery'):
         st.session_state.pop(k,None)
 
 
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R13｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R14｜手動強制執行即時戰情中心（獨立執行）')
         try:plan=plan_enabled(config,labels)
         except Exception:plan=[]
         st.caption(f'已保存設定預覽：{len(plan)} 項；忽略排程時間、日期、總開關及例行完成/冷卻紀錄；直接啟動專用 Worker，不經中央到期判斷；共用資料寫入須安全序列化。07固定最後且保留資料前置條件。實際計畫以Worker回報為準。')
-        receipt=obj(st.session_state.get('_r5_receipt'));rid=str(receipt.get('run_id') or '');api=None;probe=None;probe_msg='';snap={};status=obj(st.session_state.get('_r6_runtime_status'));request_id=str(receipt.get('request_id') or '');queue={};queue_owner=None;queue_state='';recovery={}
+        receipt=obj(st.session_state.get('_r5_receipt'));rid=str(receipt.get('run_id') or '');api=None;probe=None;probe_msg='';snap={};status=obj(st.session_state.get('_r6_runtime_status'));request_id=str(receipt.get('request_id') or '');queue={};queue_owner=None;queue_state='';recovery={};discovery_msg=''
         try:
             token,owner,repo=credentials(st);api=API(token,owner,repo)
             cached=obj(st.session_state.get('_r6_active_probe'));t=time.monotonic()
@@ -323,6 +369,8 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                 queue_owner=str(row.get('owner') or '') or None
                 rid=queue_owner.split('.')[0] if queue_owner else ''
             if number(rid):snap=get_snapshot(st,api,rid,queue_owner=queue_owner)
+            elif request_id and queue_state=='QUEUED' and row.get('route')=='direct_r13':
+                rid,snap,discovery_msg=preclaim_snapshot(st,api,request_id)
             # A 404 can also mean missing authorization. Never infer cancellation.
             # Recover an exact existing owner, or let the operator explicitly select
             # a durable request. Do not dispatch anything from the monitor.
@@ -342,15 +390,58 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                     queue_owner=str(row.get('owner') or '') or None
                     rid=queue_owner.split('.')[0] if queue_owner else ''
                     snap=get_snapshot(st,api,rid,queue_owner=queue_owner) if number(rid) else {}
+                    if not queue_owner and queue_state=='QUEUED' and row.get('route')=='direct_r13':
+                        rid,snap,discovery_msg=preclaim_snapshot(st,api,request_id)
         except Exception as exc:probe=None;probe_msg=type(exc).__name__
-        m=model(snap,status,plan,labels,queue_row=queue.get('row') if queue.get('available') else None,queue_owner=queue_owner)
+        direct_request=obj(queue.get('row')).get('route')=='direct_r13'
+        if direct_request and snap.get('available') and (snap.get('workflow')!=DIRECT_WORKFLOW or snap.get('request_id')!=request_id):
+            snap={'available':False,'error':'專用 Run 與永久派工身分不一致'}
+        m=model(snap,{} if direct_request else status,plan,labels,queue_row=queue.get('row') if queue.get('available') else None,queue_owner=queue_owner)
+        # No fixed 120s lock after a verified terminal manual batch. Durable
+        # CAS dedup and live-run checks prevent double clicks across sessions.
+        cool=False
+        unknown_receipt=bool(not request_id and receipt and not snap.get('available'))
+        queue_locked=bool(request_id and (not queue.get('available') or queue_state not in ('VERIFIED','INCOMPLETE','EXPIRED')))
+        busy=bool(number(probe) or m['state'] in ACTIVE or queue_locked)
+        disabled=bool(not plan or cool or probe is None or busy or unknown_receipt or (not request_id and number(rid) and not snap.get('available')) or not callable(dispatch))
+        if st.button(f'🚀 手動強制執行全部已啟用工作（{len(plan)}項）',key='h250r5_force_enabled',type='primary',disabled=disabled,use_container_width=True):
+            st.session_state['_r5_click_epoch']=time.time();st.session_state['_v191_h19_autocatchup_try_epoch']=time.time()
+            st.info('正在受理手動強制更新：核對專用工作流程及建立永久派工，尚未開始業務更新。')
+            st.progress(0.,text=f'派工中｜0 / {len(plan)} 項已返回')
+            try:
+                branch=str(_r8_setting('GITHUB_CODE_BRANCH', 'main', st=st) or 'main').strip()
+                if branch!='main':raise ValueError('nonmain')
+                active,msg=active_manual(token=token,owner=owner,repo=repo)
+                if active is None:st.warning('未派送：'+msg);return
+                if active:st.session_state['_r5_receipt']={'ok':True,'run_id':active,'manual_job':MODE,'message':msg}
+                else:
+                    details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details)
+                    # Any ambiguous response is held until user confirms Actions; never auto-resend.
+                    st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),**details}
+                    if not ok:st.session_state['_r5_receipt']['uncertain']=True;st.error(str(msg))
+                    else:st.info('永久派工已受理；專用 Run 啟動狀態請看本次回執。')
+                clear_poll(st)
+                st.rerun()
+            except Exception as exc:
+                st.session_state['_r5_receipt']={'ok':False,'uncertain':True,'manual_job':MODE,'message':type(exc).__name__}
+                st.error('派送未確認：'+type(exc).__name__+'；請查Actions，不要直接重送。')
+        total=len(m['plan']);done=m['finished']
+        st.progress(min(1.,done/max(1,total)),text=progress_text(m,receipt,queue_state))
+        cols=st.columns(5)
+        for c,(label,val) in zip(cols,[('成功',m['counts']['SUCCESS']),('警示',m['counts']['WARNING']),('失敗',m['counts']['FAILED']),('阻擋',m['counts']['BLOCKED']),('未返回',max(0,total-done))]):c.metric(label,val)
+        st.caption('本頁查核時間（台灣）：'+datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')+'；非 Worker 最後回報。')
         if st.button('立即重新核對遠端狀態（不派工）',key='h258r1_refresh'):
             clear_poll(st);st.rerun()
+        if receipt:
+            st.caption('本次派送：'+str(receipt.get('message') or '待核對')[:500])
         if request_id:
             st.caption('永久派工 ID：'+request_id)
+            if discovery_msg:st.caption('專用 Run 定位：'+discovery_msg)
+        if request_id:
             if receipt.get('message')=='使用者選擇歷史／待執行永久派工，非新派送':st.caption('目前檢視使用者選定的永久派工；未重新派送。')
             if not queue.get('available'):st.warning('永久派工回執目前無法查核；不以其他 Run 代替本次。')
-            elif queue_state=='VERIFIED':st.success('永久派工已通過遠端工作回執驗收：'+str(queue_owner))
+            elif queue_state=='VERIFIED' and (not direct_request or row.get('_direct_verified') is True):st.success('永久派工已通過遠端工作回執驗收：'+str(queue_owner))
+            elif queue_state=='VERIFIED':st.warning('永久派工紀錄為 VERIFIED，但本次最終回執尚未重新核實。')
             elif queue_state in ('INCOMPLETE','REVIEW_REQUIRED','EXPIRED'):st.warning('永久派工狀態：'+queue_state+'；未通過驗收或需查核。')
             else:st.info('永久派工狀態：'+queue_state+'；尚未完成遠端驗收。')
             if queue.get('available'):
@@ -360,11 +451,13 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                 if not queue_owner and number(receipt.get('run_id')):st.caption('喚醒回應 ID：'+str(receipt['run_id'])+'（非已認領 Run）')
                 if queue_state=='QUEUED':
                     if row.get('route')=='direct_r13':
-                        st.info('專用人工派工已受理，等待 Actions 啟動／安全寫入鎖。中央例行 Worker 不會認領。')
-                        if st.button('重新送出同一尚未認領派工（不新增批次）',key='h258r13_resubmit'):
+                        if snap.get('status')=='completed':st.warning('本次專用 Run 已結束，但尚無認領證據；請核對啟動階段及日誌。')
+                        elif snap.get('status')=='in_progress':st.info('專用 Run 正在初始化／等待認領；尚未確認業務工作已開始。')
+                        else:st.info('專用人工派工已受理，等待 Actions 啟動／安全寫入鎖。中央例行 Worker 不會認領。')
+                        if st.button('重新送出同一尚未認領派工（不新增批次）',key='h258r13_resubmit',disabled=bool(snap.get('status') in ACTIVE or number(probe) or probe is None)):
                             from godpick_h258r13_direct import submit
                             from godpick_h249_queue import Store
-                            ok,msg,_=submit(Store(token,owner,repo),request_id);st.info(msg);clear_poll(st)
+                            ok,msg,details=submit(Store(token,owner,repo),request_id);st.session_state['_r5_receipt']={**receipt,**details,'message':msg};st.info(msg);clear_poll(st);st.rerun()
                     else:st.info('舊版人工派工：等待原中央 Worker；不會中斷正在寫入的批次。')
                 if queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and journal and all(obj(v).get('state')=='RETURNED' for v in journal.values()):
                     if st.button('核對前次已終止批次，結束未驗收回執（不重跑）',key='h258r5_close_returned'):
@@ -389,6 +482,8 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             elif m['all_ok']:st.warning('本輪工作已返回，永久派工最終驗收尚未確認。')
             elif m['state']=='completed' or m['state']=='unknown':st.warning(m['title'])
             else:st.info(m['title'])
+            if snap.get('preclaim'):st.caption('已核對本次專用 Run；尚未認領，不計為業務工作已執行。')
+            if snap.get('failed_phase'):st.warning('Actions 未通過階段：'+snap['failed_phase'])
             st.caption(f"Attempt {snap.get('attempt','待確認')}｜{m['origin']}｜最後回報 {m['updated'] or '尚未取得'}")
             running=[k for k,v in m['rows'].items() if v.get('status')=='RUNNING']
             if running:
@@ -413,16 +508,6 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                     if age>=90 and m['state']=='in_progress':
                         st.warning(f'已 {age} 秒未取得新遠端階段回報；不等於 Worker 卡死。請核對本輪 Actions 日誌的 H258-R9 worker heartbeat（每15秒）及實際子任務。')
                 except (ValueError,TypeError,NameError):pass
-            total=len(m['plan']);done=m['finished'];st.progress(min(1.,done/max(1,total)),text=f'{done} / {total} 項已返回結果（非全部成功）' if snap.get('available') or m['origin']=='本輪永久計畫／回執' else f'本輪逐項結果未核實（設定預覽 {total} 項）')
-            cols=st.columns(5)
-            for c,(label,val) in zip(cols,[('成功',m['counts']['SUCCESS']),('警示',m['counts']['WARNING']),('失敗',m['counts']['FAILED']),('阻擋',m['counts']['BLOCKED']),('未返回',max(0,total-done))]):c.metric(label,val)
-            with st.expander('本次逐項工作進度與結果',expanded=True):
-                table=[]
-                for i,k in enumerate(m['plan'],1):
-                    row=m['rows'].get(k,{});s=row.get('status','未回報' if m['state']!='completed' else '未取得結果')
-                    table.append({'順位':i,'工作':labels.get(k,k),'狀態':s,'秒數':row.get('seconds','—'),'訊息':str(row.get('message') or '')[:500]})
-                if table:st.dataframe(table,hide_index=True,use_container_width=True)
-            if snap.get('progress_error') and not m['batch']:st.caption('尚未取得R6逐項遠端回報：'+str(snap['progress_error'])+'。若流程已完成，須核對永久履歷；不推測進度。')
         else:
             if request_id:st.caption('等待永久佇列認領或核對回執，不使用其他批次代替。')
             elif receipt.get('ok') or receipt.get('uncertain'):st.warning('派送狀態未取得確切Run ID；請查Actions，不會以其他批次冒充本次。')
@@ -432,15 +517,23 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
                 if historical.get('batch_mode')==MODE:
                     summary=obj(historical.get('summary'))
                     st.caption(f"最近共享歷史批次（非本次派工）：{historical.get('batch_id','—')}｜成功 {summary.get('success',0)}／警示 {summary.get('warning',0)}／失敗 {summary.get('failed',0)}／阻擋 {summary.get('blocked',0)}")
-        # No fixed 120s lock after a verified terminal manual batch. Durable
-        # CAS dedup and live-run checks prevent double clicks across sessions.
-        cool=False
-        unknown_receipt=bool(not request_id and receipt and not snap.get('available'))
-        queue_locked=bool(request_id and (not queue.get('available') or queue_state not in ('VERIFIED','INCOMPLETE','EXPIRED')))
-        busy=bool(number(probe) or m['state'] in ACTIVE or queue_locked)
-        disabled=bool(not plan or cool or probe is None or busy or unknown_receipt or (not request_id and number(rid) and not snap.get('available')) or not callable(dispatch))
+        # Always render, including dispatch/queue/preflight and temporarily
+        # unavailable Actions. No completed work is inferred from elapsed time.
+        total=len(m['plan']);done=m['finished']
+        if receipt and not number(rid):
+            if queue_state=='QUEUED':st.info('等待專用 Run 建立／啟動；尚未確認業務更新已開始。')
+            elif queue_state=='CLAIMED':st.warning('已認領，但 Run 暫未核實；以同一永久回執為準。')
+            elif not request_id:st.warning('派工未核實，尚未取得本次永久 ID。')
+        with st.expander('本次逐項工作進度與結果',expanded=bool(receipt)):
+            table=[]
+            for i,k in enumerate(m['plan'],1):
+                item=m['rows'].get(k,{});state=item.get('status')
+                if not state:state='未派工' if not receipt else '未取得結果' if m['state']=='completed' else '等待／未回報'
+                table.append({'順位':i,'工作':labels.get(k,k),'狀態':state,'秒數':item.get('seconds','—'),'訊息':str(item.get('message') or '')[:500]})
+            if table:st.dataframe(table,hide_index=True,use_container_width=True,height=min(620,38*(len(table)+1)+8))
+        if snap.get('progress_error') and not m['batch']:st.caption('尚未取得逐項遠端回報：'+str(snap['progress_error'])+'。若流程已完成，須核對永久履歷；不推測進度。')
         if busy:
-            st.info('已有人工批次排隊／執行中，已鎖定重複派送。'+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))
+            st.info(('已有人工批次排隊／執行中，已鎖定重複派送。' if number(probe) or m['state'] in ACTIVE else '本次永久派工尚未終結或遠端狀態未核實，已鎖定重複派送。')+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))
             if not request_id and number(probe) and str(probe)!=rid and st.button('切換查看目前活動人工批次',key='h250r6_follow_active'):
                 st.session_state['_r5_receipt']={'ok':True,'run_id':str(probe),'manual_job':MODE,'message':'使用者選擇活動Run'};st.rerun()
         elif probe is None:st.warning('活動批次未能查核，暫停派送：'+str(probe_msg))
@@ -464,26 +557,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual):
             st.caption('永久佇列未確認，保留安全鎖；請查核遠端權限。')
         with st.expander('查看本次設定預計執行順序',expanded=False):
             for i,k in enumerate(plan,1):st.write(f'{i:02d}｜{labels.get(k,k)}')
-        if st.button(f'🚀 手動強制執行全部已啟用工作（{len(plan)}項）',key='h250r5_force_enabled',type='primary',disabled=disabled,use_container_width=True):
-            st.session_state['_r5_click_epoch']=time.time();st.session_state['_v191_h19_autocatchup_try_epoch']=time.time()
-            try:
-                branch=str(_r8_setting('GITHUB_CODE_BRANCH', 'main', st=st) or 'main').strip()
-                if branch!='main':raise ValueError('nonmain')
-                active,msg=active_manual(token=token,owner=owner,repo=repo)
-                if active is None:st.warning('未派送：'+msg);return
-                if active:st.session_state['_r5_receipt']={'ok':True,'run_id':active,'manual_job':MODE,'message':msg}
-                else:
-                    details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details)
-                    # Any ambiguous response is held until user confirms Actions; never auto-resend.
-                    st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),**details}
-                    if not ok:st.session_state['_r5_receipt']['uncertain']=True;st.error(str(msg))
-                    else:st.info('派送已受理，尚未驗收。')
-                clear_poll(st)
-                st.rerun()
-            except Exception as exc:
-                st.session_state['_r5_receipt']={'ok':False,'uncertain':True,'manual_job':MODE,'message':type(exc).__name__}
-                st.error('派送未確認：'+type(exc).__name__+'；請查Actions，不要直接重送。')
-        st.caption('人工進度每15秒更新；若遠端進度暫時不可用，請查看 GitHub Actions 的 H258-R5 progress 逐項日誌或永久工作履歷。下方共用排程資訊不是本輪人工進度。')
+        st.caption('人工進度每10秒自動核對；排隊與環境初始化也會顯示。遠端回報暫不可用時以同一派工永久工作履歷為準，或查看 GitHub Actions 逐項日誌。下方共用排程資訊不是本輪人工進度。')
     fragment=getattr(st,'fragment',None)
-    if callable(fragment):fragment(run_every='15s')(body)()
+    if callable(fragment):fragment(run_every='10s')(body)()
     else:body()

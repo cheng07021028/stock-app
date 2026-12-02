@@ -13,6 +13,7 @@ REQUIRED_TESTS.update({'test_h258r7_source_gaps.py','test_h258r8_credentials.py'
 REQUIRED.update({'godpick_h258r8_credentials.py','godpick_h162_github_auth_diagnostic.py','godpick_h258r9_execution.py','pages/0_大盤走勢.py'})
 REQUIRED_TESTS.add('test_h258r12_warning_recovery.py')
 REQUIRED_TESTS.add('test_h258r13_direct.py')
+REQUIRED_TESTS.add('test_h258r14_manual_progress.py')
 REQUIRED.update({'godpick_h258r13_direct.py','.github/workflows/godpick_manual_force_v191.yml','tools/restore_runtime_data_v191.py'})
 REQUIRED.update({'godpick_h250r10_recovery.py','godpick_h134_decision_vault.py'})
 REQUIRED.update({'tests/'+n for n in REQUIRED_TESTS})
