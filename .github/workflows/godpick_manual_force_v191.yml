@@ -1,4 +1,4 @@
-name: GodPick H258-R13 Direct Manual Full Refresh
+name: GodPick H258-R22 Direct Manual Full Refresh
 run-name: "Direct | force_enabled_jobs | ${{ inputs.request_id }}"
 on:
   workflow_dispatch:
@@ -43,9 +43,13 @@ jobs:
           python-version: '3.11'
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Restore business data and saved enabled scope (not scheduler state)
+      - name: Restore business data (manual full scope independent of scheduler settings)
+        id: restore
         run: |
           git fetch origin +refs/heads/runtime-data:refs/remotes/origin/runtime-data
           python tools/restore_runtime_data_v191.py
       - name: Execute exact direct request and verify permanent results
         run: python godpick_h258r13_direct.py
+      - name: H258R22 publish verified public H190 additions
+        if: always() && steps.restore.outcome == 'success'
+        run: python tools/h258r22_publish_archive.py
