@@ -147,18 +147,41 @@ def supplemental_path(root,market,day):
     return Path(root)/'supplemental'/market/(day+'.json.gz')
 
 
+def _supplement_chain_paths(root,market,day):
+    """Keep the original H212 supplement immutable; append only numbered receipts."""
+    first=supplemental_path(root,market,day)
+    extras=sorted((Path(root)/'supplemental_more'/market/day).glob('*.json.gz'))
+    if extras and (not first.is_file() or len(extras)>32 or any(p.name!=f'{i:06d}.json.gz' for i,p in enumerate(extras,1))):
+        raise ValueError('supplement chain missing or too long')
+    return ([first] if first.exists() else [])+extras
+
+
+def _supplement_chain(root,market,day,base):
+    paths=_supplement_chain_paths(root,market,day)
+    old=datetime.fromisoformat(base['observed_at'])
+    if not paths:return {},[],None,old
+    known={r[0]:r for r in base['rows']};out={}
+    base_sha=_seal(base)['sha256'];parent=base_sha
+    for i,path in enumerate(paths):
+        v=_read(path); obs=datetime.fromisoformat(v['observed_at'])
+        version='V191-H212-ADDITIVE-QUOTES' if i==0 else 'H258R12-ADDITIVE-CHAIN'
+        if (v.get('version')!=version or v.get('market')!=market or v.get('day')!=day or v.get('base_sha256')!=base_sha
+                or obs.tzinfo is None or obs<old or obs.astimezone(TZ).date().isoformat()<day):
+            raise ValueError('supplement provenance mismatch')
+        if i and (v.get('sequence')!=i or v.get('parent_sha256')!=parent):raise ValueError('supplement chain parent mismatch')
+        fresh=_verify(parse_daily(v['raw'],market,day,observed_at=v['observed_at']))
+        new={r[0]:r for r in fresh['rows']}
+        if any(new.get(k)!=r for k,r in known.items()):raise ValueError('supplement original overlap conflict')
+        added={k:r for k,r in new.items() if k not in known}
+        if not added or sorted(added.values())!=v['rows']:raise ValueError('supplement additions mismatch')
+        known.update(added);out.update({k:(r,obs) for k,r in added.items()})
+        old=obs;parent=_seal(v)['sha256']
+    return out,paths,parent,old
+
+
 def _supplement_rows(root,market,day,base,asof):
-    path=supplemental_path(root,market,day)
-    if not path.exists():return {}
-    v=_read(path); obs=datetime.fromisoformat(v['observed_at']); old=datetime.fromisoformat(base['observed_at'])
-    if v.get('version')!='V191-H212-ADDITIVE-QUOTES' or v.get('market')!=market or v.get('day')!=day or v.get('base_sha256')!=_seal(base)['sha256'] or obs<old or obs.tzinfo is None or obs.astimezone(TZ).date().isoformat()<day:raise ValueError('supplement provenance mismatch')
-    # Reparse the original dated official response on every verified read.
-    fresh=_verify(parse_daily(v['raw'],market,day,observed_at=v['observed_at']))
-    original={r[0]:r for r in base['rows']}; new={r[0]:r for r in fresh['rows']}
-    if any(new.get(k)!=r for k,r in original.items()):raise ValueError('supplement original overlap conflict')
-    added={k:r for k,r in new.items() if k not in original}
-    if not added or sorted(added.values())!=v['rows']:raise ValueError('supplement additions mismatch')
-    return {k:(r,obs) for k,r in added.items()} if obs<=asof else {}
+    out,_,_,_=_supplement_chain(root,market,day,base)
+    return {k:(r,obs) for k,(r,obs) in out.items() if obs<=asof}
 
 
 def quote_rows(root,market,day,asof,*,base=None):
@@ -176,14 +199,16 @@ def save_supplement(root,market,day,raw,observed_at):
     """Only add newly evidenced positive-volume rows; never change original bytes."""
     base=_read(Path(root)/'daily'/market/(day+'.json.gz'))
     fresh=_verify(parse_daily(raw,market,day,observed_at=observed_at)); obs=datetime.fromisoformat(observed_at)
-    original=quote_rows(root,market,day,obs,base=base)
-    path=supplemental_path(root,market,day)
-    if path.exists():return 0
-    old={r[0]:r for r in base['rows']}; new={r[0]:r for r in fresh['rows']}
-    if obs<datetime.fromisoformat(base['observed_at']) or any(new.get(k)!=r for k,r in old.items()):raise ValueError('official re-fetch conflicts with immutable original')
+    previous,paths,parent,last_observed=_supplement_chain(root,market,day,base)
+    old={r[0]:r for r in base['rows']};old.update({k:r for k,(r,_) in previous.items()});new={r[0]:r for r in fresh['rows']}
+    if obs<last_observed or any(new.get(k)!=r for k,r in old.items()):raise ValueError('official re-fetch conflicts with immutable original')
+    if len(paths)>32:raise ValueError('supplement chain full; audit required')
+    path=supplemental_path(root,market,day) if not paths else Path(root)/'supplemental_more'/market/day/f'{len(paths):06d}.json.gz'
     added=sorted(r for k,r in new.items() if k not in old)
     if not added:return 0
-    payload=_seal({'version':'V191-H212-ADDITIVE-QUOTES','market':market,'day':day,'observed_at':observed_at,'base_sha256':_seal(base)['sha256'],'raw':raw,'rows':added})
+    body={'version':'V191-H212-ADDITIVE-QUOTES','market':market,'day':day,'observed_at':observed_at,'base_sha256':_seal(base)['sha256'],'raw':raw,'rows':added}
+    if paths:body.update(version='H258R12-ADDITIVE-CHAIN',sequence=len(paths),parent_sha256=parent)
+    payload=_seal(body)
     # Exclusive creation (no overwrite on concurrent requests).
     path.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(dir=path.parent,prefix='.h212-')
@@ -367,7 +392,7 @@ def _invalidate(root):
 def _archive_manifest(root):
     root=Path(root)
     primary=sorted((root/'calendar').glob('*.json'))+sorted((root/'daily').glob('*/*.json.gz'))
-    all_paths=primary+sorted((root/'supplemental').glob('*/*.json.gz'))+sorted((root/'calendar_checks').glob('*.json'))
+    all_paths=primary+sorted((root/'supplemental').glob('*/*.json.gz'))+sorted((root/'supplemental_more').glob('*/*/*.json.gz'))+sorted((root/'calendar_checks').glob('*.json'))
     signature=[]
     for p in all_paths:
         st=p.stat()

@@ -47,7 +47,7 @@ def verified_eod(root: Path, day: date, *, now: datetime) -> dict[str, Any]:
                 item = json.load(f)
             observed = datetime.fromisoformat(str(item['collected_at']).replace('Z', '+00:00'))
             if (observed.tzinfo is None or observed.astimezone(TW).date() != day
-                    or observed.astimezone(TW).time() < time(15, 0)):
+                    or observed.astimezone(TW).time() < time(15, 0) or observed>now):
                 return _state('EOD_COLLECTION_TIMESTAMP_INVALID', missing=source)
             if (not verify_manifest(item) or item.get('source') != source
                     or item.get('source_url') != expected_url or item.get('date') != day.isoformat()
@@ -59,6 +59,31 @@ def verified_eod(root: Path, day: date, *, now: datetime) -> dict[str, Any]:
             return _state('EOD_READ_FAILED', missing=source)
     return _state('EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED',
                   market_date=day.isoformat())
+
+
+def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=None) -> dict[str, Any]:
+    """Try the existing official collector only for a missing same-day archive.
+    Never overwrite an existing corrupt archive; local collection is not a
+    claim of permanent H117 publication. H134 still needs remote readback.
+    """
+    state=verified_eod(root,day,now=now)
+    if state.get('status')!='EOD_NOT_VERIFIED' or now.astimezone(TW).time()<time(18,15):
+        return state
+    from godpick_h117_official_market_closure import fetch_sources,resolve_freshness,persist_official_daily
+    try:
+        fetched=fetch_sources(timeout=8,attempts=1)
+        observed=(clock or (lambda: datetime.now(TW)))()
+        if observed.tzinfo is None or observed<now or observed.astimezone(TW).date()!=day:
+            return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_OBSERVATION_CLOCK_INVALID')
+        fresh=resolve_freshness(fetched,now=observed)
+        if fresh.get('status')!='READY_FOR_IMMUTABLE_PUBLISH':
+            return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=fresh.get('status','UNKNOWN'))
+        if any(len(fetched['sources'][src]['rows'])<MIN_COUNTS[src] for src in MARKET_URLS):
+            return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_COVERAGE_INSUFFICIENT')
+        persist_official_daily(Path(root)/'data/h117/daily',fetched['sources'],collected_at=observed.isoformat(),require_day=day.isoformat())
+        return verified_eod(root,day,now=observed)
+    except Exception as exc:
+        return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=type(exc).__name__)
 
 
 def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
@@ -93,7 +118,12 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         return _state('RUN_NOT_CURRENT', elapsed_seconds=round(elapsed))
     checker = eod_checker(Path(root or Path(__file__).resolve().parent), day, now=clock)
     if checker.get('status') != 'EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':
-        return _state('MARKET_DAY_UNVERIFIED', eod_status=checker.get('status', 'UNKNOWN'))
+        return _state('MARKET_DAY_UNVERIFIED', eod_status=checker.get('status', 'UNKNOWN'),
+                      missing=checker.get('missing',''),recovery_status=checker.get('recovery_status',''))
+    if now is None:
+        clock=datetime.now(TW)
+        if clock.date()!=day or not 0<=(clock-start).total_seconds()<=3600:
+            return _state('RUN_NOT_CURRENT_AFTER_EOD_CHECK')
     try:
         st = namespace['__headless_st__']
         key = namespace['_k']

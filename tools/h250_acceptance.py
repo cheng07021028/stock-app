@@ -11,6 +11,8 @@ REQUIRED={'godpick_auto_scheduler.py','pages/17_系統健康檢查.py','tools/ru
 REQUIRED_TESTS={'test_h247_source_contract.py','test_h248_scheduler_contract.py','test_h249_queue.py','test_h250_acceptance.py','test_h250r12_durability.py','test_h250r13_convergence.py','test_h250r14_scheduler.py','test_h250r15_acceptance.py','test_h251_shadow_learning.py','test_h252_rotation.py','test_h253_resonance.py','test_h254_growth.py','test_h255_counterproof.py','test_h256_risk_review.py','test_h257_decision.py','test_h258_calendar.py','test_h258r1_monitor.py','test_h258r2_worker.py','test_h258r3_page08_sync.py','test_h258r4_superai.py','test_h258r5_force_priority.py','test_h258r6_exact_progress.py'}
 REQUIRED_TESTS.update({'test_h258r7_source_gaps.py','test_h258r8_credentials.py','test_h258r9_execution.py','test_h258r10_budget.py'})
 REQUIRED.update({'godpick_h258r8_credentials.py','godpick_h162_github_auth_diagnostic.py','godpick_h258r9_execution.py','pages/0_大盤走勢.py'})
+REQUIRED_TESTS.add('test_h258r12_warning_recovery.py')
+REQUIRED.update({'godpick_h250r10_recovery.py','godpick_h134_decision_vault.py'})
 REQUIRED.update({'tests/'+n for n in REQUIRED_TESTS})
 REQUIRED.update({'tools/h250r10_gap_repair.py','godpick_super_ai_market_context.py','godpick_h166_operational_readiness.py','tests/test_h188_superai_hits_repair.py'})
 REQUIRED.add('godpick_h243_taifex_web.py')

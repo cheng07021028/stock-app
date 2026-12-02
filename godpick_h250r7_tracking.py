@@ -273,13 +273,16 @@ def fetch_adjusted(m,c,start,end,timeout=6):
     return {'symbol':symbol,'bars':bars,'sha256':hashlib.sha256(response.content).hexdigest()}
 
 
-def adjusted_proof_valid(r,a,ident):
+def adjusted_proof_valid(r,a,ident,*,asof=None):
+    # An earlier proof remains historical evidence, not a current-day quote.
+    day=asof or a.latest
+    if not isinstance(day,str) or day not in a.cal.dayset or day>a.latest:return False
     p=parse(r.get(ADJ_PROOF));_,m,c,d=ident;q=a.quotes.get((m,c),{});base=a.base(r,ident)
     try:
-        if p.get('version')!=ADJ_VERSION or tuple(p['identity'])!=ident or p['day']!=a.latest or p['base']!=base:return False
+        if day<d or p.get('version')!=ADJ_VERSION or tuple(p['identity'])!=ident or p['day']!=day or p['base']!=base:return False
         if p['symbol']!=c+('.TW' if m=='TWSE' else '.TWO') or p['basis']!='PROVIDER_ADJUSTED_CANDIDATE_NOT_EXECUTED_OR_OFFICIAL_TOTAL_RETURN':return False
         if not re.fullmatch(r'[0-9a-f]{64}',p['source_sha256']):return False
-        if not _close_match(p['raw_start'],q.get(d)) or not _close_match(p['raw_end'],q.get(a.latest)):return False
+        if not _close_match(p['raw_start'],q.get(d)) or not _close_match(p['raw_end'],q.get(day)):return False
         if not all(positive(p[k]) is not None for k in ('adj_start','adj_end','raw_start','base')):return False
         val=round((p['adj_end']/(base*p['adj_start']/p['raw_start'])-1)*100,2)
         return val==p['value']==number(r.get(ADJ_VALUE))
@@ -459,6 +462,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             # scheduler's bounded message. Complete detail remains in stats.
             blockers='、'.join(f'{k} {stats[k]}' for k in ('QUOTE_PENDING','BASE_PENDING','IDENTITY_PENDING','CALENDAR_GAP','PLAN_PENDING','ADJUSTED_PENDING','ADJUSTED_PROVIDER_DEFERRED','ADJUSTED_ATTEMPT_FAILED','DEFERRED') if stats.get(k))
             headline=f'R10 {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／WORK_VERIFIED 1｜H258R7 運算已核實／證據待補：{blockers}'
+            if stats.get('ADJUSTED_HISTORICAL_VERIFIED'):headline+='｜歷史還原已核實（非當日） '+str(stats['ADJUSTED_HISTORICAL_VERIFIED'])
             if gaps:headline+='｜主要缺口：'+'、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
             msg=headline+'｜'+('、'.join(f'{k} {v}' for k,v in stats.items()))
         if not ok:

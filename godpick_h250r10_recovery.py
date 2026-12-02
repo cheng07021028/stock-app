@@ -6,7 +6,7 @@ with the existing H241 exact-ID CAS, never to a parallel recommendation store.
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import re
+import re, time
 from bisect import bisect_left
 
 VERSION='H250R10_DIAGNOSTIC_V1'
@@ -67,7 +67,7 @@ def prior_attempt(row,ident,now):
         if p.get('version')!=VERSION or tuple(p['identity'])!=ident:return None
         t=datetime.fromisoformat(p['at'])
         if t.tzinfo is None or t>now:return None
-        return t,p.get('status')
+        return t,p.get('status'),p.get('day')
     except (KeyError,ValueError,TypeError):return None
 
 
@@ -118,6 +118,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         if r.adjusted_proof_valid(eff,a,eid):
             stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';continue
         reason=proof_reason(eff,a,eid);stats[reason]+=1
+        old_day=r.parse(eff.get(r.ADJ_PROOF)).get('day')
+        if reason=='ADJUSTED_OLD_DAY' and isinstance(old_day,str) and r.adjusted_proof_valid(eff,a,eid,asof=old_day):
+            stats['ADJUSTED_HISTORICAL_VERIFIED']+=1
+            diag['prior_verified_day']=old_day
         if legacy:stats['PAGE08_CURRENT_REUSED']+=1 # legacy label is not a strict adjusted proof
         diag['adjusted']=reason
         prev=prior_attempt(row,eid,now)
@@ -127,7 +131,9 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
     # former batch failed 20 minutes ago. A failed attempt is not evidence.
     cooldown=timedelta(hours=6)
     for key,items in groups.items():
-        due=[x for x in items if x[4] is None or now-x[4][0]>=cooldown]
+        # A successful prior session must not impose its cooldown on a new session.
+        # Failed queries retain their existing cooldown, including across dates.
+        due=[x for x in items if x[4] is None or now-x[4][0]>=cooldown or (x[4][1]=='ADJUSTED_CORROBORATED' and isinstance(x[4][2],str) and x[4][2]<a.latest)]
         if due:
             rank=min((x[4][0].isoformat() if x[4] else '') for x in due)
             eligible_keys.append((rank,key,due))
@@ -135,7 +141,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         for x in items:
             if x[0] not in due_ids:
                 stats['ADJUSTED_COOLDOWN']+=1;diags[x[0]][1]['adjusted']='COOLDOWN'
-    cap=max(0,min(int(cfg.get('adjusted_max_symbols',64)),128))
+    cap=max(0,min(int(cfg.get('adjusted_max_symbols',128)),128))
     eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=[];results={};reserved=set()
     # Reserve at most limit unique record slots BEFORE network I/O. Raw
     # changes for other rows retain half the budget when both queues have work.
@@ -147,10 +153,14 @@ def plan(rows,a,kind,limit,cfg,fetch=None):
         if not due:continue
         chosen.append((rank,key,due));reserved.update(x[0] for x in due);budget-=len(due)
     if chosen:
+        # Cooperative wall budget: finish an already started read-only wave.
+        deadline=time.monotonic()+90
         # Issue only one wave at a time. A rate-limit response stops new waves
         # and preserves the untouched symbols for a later scheduled execution.
         with ThreadPoolExecutor(max_workers=min(8,len(chosen))) as ex:
             for start in range(0,len(chosen),8):
+                if start and time.monotonic()>=deadline:
+                    stats['ADJUSTED_QUERY_BUDGET_REACHED']=1;break
                 wave=chosen[start:start+8]
                 fs={ex.submit(fetch,*key,min(x[3][3] for x in due),a.latest):key for _,key,due in wave}
                 for f in as_completed(fs):

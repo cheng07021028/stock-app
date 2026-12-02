@@ -195,7 +195,7 @@ def _headers(token: str) -> dict[str, str]:
 
 def _download(path: str, *, cfg: dict, transport: Any) -> tuple[dict | None, str]:
     try:
-        res = transport.get(_url(cfg, path), headers=_headers(cfg['token']),
+        res = transport.get(_url(cfg, path), headers={**_headers(cfg['token']), 'Cache-Control': 'no-cache'},
                             params={'ref': cfg['branch']}, timeout=(8, 20))
         if res.status_code == 404:
             return None, 'NOT_FOUND'
@@ -251,6 +251,13 @@ def archive_once(bundle: dict[str, Any], *, config: dict | None = None,
         if response.status_code not in (201, 409, 422):
             return {'status': f'WRITE_HTTP_{response.status_code}', 'confirmed': False, 'path': path}
         observed, read_status = _download(path, cfg=cfg, transport=transport)
+        # The write may be accepted before the immutable path is visible.
+        # Do not resubmit PUT or accept an inconsistent hash.
+        import time
+        for delay in (0.5, 1.0, 2.0):
+            if read_status!='NOT_FOUND':break
+            time.sleep(delay)
+            observed, read_status = _download(path, cfg=cfg, transport=transport)
         confirmed = (read_status == 'READBACK_HASH_VERIFIED' and
                      observed.get('decision_fingerprint_sha256') == bundle['fingerprint'])
         return {'status': 'REMOTE_WRITE_READBACK_CONFIRMED' if confirmed and response.status_code == 201

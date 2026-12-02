@@ -45,7 +45,8 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
         row={'market':m,'day':d,'codes':codes,'status':'QUEUED'};result.append(row)
         missing_partition=d not in a.markets.get(m,{})
         if missing_partition and not durable:row['status']='H190_PARTITION_MISSING';continue
-        if ar.supplemental_path(p,m,d).exists():row['status']='EXISTING_SUPPLEMENT_REVIEW';continue
+        # R12 permits verified additive receipts after the original immutable supplement.
+        # The existing ledger still rate-limits repeated date requests.
         if not apply:continue
         if durable:
             prev=last(m,d)

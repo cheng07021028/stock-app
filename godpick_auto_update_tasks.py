@@ -763,8 +763,8 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         # H97-validated same-run H126 decision after verified H117 market close.
         # The scan's own success MUST NOT imply H134 remote durability.
         try:
-            from godpick_h138_unattended_bridge import seal_scheduled_decision
-            result["h138_auto_seal"] = seal_scheduled_decision(result, ns, root=BASE_DIR)
+            from godpick_h138_unattended_bridge import seal_scheduled_decision, verified_eod_with_recovery
+            result["h138_auto_seal"] = seal_scheduled_decision(result, ns, root=BASE_DIR, eod_checker=verified_eod_with_recovery)
         except Exception as _h138_exc:
             result["h138_auto_seal"] = {"status": "H138_BRIDGE_EXCEPTION", "confirmed": False,
                                           "error_type": type(_h138_exc).__name__}
@@ -775,6 +775,11 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 msg += "｜H138週末休市：無當日官方盤後可封存（掃描與封存分開；不冒充已確認）"
             else:
                 msg += "｜H138主管決策遠端封存尚未確認（與Page07掃描成功分開）"
+                seal=result["h138_auto_seal"]
+                # Only internal status identifiers; no token, path or arbitrary exception text.
+                import re
+                status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type")]
+                msg += "｜H258R12封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
 
         return _report(
             ok, msg, details=result,
