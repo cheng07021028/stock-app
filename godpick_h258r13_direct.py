@@ -33,6 +33,11 @@ def submit(store, rid, *, post=None):
 def dispatch(*,token,owner,repo,branch='main',receipt=None,full_scope=False,**kw):
     if receipt is not None:receipt.clear()
     if branch!='main':return False,'R13 專用工作流程僅使用 main'
+    from godpick_h258r23_deploy_guard import check_release
+    errors=check_release(enqueue=q.enqueue)
+    if errors:
+        if receipt is not None:receipt.update(not_started=True,release_mismatch=True)
+        return False,'R23 部署版本不一致；未建立永久派工、未送出 Actions：'+'、'.join(errors)
     try:
         store=q.Store(token,owner,repo)
         row,new=q.enqueue(store,MODE,route=ROUTE,full_scope=full_scope)
@@ -42,7 +47,7 @@ def dispatch(*,token,owner,repo,branch='main',receipt=None,full_scope=False,**kw
         ok,msg,details=submit(store,rid)
         if receipt is not None:receipt.update(details)
         return True, msg+'｜永久派工 '+rid+('；待專用 Worker 認領' if ok else '；尚未確認啟動，可重新送出同一派工，不會由中央排程接手')
-    except Exception as exc:return False,'R13 永久派工未確認：'+type(exc).__name__
+    except Exception as exc:return False,'R23 永久派工未確認：'+guard_code(exc)
 
 
 def result_path(rid,identity):

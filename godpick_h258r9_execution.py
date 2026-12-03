@@ -12,6 +12,10 @@ import threading
 import time
 
 STAGES = frozenset(('載入大盤引擎','事件安全快取','20日收盤增量補值','加權指數','櫃買指數','三大法人','外盤 / 美盤','台指期 / 期貨','隔夜國際盤','寫入股神橋接檔','大盤結果驗證'))
+AUX_STAGES=frozenset(("R21 h83_news","R21 h82_adaptive_learning","R21 h89_selection_execution"))
+def valid_stage(job,name):
+    return isinstance(name,str) and ((job=="macro_full" and name in STAGES) or (job=="feedback_learning" and name in AUX_STAGES))
+
 HEARTBEAT_SECONDS = 15
 MACRO_BUDGET_SECONDS = 240
 BUDGET_CODE = "H258R10_MACRO_BUDGET"
@@ -59,12 +63,12 @@ def observe_job(job, emit):
 
 def stage(name):
     state = _context.get()
-    if state is None or name not in STAGES or state['job']!='macro_full':
+    if state is None or not valid_stage(state['job'],name):
         return
     state['stage'] = name
     try:
-        print('H258-R10 macro stage '+json.dumps({'job':'macro_full','stage':name},ensure_ascii=False),flush=True)
-        state['emit']({'event':'job_stage','job':'macro_full','stage':name})
+        print(('H258-R10 macro stage ' if state['job']=='macro_full' else 'H258-R21 auxiliary stage ')+json.dumps({'job':state['job'],'stage':name},ensure_ascii=False),flush=True)
+        state['emit']({'event':'job_stage','job':state['job'],'stage':name})
     except Exception:
         pass
 

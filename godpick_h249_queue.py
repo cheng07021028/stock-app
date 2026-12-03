@@ -118,25 +118,35 @@ def queue_doc(obj,day):
     if obj.get('version')!=VERSION or obj.get('day')!=day or not isinstance(obj.get('requests'),dict) or len(obj['requests'])>MAX_DAY:raise GuardError('H249 invalid queue schema')
     for rid,r in obj['requests'].items():
         if not ID_RE.fullmatch(rid) or rid[:8]!=day or not isinstance(r,dict) or r.get('id')!=rid or r.get('mode') not in MODES or r.get('state') not in ACTIVE|TERMINAL or not parsed(r.get('created_at')) or not isinstance(r.get('jobs'),dict) or type(r.get('claims')) is not int or not 0<=r['claims']<=3:raise GuardError('H249 invalid request schema')
+        if 'full_scope' in r and (r['full_scope'] is not True or r.get('route')!='direct_r13' or r['mode']!='force_enabled_jobs'):raise GuardError('R21 invalid request scope')
         if r['state'] in {'CLAIMED','EXECUTION_RECORDED','VERIFIED','INCOMPLETE','REVIEW_REQUIRED'} and not RUN_RE.fullmatch(str(r.get('owner'))):raise GuardError('H249 invalid owner')
         if any(j not in MODES or not isinstance(v,dict) or v.get('state') not in ('STARTED','RETURNED') for j,v in r['jobs'].items()):raise GuardError('H249 invalid job journal')
     return obj
 
-def enqueue(store,mode,now=None,*,route=""):
+def enqueue(store,mode,now=None,*,route="",full_scope=False):
     if route not in ("", "direct_r13") or (route and mode!="force_enabled_jobs"):raise GuardError("invalid route")
     if mode not in MODES:raise GuardError('H249 unknown manual mode')
+    if full_scope and (route!='direct_r13' or mode!='force_enabled_jobs'):raise GuardError('R21 invalid full scope')
     now=now or clock();day=daytag(now);rid=day+'-'+uuid.uuid4().hex
+    # A new explicit full-scope click is a new request, not a replay of an old
+    # request. Actions shared writer concurrency + exact claim remain mandatory.
     # Deduplicate pending same-mode across midnight. Same-day CAS covers competing sessions.
-    oldday=daytag(now-timedelta(days=1));old,_=store.read(qpath(oldday))
-    for r in queue_doc(old,oldday)['requests'].values():
-        if r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE and (now-parsed(r['created_at']))<timedelta(hours=24):return r,False
+    if not full_scope:
+        oldday=daytag(now-timedelta(days=1));old,_=store.read(qpath(oldday))
+        for r in queue_doc(old,oldday)['requests'].values():
+            if r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE and (now-parsed(r['created_at']))<timedelta(hours=24):return r,False
     def update(obj):
         d=queue_doc(obj,day)
+        if rid in d['requests']:
+            # A successful PUT may be followed by an ambiguous readback.
+            # Never replace a request already created by this exact CAS intent.
+            return d,(d['requests'][rid],True)
         for r in d['requests'].values():
-            if r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE:return d,(r,False)
+            if not full_scope and r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE:return d,(r,False)
         if len(d['requests'])>=MAX_DAY:raise GuardError('H249 daily queue capacity reached; no deletion')
         r={'id':rid,'mode':mode,'created_at':stamp(now),'updated_at':stamp(now),'state':'QUEUED','owner':'','jobs':{},'claims':0}
         if route:r['route']=route
+        if full_scope:r['full_scope']=True
         d['requests'][rid]=r;return d,(r,True)
     return store.change(qpath(day),update)
 
@@ -293,7 +303,7 @@ def dispatch_page17(*,token,owner,repo,branch='main',manual_job='',wakeup_source
         return direct(**kwargs)
     if manual_job=='force_enabled_jobs' and wakeup_source=='page17_h250r5_force_enabled':
         from godpick_h258r13_direct import dispatch
-        return dispatch(token=token,owner=owner,repo=repo,branch=branch,receipt=receipt)
+        return dispatch(token=token,owner=owner,repo=repo,branch=branch,receipt=receipt,full_scope=kw.get('full_scope') is True)
     if branch!='main':return False,'H249 永久派工僅允許已部署 main，未送出。'
     try:r,new=enqueue(Store(token,owner,repo),manual_job)
     except Exception as exc:return False,'H249 永久派工未確認；未呼叫Worker：'+type(exc).__name__

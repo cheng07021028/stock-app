@@ -424,7 +424,7 @@ def _probe_remote_state_hashes(rows: list[dict[str, Any]], *, ttl_seconds: float
     return result
 
 
-def sync_unconfirmed_critical_bounded(*, base_dir: str | Path | None = None, max_files: int = 6, time_budget_seconds: float = 35.0) -> dict[str, Any]:
+def sync_unconfirmed_critical_bounded(*, base_dir: str | Path | None = None, max_files: int = 6, time_budget_seconds: float = 35.0, skip_paths=()) -> dict[str, Any]:
     """Synchronously converge a bounded number of unconfirmed critical files.
 
     Unlike the old single-thread background queue, every successful item is
@@ -436,13 +436,14 @@ def sync_unconfirmed_critical_bounded(*, base_dir: str | Path | None = None, max
     max_files = max(1, min(int(max_files or 6), 12))
     budget = max(5.0, min(float(time_budget_seconds or 35.0), 90.0))
     before = audit_core_durability(base_dir=base, write_audit=False, verify_remote_states=True)
+    excluded=set(skip_paths)
     targets=[]
     for row in before.get("rows", []) if isinstance(before, dict) else []:
         if not isinstance(row, dict) or not row.get("critical") or not row.get("exists") or row.get("remote_confirmed"):
             continue
         path_name=str(row.get("file") or "")
         meta=CORE_DURABLE_FILES.get(path_name,{})
-        if not path_name or bool(meta.get("skip_generic_migration")):
+        if not path_name or path_name in excluded or bool(meta.get("skip_generic_migration")):
             continue
         targets.append(path_name)
     attempted=0; confirmed=0; failed=0; messages=[]
@@ -474,9 +475,10 @@ def sync_unconfirmed_critical_bounded(*, base_dir: str | Path | None = None, max
             failed += 1; messages.append(f"{path_name}: sync exception:{exc}")
     after=audit_core_durability(base_dir=base,write_audit=True,verify_remote_states=True)
     remaining=max(int(after.get("critical_total",0) or 0)-int(after.get("critical_remote_confirmed",0) or 0),0)
+    excluded_pending=sum(1 for r in after.get("rows",[]) if isinstance(r,dict) and r.get("file") in excluded and r.get("critical") and not r.get("remote_confirmed"))
     return {
         "attempted":attempted,"confirmed_this_run":confirmed,"failed_this_run":failed,
-        "remaining":remaining,"messages":messages,"audit":after,
+        "remaining":max(0,remaining-excluded_pending),"excluded_pending":excluded_pending,"messages":messages,"audit":after,
         "elapsed_seconds":round(time.perf_counter()-started,3),
     }
 

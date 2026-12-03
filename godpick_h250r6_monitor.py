@@ -398,7 +398,7 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_scope=False):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R21｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R23｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
         if full_scope:
             from godpick_h258r21_full_scope import full_plan
             plan=full_plan()
@@ -481,7 +481,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                     details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details,**({'full_scope':True} if full_scope else {}))
                     # Any ambiguous response is held until user confirms Actions; never auto-resend.
                     st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),**details}
-                    if not ok:st.session_state['_r5_receipt']['uncertain']=True;st.error(str(msg))
+                    if not ok:st.session_state['_r5_receipt']['uncertain']=not bool(details.get('not_started'));st.error(str(msg))
                     else:st.info('永久派工已受理；專用 Run 啟動狀態請看本次回執。')
                 clear_poll(st)
                 st.rerun()
@@ -588,6 +588,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                 except (ValueError,TypeError,NameError):pass
         else:
             if request_id:st.caption('等待永久佇列認領或核對回執，不使用其他批次代替。')
+            elif receipt.get('not_started'):st.error('本次尚未派工：請依上方版本診斷修復後重新按下按鈕。')
             elif receipt.get('ok') or receipt.get('uncertain'):st.warning('派送狀態未取得確切Run ID；請查Actions，不會以其他批次冒充本次。')
             else:
                 st.caption('目前未選取人工批次。')
@@ -601,12 +602,12 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
         if receipt and not number(rid):
             if queue_state=='QUEUED':st.info('等待專用 Run 建立／啟動；尚未確認業務更新已開始。')
             elif queue_state=='CLAIMED':st.warning('已認領，但 Run 暫未核實；以同一永久回執為準。')
-            elif not request_id:st.warning('派工未核實，尚未取得本次永久 ID。')
+            elif not request_id and not receipt.get('not_started'):st.warning('派工未核實，尚未取得本次永久 ID。')
         with st.expander('本次逐項工作進度與結果',expanded=bool(receipt)):
             table=[]
             for i,k in enumerate(m['plan'],1):
                 item=m['rows'].get(k,{});state=item.get('status')
-                if not state:state='未派工' if not receipt else '未開始／未回報' if m['state']=='completed' else '等待／未回報'
+                if not state:state='未派工' if not receipt or receipt.get('not_started') else '未開始／未回報' if m['state']=='completed' else '等待／未回報'
                 if state=='INTERRUPTED':state='已中斷／待核'
                 table.append({'順位':i,'工作':labels.get(k,k),'狀態':state,'秒數':item.get('seconds','—'),'訊息':str(item.get('message') or '')[:500]})
             if table:st.dataframe(table,hide_index=True,use_container_width=True,height=min(620,38*(len(table)+1)+8))

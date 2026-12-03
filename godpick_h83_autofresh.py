@@ -305,6 +305,7 @@ def refresh_news_cache(
     settings: dict[str, Any] | None = None,
     http_get: Callable[..., Any] | None = None,
     force: bool = False,
+    strict_remote: bool = False,
 ) -> dict[str, Any]:
     from godpick_h83_autofresh_settings import load_settings_safe
 
@@ -347,6 +348,13 @@ def refresh_news_cache(
         "errors": errors,
         "status": "ok" if unique else "degraded",
     }
+    if strict_remote:
+        if not unique:
+            return {"ok":False,"message":"R21新聞來源無有效資料；保留前次快取","cache":_read(NEWS_FILE,{})}
+        from godpick_persistence_service import save_named_json_permanent
+        report=save_named_json_permanent(NEWS_FILE,p,firestore_doc="godpick_h83_news_cache",require_remote=True)
+        ok=bool(report.local_ok and report.github_ok and report.permanent_ok)
+        return {"ok":ok,"message":f"R21新聞更新 {len(unique)} 則；遠端{'已確認' if ok else '待確認'}","cache":p}
     _persist(NEWS_FILE, p, "godpick_h83_news_cache")
     return {"ok": bool(unique), "message": f"H87新聞更新 {len(unique)} 則", "cache": p}
 

@@ -149,7 +149,7 @@ _r5_legacy_render_button = render_button
 
 def render_button(st, config, labels, dispatch):
     from godpick_h250r6_monitor import render_panel
-    render_panel(st, config, labels, dispatch, plan_enabled, lambda **kw:active_manual(**kw,direct=True))
+    render_panel(st, config, labels, dispatch, plan_enabled, lambda **kw:active_manual(**kw,direct=True), full_scope=True)
 
 def render_status(st, status, labels):
     # Page17's existing 8-second fragment supplies the terminal authority to

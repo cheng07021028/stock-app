@@ -1,0 +1,53 @@
+"""Local release consistency check for the fixed manual pipeline.
+No network, secrets, data access, writes or scheduler reads.
+"""
+from pathlib import Path
+import hashlib
+import inspect
+import json
+
+VERSION='V191-H258-R23'
+ROOT=Path(__file__).resolve().parent
+# Include the full launch chain, not data or user settings. Other release files
+# can be checked separately using the existing complete manifest verifier.
+REQUIRED=frozenset({
+    'godpick_h258r23_deploy_guard.py', 'godpick_h249_queue.py',
+    'godpick_h258r13_direct.py','godpick_h250r5_manual.py',
+    'godpick_h250r6_monitor.py','godpick_h258r21_full_scope.py',
+    'godpick_auto_update_tasks.py','godpick_auto_scheduler.py',
+    'pages/17_系統健康檢查.py','tools/restore_runtime_data_v191.py',
+    '.github/workflows/godpick_manual_force_v191.yml',
+    'godpick_h250r7_tracking.py','godpick_h250r10_recovery.py',
+    'tools/h258r22_publish_archive.py',
+})
+
+def check_release(root=ROOT, *, enqueue=None):
+    root=Path(root).resolve()
+    try:
+        manifest=json.loads((root/'h250_release_manifest.json').read_text('utf-8'))
+        files=manifest['files']
+        if manifest.get('release')!=VERSION or not isinstance(files,dict):
+            return ['h250_release_manifest.json']
+    except (OSError,ValueError,TypeError,KeyError):
+        return ['h250_release_manifest.json']
+    errors=[]
+    for name in sorted(REQUIRED):
+        p=root/name
+        try:
+            if p.is_symlink() or not p.resolve().is_relative_to(root):raise ValueError()
+            raw=p.read_bytes();expected=files[name]['sha256']
+            if not any(hashlib.sha256(v).hexdigest()==expected for v in (raw,raw.replace(b'\r\n',b'\n'))):raise ValueError()
+        except (OSError,ValueError,TypeError,KeyError):errors.append(name)
+    if enqueue is not None:
+        try:
+            # Catch a stale imported module even when on-disk files are correct.
+            inspect.signature(enqueue).bind(None,'force_enabled_jobs',route='direct_r13',full_scope=True)
+        except (TypeError,ValueError):
+            errors.append('godpick_h249_queue.py（執行中模組介面；須 Reboot APP）')
+    return errors
+
+if __name__=='__main__':
+    import sys
+    errors=check_release()
+    print(VERSION+' manual release '+('PASS' if not errors else 'MISMATCH: '+', '.join(errors)))
+    sys.exit(bool(errors))

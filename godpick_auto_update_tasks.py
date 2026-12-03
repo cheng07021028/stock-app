@@ -641,27 +641,56 @@ def task_t1_truth(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    t0=time.perf_counter()
+    t0=time.perf_counter();cfg=cfg or {}
     try:
         # Never rebuild AI learning from an accidentally empty authority.  First
         # run the same Page08 authority election/history-recovery gate used by
         # every other scheduled history consumer.
         rows, authority_msgs, restored = _ensure_records_authority_safe()
         if not rows:
+            aux=None
+            if cfg.get('h258r21_full_scope') is True:
+                try:
+                    from godpick_h258r21_full_scope import refresh_auxiliary
+                    aux=refresh_auxiliary([])  # news may update; learning must not use empty authority
+                except Exception as exc:
+                    aux={'ok':False,'error_type':type(exc).__name__}
             return _report(
                 False,
                 "AI學習已安全暫停：股神推薦歷史目前為0筆，V191-H3拒絕用空資料重建/覆蓋模型；請先完成推薦紀錄歷史救援。",
-                details={"authority_messages": authority_msgs[-30:], "restored": restored},
+                details={"authority_messages": authority_msgs[-30:], "restored": restored,"r21_auxiliary":aux},
                 changed_files=[], started=t0,
             )
         from godpick_global_update_service import step_feedback_profile, step_learning_profile
-        a=step_feedback_profile(BASE_DIR); b=step_learning_profile(BASE_DIR)
+        if cfg.get('h258r21_full_scope') is True:
+            def run_step(fn):
+                try:
+                    v=fn(BASE_DIR)
+                    return v if isinstance(v,dict) and 'ok' in v else {'ok':False,'error_type':'INVALID_RESULT'}
+                except Exception as exc:
+                    return {'ok':False,'error_type':type(exc).__name__}
+            a=run_step(step_feedback_profile);b=run_step(step_learning_profile)
+        else:
+            a=step_feedback_profile(BASE_DIR); b=step_learning_profile(BASE_DIR)
         ok=bool(a.get("ok",True) and b.get("ok",True))
         warning=bool(ok and (a.get("warning") or b.get("warning") or not a.get("available", True)))
+        aux=None
+        if cfg.get('h258r21_full_scope') is True:
+            try:
+                from godpick_h258r21_full_scope import refresh_auxiliary
+                aux=refresh_auxiliary(rows)
+            except Exception as exc:
+                aux={'ok':False,'error_type':type(exc).__name__}
+            warning=bool(ok and (warning or not aux.get('ok')))
         state_text = "完成（樣本/遠端仍有警示）" if warning else ("完成" if ok else "部分失敗")
+        aux_summary=''
+        if aux is not None:
+            aux_summary="｜H258R21新聞及H82/H89 "+("完成" if aux.get("ok") else "待核")
+            for label,key in (("H83新聞","h83_news"),("H82學習","h82_adaptive_learning"),("H89學習","h89_selection_execution")):
+                aux_summary+='｜'+label+' '+('SUCCESS' if (aux.get('results') or {}).get(key) is True else 'PENDING')
         return _report(
-            ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆",
-            details={"authority_count":len(rows),"authority_restored":restored,"authority_messages":authority_msgs[-20:],"feedback":a,"learning":b},
+            ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆" + aux_summary,
+            details={"authority_count":len(rows),"authority_restored":restored,"authority_messages":authority_msgs[-20:],"feedback":a,"learning":b,"r21_auxiliary":aux},
             changed_files=["godpick_performance_profile.json","godpick_learning_state.json"], started=t0, warning=warning
         )
     except Exception as exc:
@@ -680,10 +709,12 @@ def task_durability_retry(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
         authority_rows, authority_msgs, authority_restored = _ensure_records_authority_safe()
         from godpick_durability_service import sync_unconfirmed_critical_bounded
+        excluded={"data/config/godpick_auto_scheduler_settings.json"} if cfg.get("h258r21_full_scope") is True else set()
         result=sync_unconfirmed_critical_bounded(
             base_dir=BASE_DIR,
             max_files=int(cfg.get("max_sync_per_run",6) or 6),
             time_budget_seconds=float(cfg.get("time_budget_seconds",35) or 35),
+            **({"skip_paths":excluded} if excluded else {}),
         )
         audit=result.get("audit") if isinstance(result,dict) else {}
         pending=int(result.get("remaining",0) or 0)
@@ -691,7 +722,7 @@ def task_durability_retry(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         confirmed=int(result.get("confirmed_this_run",0) or 0)
         failed=int(result.get("failed_this_run",0) or 0)
         history_incident = bool(not authority_rows and any("歷史救援" in str(x) or "意外" in str(x) or "縮水" in str(x) or "權威未核實" in str(x) for x in authority_msgs))
-        hard_missing=[r for r in (audit.get("rows") or []) if isinstance(r,dict) and r.get("critical") and not r.get("exists")] if isinstance(audit,dict) else []
+        hard_missing=[r for r in (audit.get("rows") or []) if isinstance(r,dict) and r.get("critical") and not r.get("exists") and r.get("file") not in excluded] if isinstance(audit,dict) else []
         ok=not bool(hard_missing) and not history_incident and failed==0
         if history_incident:
             msg="永久化修復未完成：推薦歷史仍為0筆且符合意外縮水/歷史救援情境；已停止把0筆當成正常遠端狀態。"
