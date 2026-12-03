@@ -19155,7 +19155,7 @@ def _run_page07_automation_v191_h2(cfg: dict[str, Any] | None = None) -> dict[st
     started_at = _now_text()
     execution_context = {
         "owner": "07_股神推薦",
-        "trigger": "V191中央自動排程",
+        "trigger": "H258-R21獨立人工14項" if cfg.get("h258r21_full_scope") is True else "V191中央自動排程",
         "started_at": started_at,
         "run_date": started_at[:10],
         "run_id": f"gprun_{started_at.replace(':','').replace(' ','_')}_{time.time_ns() % 100000000:08d}",
@@ -19168,7 +19168,15 @@ def _run_page07_automation_v191_h2(cfg: dict[str, Any] | None = None) -> dict[st
     try:
         try:
             _h83_cfg = load_h83_autofresh_settings() if callable(load_h83_autofresh_settings) else {}
-            if callable(run_h83_autofresh_preflight) and bool((_h83_cfg or {}).get("auto_refresh_before_scheduled_recommendation", True)):
+            if cfg.get('h258r21_full_scope') is True:
+                from godpick_h258r21_full_scope import auxiliary_settings
+                if not callable(run_h83_autofresh_preflight):raise RuntimeError('H83 unavailable')
+                # All core and auxiliary updates have their own direct-job receipts.
+                # Still evaluate the original H83 formal readiness gate here.
+                h83_preflight=run_h83_autofresh_preflight(reason='R21_manual_final_validation',force=False,settings=auxiliary_settings(_h83_cfg,refresh=False))
+                notes.append(_safe_str(h83_preflight.get('message')))
+                st.session_state[_k('h83_preflight_status')]=h83_preflight
+            elif callable(run_h83_autofresh_preflight) and bool((_h83_cfg or {}).get("auto_refresh_before_scheduled_recommendation", True)):
                 h83_preflight = run_h83_autofresh_preflight(reason="page07_scheduled_before_recommendation", force=False)
                 notes.append(_safe_str(h83_preflight.get("message")))
                 st.session_state[_k("h83_preflight_status")] = h83_preflight
@@ -19290,7 +19298,7 @@ def _run_page07_automation_v191_h2(cfg: dict[str, Any] | None = None) -> dict[st
                 learning_ok, learning_msgs, _ = save_learning_run(
                     source_df, rec_df,
                     scan_report=st.session_state.get(_k("scan_quality_report"), {}),
-                    metadata={**settings, "automation": "V191中央自動排程", "execution_owner": "07_股神推薦"},
+                    metadata={**settings, "automation": execution_context["trigger"], "execution_owner": "07_股神推薦"},
                     persist_remote=True, background_remote=False, pre_scored=True,
                 )
                 notes.append(f"學習快照：{'成功' if learning_ok else '警示'}｜" + "；".join(str(x) for x in (learning_msgs or [])[-4:]))
@@ -19300,7 +19308,7 @@ def _run_page07_automation_v191_h2(cfg: dict[str, Any] | None = None) -> dict[st
             try:
                 super_ok, super_msg, _ = save_super_ai_run(
                     source_df, rec_df,
-                    metadata={"automation": "V191中央自動排程", "execution_owner": "07_股神推薦", "scan_settings": settings},
+                    metadata={"automation": execution_context["trigger"], "execution_owner": "07_股神推薦", "scan_settings": settings},
                 )
                 notes.append(f"SuperAI經驗：{'成功' if super_ok else '警示'}｜{super_msg}")
             except Exception as exc:

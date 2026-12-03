@@ -187,6 +187,16 @@ def _h168_get_actions_snapshot() -> dict:
 # ---------------------------------------------------------------------------
 # V191 Central Scheduler UI
 # ---------------------------------------------------------------------------
+# R21: manual panel must be reachable BEFORE any scheduler settings read or
+# form rendering. It never needs a successful central status/settings load.
+try:
+    from godpick_h250r5_manual import render_button as _r5_render_button
+    from godpick_auto_scheduler import JOB_LABELS as _r21_labels
+    from godpick_h258r13_direct import dispatch as _r23_direct_dispatch
+    with st.expander("🚀 H258-R23｜獨立人工一鍵更新全部14項",expanded=True):
+        _r5_render_button(st,{},_r21_labels,_r23_direct_dispatch)
+except Exception as _r21_exc:
+    st.error("R23人工更新入口異常："+type(_r21_exc).__name__)
 if callable(load_auto_scheduler_settings):
     _auto_cfg = load_auto_scheduler_settings(refresh_remote=True)
     _auto_status = load_auto_scheduler_status(refresh_remote=True) if callable(load_auto_scheduler_status) else {}
@@ -747,7 +757,7 @@ if callable(load_auto_scheduler_settings):
         if _b2.button("▶ 執行目前已到期項目", use_container_width=True):
             _h159_dispatch_central(manual_job="", wake_source="page17_h159_due_only")
             st.caption("交易日到期排程由 GitHub worker 執行；若今日為週末，Worker 將依原設定安全略過。")
-        _b3.caption("手動全啟用工作請使用下方獨立按鈕")
+        _b3.caption("固定14項人工更新請使用本頁上方獨立按鈕")
         # R14: preview and worker share the same H248 policy; worker rechecks after lock.
         _r14_rows=auto_next_run_rows(_auto_cfg,_auto_status) if callable(auto_next_run_rows) else []
         _r14_candidates=[r for r in _r14_rows if r.get("H248可選擇補跑")]
@@ -771,8 +781,7 @@ if callable(load_auto_scheduler_settings):
                 else: st.caption("最近兩日無永久派工紀錄。")
             else: st.caption("按上方按鈕取得遠端證據；不以本機快取冒充即時狀態。")
             st.caption("QUEUED 已受理｜CLAIMED 已認領｜EXECUTION_RECORDED 待驗證｜VERIFIED 遠端驗收通過｜INCOMPLETE 未通過｜REVIEW_REQUIRED 不明副作用待人工核對｜EXPIRED 逾期。人工全啟用批次優先由下一個空閒Worker認領；其他手動模式仍維持例行優先。不明結果禁止盲目重跑。")
-        from godpick_h250r5_manual import render_button as _r5_render_button
-        _r5_render_button(st,_auto_cfg,AUTO_JOB_LABELS,dispatch_auto_scheduler_wakeup)
+        st.caption("R21 固定14項獨立人工更新入口位於本頁上方，不需保存此處設定。")
         _h159_last_dispatch = st.session_state.get("h159_worker_dispatch")
         if isinstance(_h159_last_dispatch, dict):
             st.caption("最近 Worker 派送：" + str(_h159_last_dispatch.get("time")) + "｜" + (

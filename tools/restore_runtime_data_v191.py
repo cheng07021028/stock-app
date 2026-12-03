@@ -14,9 +14,11 @@ def main():
     # All control-plane files must be readable before a worker may use them.
     required={"data/config/godpick_auto_scheduler_settings.json", "godpick_auto_scheduler_status.json", "godpick_auto_scheduler_history.json"}
     direct=os.getenv("GODPICK_DIRECT_REQUEST", "") != ""
-    if direct:required={"data/config/godpick_auto_scheduler_settings.json"}
+    if direct:required=set()  # R21: fixed manual plan does not depend on scheduler settings; legacy requests still verify in their own entrypoint.
     restored=0; skipped=0; bad=[]
-    for rel in RUNTIME_ARTIFACTS:
+    artifacts=list(RUNTIME_ARTIFACTS)
+    if direct:artifacts.extend(["godpick_h83_news_cache.json","godpick_adaptive_learning_state.json","godpick_h89_selection_execution_state.json"])
+    for rel in dict.fromkeys(artifacts):
         if direct and rel in {"godpick_auto_scheduler_status.json", "godpick_auto_scheduler_history.json"}:
             skipped+=1;continue
         if rel=="godpick_records.json":
