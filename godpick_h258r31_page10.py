@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H258-R31'
+VERSION = 'H258-R32'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -27,7 +27,7 @@ def options(progress=None):
                 h258r22_reprobe=True, h258r27_evidence=True,
                 h258r28_actions=True, h258r30_reconcile=True,
                 adjusted_max_symbols=768, adjusted_query_seconds=90,
-                _h258r31_page_local=True, _h258r31_progress=progress)
+                _h258r31_page_local=True, _h258r31_progress=progress, _h258r32_persist=True)
 
 
 def _receipt(kind, *, status, message, started, **details):
@@ -41,6 +41,18 @@ def _safe_message(value, token):
     s=str(value or '')
     if token: s=s.replace(token, '[REDACTED]')
     return re.sub(r'(?i)(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+', '[REDACTED]', s)[:2400]
+
+
+def _public_details(value,depth=0):
+    # Strictly limited diagnostics, no raw exception bodies, tokens or URLs.
+    if depth>3 or not isinstance(value,dict):return {}
+    out={}
+    for k,v in value.items():
+        if not isinstance(k,str) or not re.fullmatch(r'[A-Za-z0-9_]{1,100}',k):continue
+        if isinstance(v,dict):out[k]=_public_details(v,depth+1)
+        elif isinstance(v,(int,float,bool)):out[k]=v
+        elif isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_]{1,100}',v) and not re.search(r'(?i)(?:github_pat_|gh[pousr]_)',v):out[k]=v
+    return out
 
 
 def run(kind, *, st=None, progress=None, task_fn=None, auth_fn=None):
@@ -77,7 +89,11 @@ def run(kind, *, st=None, progress=None, task_fn=None, auth_fn=None):
                         credential_state=auth.get('state','UNKNOWN'),outcome=_safe_message(outcome,auth.get('token')),
                         authority_count=d.get('authority_count',0),confirmed=d.get('confirmed',0),
                         official_day=d.get('latest_official_day',''),stats=numeric,
-                        retry_pending=bool(result.get('retry_pending')))
+                        retry_pending=bool(result.get('retry_pending')),
+                        gaps={str(k):v for k,v in (d.get('gap_breakdown') or {}).items() if isinstance(v,int) and re.fullmatch(r'[A-Z0-9_]{1,100}',str(k))},
+                        recovery=_public_details(d.get('official_gap_recovery')),
+                        public_evidence=_public_details(d.get('public_evidence')))
+
     except Exception as exc:
         return _receipt(kind,status='FAILED',message='第10頁獨立工作未確認：'+type(exc).__name__,started=started)
     finally:
@@ -92,6 +108,9 @@ def render_run(st,kind):
     else:
         bar.progress(100,text='本輪已返回；請查核下方永久確認與待證狀態')
     st.session_state['_h258r31_page10_receipt']=result
+    history=dict(st.session_state.get('_h258r32_receipts') or {})
+    history[kind]=result
+    st.session_state['_h258r32_receipts']=history
     # A rerun refreshes the source table, including the main-area buttons.
     # The receipt contains no secrets; all source data is read from authority again.
     st.session_state['_h258r31_page10_reload']=True
@@ -99,16 +118,45 @@ def render_run(st,kind):
 
 
 def render_receipt(st):
-    r=st.session_state.get('_h258r31_page10_receipt')
-    if not isinstance(r,dict): return
-    status=r.get('status','UNKNOWN')
-    text=f"{VERSION}｜{r.get('label','')}｜{status}｜{r.get('duration_seconds',0)}秒"
-    fn=st.success if status=='SUCCESS' else st.warning if status in ('WARNING','BUSY') else st.error
-    fn(text)
-    st.caption(r.get('message',''))
-    if r.get('authority_count'):
-        st.caption(f"權威 {r['authority_count']} 筆｜官方至 {r.get('official_day','—')}｜永久確認 {r.get('confirmed',0)} 筆｜{r.get('outcome','')}")
-    if r.get('stats'):
-        with st.expander('本次獨立執行診斷（含待證）',expanded=False):
-            st.json(r['stats'])
-    st.caption('本輪已返回，不代表全部證據補齊；不透過中央派送。')
+    history=st.session_state.get('_h258r32_receipts') or {}
+    for k,label in TASK_LABELS.items():
+        r=history.get(k)
+        if not isinstance(r,dict):continue
+        status=r.get('status','UNKNOWN')
+        fn=st.success if status=='SUCCESS' else st.warning if status in ('WARNING','BUSY') else st.error
+        fn(f"{VERSION}｜{label}｜{status}｜{r.get('duration_seconds',0)}秒")
+        if status=='WARNING':
+            stats=r.get('stats',{})
+            active=['QUOTE_PENDING','CALENDAR_GAP','IDENTITY_PENDING','BASE_PENDING','PLAN_PENDING','ADJUSTED_PENDING','DEFERRED','PUBLIC_EVIDENCE_PENDING']
+            st.caption('剩餘：'+('、'.join(f'{x} {stats[x]}' for x in active if stats.get(x)) or '請查核明細'))
+
+
+def render_center(st,df,verified=False):
+    import json
+    from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
+    with st.expander('H258-R32｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+        st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
+        if not verified:st.warning('目前僅為待核實快照；以下不能當作正式權威驗收。')
+        if not df.empty:
+            st.dataframe(diagnostics_table(df),hide_index=True,use_container_width=True)
+            detail=diagnostic_details(df)
+            if not detail.empty:
+                st.dataframe(detail,hide_index=True,use_container_width=True)
+                safe=detail.copy()
+                for c in safe.columns:
+                    safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R32_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+            queue=queue_from_rows(df.to_dict('records'))
+            st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
+        st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
+        history=st.session_state.get('_h258r32_receipts') or {}
+        for k,label in TASK_LABELS.items():
+            r=history.get(k)
+            if not r:st.caption(label+'：本 session 尚未執行');continue
+            st.markdown('**'+label+'｜'+r['status']+'**')
+            st.caption(f"{r.get('finished_at','')}｜權威 {r.get('authority_count',0)}｜永久確認 {r.get('confirmed',0)}｜{r.get('outcome','')}")
+            st.caption(r.get('message',''))
+            st.json({x:r.get(x,{}) for x in ('stats','gaps','recovery','public_evidence')})
+        if history:
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R32_Receipts.json',mime='application/json',key='h258r32_receipts')
+        st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')

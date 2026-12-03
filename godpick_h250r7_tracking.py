@@ -435,22 +435,17 @@ def exact_commit(rows,patch,sig,h,p):
 # recommendation identities, no mutation of existing H190 bars or references.
 _R15_RECOVERY_DONE=set()
 _R17_REVIEWS={}
-_R31_RECOVERY_AT={}
-def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False):
+def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,kind=None):
     from godpick_h250r10_recovery import live_gap_items, GAP_FIELDS
     from tools.h250r10_gap_repair import recover,monthly_review
     key=(str(Path(root).resolve()),a.latest)
-    if local_manual:
-        # Streamlit is long-lived; do not permanently block manual repair after
-        # one run per trading day. Preserve per-source cooldowns and reuse reviews.
-        now=time.monotonic()
-        if now-_R31_RECOVERY_AT.get(key,-1e20)<600:return a,{'status':'COOLDOWN','requests':0,'verified':0}
-        _R31_RECOVERY_AT.clear();_R31_RECOVERY_AT[key]=now
-    else:
+    if not local_manual:
         if key in _R15_RECOVERY_DONE:return a,{'status':'ALREADY_CHECKED','requests':0,'verified':0}
         _R15_RECOVERY_DONE.add(key)
+    # Manual requests use the existing market/day/code/source observations,
+    # not a process-wide cooldown. Unattempted targets remain eligible.
     try:
-        items=live_gap_items(rows,a)
+        items=live_gap_items(rows,a,kind=kind) if local_manual and kind else live_gap_items(rows,a)
         if not items:return a,{'status':'NO_QUOTE_GAPS','requests':0,'verified':0}
         prior={}
         if extended:
@@ -475,7 +470,8 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False):
     # contain other new positive quotes. Do not swallow an archive integrity error.
     a=load_archive(root) if result['requests'] else a
     if extended:
-        review={(x['market'],x['day'],x['code']):x for x in result.get('scope_reviews',[])}
+        review={k:dict(market=k[0],day=k[1],code=k[2],**v) for k,v in prior.items()}
+        for x in result.get('scope_reviews',[]):review.setdefault((x['market'],x['day'],x['code']),{}).update(x)
         for target in result['targets']:
             for c in target.get('codes',[]):
                 m,d=target['market'],target['day']
@@ -486,7 +482,7 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False):
                 if target['status'] not in ('COOLDOWN','BUDGET_DEFERRED','QUEUED','H190_PARTITION_MISSING'):
                     status=target.get('source_reason',target['status'])
                     if status=='TARGET_QUOTES_VERIFIED' and c not in target.get('verified_codes',[]):status='NO_TARGET_QUOTES_CONFIRMED'
-                    review[k]=dict(market=m,day=d,code=c,daily_status=status)
+                    review.setdefault(k,dict(market=m,day=d,code=c)).update(daily_status=status)
                     if target.get('observed_at'):review[k]['daily_observed_at']=target['observed_at']
         try:
             # Daily and monthly endpoints can share the same exchange limit.
@@ -541,6 +537,16 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0,'local_id_review':diagnosis},started=t)
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
         recovery=None
+        public={};remote=None;before=None
+        if local_manual and cfg.get('_h258r32_persist'):
+            from godpick_h258r32_archive import Remote,restore,snapshot
+            before=snapshot(root)
+            try:
+                remote=Remote(p.github_config())
+                # Restore after calendar refresh so prior months can finalize.
+            except Exception as exc:
+                public['restore']={'status':'RESTORE_PENDING','error':type(exc).__name__}
+                remote=None
         phase(25, '核對官方交易日與行情庫')
         if local_manual:
             from godpick_h258_calendar import refresh
@@ -548,6 +554,17 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 recovery=refresh(root, timeout=10, parallel_markets=True)
             except Exception as exc:
                 recovery={'refresh':'SOURCE_PENDING','errors':{'refresh':type(exc).__name__}}
+        if remote is not None:
+            try:
+                from godpick_h258r32_archive import snapshot
+                pre_restore=snapshot(root)
+                public['restore']=restore(root,remote)
+                # Restored immutable receipts are already remote-confirmed;
+                # do not consume publication budget re-uploading them.
+                before.update({k:v for k,v in snapshot(root).items() if k not in pre_restore})
+            except Exception as exc:
+                public['restore']={'status':'RESTORE_PENDING','error':type(exc).__name__}
+                remote=None
         try:
             a=load_archive(root)
         except ValueError as exc:
@@ -571,13 +588,18 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             extended=cfg.get('h258r17_gap_review') is True
             gap_recovery_budget=max(1,min(int(cfg.get('official_gap_days',4)),12 if extended else 8))
             if extended:
-                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True,**({'local_manual':True} if local_manual else {}))
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True,**({'local_manual':True,'kind':kind} if local_manual else {}))
                 cfg['_h258r17_source_reviews']=_R17_REVIEWS.get((str(Path(root).resolve()),a.latest),{})
             else:
-                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,**({'local_manual':True} if local_manual else {}))
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,**({'local_manual':True,'kind':kind} if local_manual else {}))
         if r10 and kind==TASKS[0] and cfg.get('h258r28_actions'):
             from godpick_h258r28_actions import collect
             cfg['_h258r28_index'],cfg['_h258r28_stats']=collect(rows,a,root,live=os.getenv('GITHUB_ACTIONS')=='true' or local_manual,budget=4 if local_manual else 12)
+        if before is not None:
+            from godpick_h258r32_archive import publish
+            phase(53,'保存已核實的公開行情證據至 runtime-data')
+            try:public['publish']=publish(root,remote,before)
+            except Exception as exc:public['publish']={'status':'PUBLICATION_PENDING','error':type(exc).__name__}
         phase(60, '計算本項績效與逐筆證據；不重跑推薦')
         limit=archive_limit(cfg,kind)
         if r10:
@@ -586,6 +608,9 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         else:
             patches,stats,gaps=build_extended_plan(rows,a,kind,limit,cfg)
         pending=sum(stats.get(k,0) for k in ('IDENTITY_PENDING','CALENDAR_GAP','QUOTE_PENDING','BASE_PENDING','PLAN_PENDING','ADJUSTED_PENDING','DEFERRED'))
+        if public:
+            stats['PUBLIC_EVIDENCE_PENDING']=sum(v.get('status')!='VERIFIED' for v in public.values())
+            pending+=stats['PUBLIC_EVIDENCE_PENDING']
         phase(82, '核對權威版本、精確 ID 與 GitHub 永久保存')
         report=exact_commit(rows,patches,sig,h,p)
         ok=not patches or bool(report and report.local_ok and report.github_ok and report.permanent_ok)
@@ -598,6 +623,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         if kind==TASKS[0]:stats['ADJUSTED_NEW_CONFIRMED']=sum(ADJ_PROOF in d for d in patches.values()) if ok else 0
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
         details={'outcome':outcome,'authority_count':len(rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
+        if public:details['public_evidence']=public
         if r10:
             details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R22' if cfg.get('h258r22_reprobe') else 'H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')

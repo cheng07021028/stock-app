@@ -9,6 +9,7 @@ import hashlib, json, re, time, calendar
 import godpick_h190_market_archive as ar
 
 VERSION='H258R28_ACTION_RECEIPT_V1'
+_WINDOW_ATTEMPTS={}
 URLS={'TWSE':'https://www.twse.com.tw/rwd/zh/exRight/TWT49U',
       'TPEX':'https://www.tpex.org.tw/www/zh-tw/announce/market/ex/cal'}
 ALIASES={'day':('資料日期','除權息日期','除權息交易日','日期'), 'code':('股票代號','證券代號','代號'),
@@ -74,9 +75,10 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
         if m not in URLS or d>=a.latest or cross_transfer(ident,a.latest):continue
         wanted.update((m,month) for month in months(d,a.latest))
     deadline=time.monotonic()+65
-    ordered=sorted(wanted,key=lambda x:(x[1],x[0]),reverse=True)
-    if ordered:
-        offset=(now.date().toordinal()*max(1,int(budget)))%len(ordered);ordered=ordered[offset:]+ordered[:offset]
+    # A window that failed must not starve untried windows on the next click.
+    def key(m,month):return (str(Path(root).resolve()),m,month,a.latest if month==a.latest[:7] else '')
+    ordered=sorted(wanted,key=lambda x:(_WINDOW_ATTEMPTS.get(key(*x),('',0))[0],x[1],x[0]))
+    limited=set()
     for m,month in ordered:
         start=month+'-01';y,mo=map(int,month.split('-'));end=min(a.latest,f'{month}-{calendar.monthrange(y,mo)[1]:02d}')
         base=Path(root)/'data/h190/actions_r28'/m/month;docs=[]
@@ -85,7 +87,10 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
             except (OSError,ValueError,TypeError,KeyError):stats['ACTION_INVALID_RECEIPT']+=1
         # Successful receipts cache historical windows; no negative caching.
         covered=any(v['start']==start and v['end']==end for v in docs)
-        if not covered and live and stats['ACTION_REPORT_REQUESTS']<max(0,min(16,int(budget))) and time.monotonic()<deadline:
+        stamp,wait=_WINDOW_ATTEMPTS.get(key(m,month),('',0))
+        cooled=bool(stamp and (now-datetime.fromisoformat(stamp)).total_seconds()<wait)
+        if not covered and cooled:stats['ACTION_WINDOWS_COOLDOWN']+=1
+        if not covered and live and not cooled and m not in limited and stats['ACTION_REPORT_REQUESTS']<max(0,min(16,int(budget))) and time.monotonic()<deadline:
             stats['ACTION_REPORT_REQUESTS']+=1
             try:
                 if http is None:
@@ -100,6 +105,8 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
                 reason=str(exc).replace('HTTP ','HTTP_')
                 reason=reason if re.fullmatch(r'(?:ACTION_[A-Z_]+|HTTP_[0-9]{3})',reason) else type(exc).__name__.upper()
                 if re.fullmatch(r'[A-Z0-9_]{1,70}',reason):stats['ACTION_ERROR_'+reason]+=1
+                _WINDOW_ATTEMPTS[key(m,month)]=(now.isoformat(),21600 if reason=='HTTP_429' else 3600)
+                if reason=='HTTP_429':limited.add(m)
         if not covered:stats['ACTION_WINDOWS_PENDING']+=1
         for v in docs:
             sha=ar._seal(v)['sha256']

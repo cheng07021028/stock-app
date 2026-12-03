@@ -191,7 +191,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         if r30 and prev and prev[1] in ('OFFICIAL_RAW_MISMATCH','ACTION_RECEIPT_UNVERIFIED'):
             # Reprobe on the new verified session or once when new event proof is available.
             event_ready=diag.get('corporate_action_review',{}).get('status')=='ACTION_EVENT_CORROBORATED'
-            if (isinstance(prev[2],str) and prev[2]<a.latest) or (event_ready and prior_doc.get('probe_revision')!='R30'):
+            if (isinstance(prev[2],str) and prev[2]<a.latest) or (event_ready and (prior_doc.get('probe_revision')!='R30' or (cfg.get('_h258r32_persist') and diag.get('corporate_action_review')!=old.get('corporate_action_review')))):
                 migration.add(rid)
         groups[('TWSE',eid[2]) if r27 and cross_transfer(eid,a.latest) else eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
@@ -362,7 +362,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     return patches,dict(stats),dict(gaps)
 
 
-def live_gap_items(rows,a):
+def live_gap_items(rows,a,kind=None):
     """Exact current official quote deficits across all three trackers.
 
     Never use guessed dates/markets or the old diagnostic queue as authority.
@@ -383,7 +383,7 @@ def live_gap_items(rows,a):
         else:
             eid=r.identity(eff,a.cal.now)
             if not eid:continue
-            items=[x for kind in r.TASKS for x in gap_days(a,eid,kind)]
+            items=[x for task_kind in ((kind,) if kind is not None else r.TASKS) for x in gap_days(a,eid,task_kind)]
         for x in items:out.add((x['market'],x['day'],x['code'],x['reason']))
     return [dict(market=m,day=d,code=c,reason=reason) for m,d,c,reason in sorted(out)]
 
