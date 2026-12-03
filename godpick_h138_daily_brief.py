@@ -25,7 +25,7 @@ SCHEMA = 'H138-manager-brief-1'
 def build_brief(*, root: Path, asof: date, audit: dict[str, Any]) -> dict[str, Any]:
     archives, report = collect_local_archives(root, asof=asof)
     today = [x for x in archives if x.get('research_day') == asof.isoformat() and
-             x.get('source_type') in ('LIVE_SESSION_H126', 'SCHEDULED_PAGE07_H126')]
+             x.get('source_type') in ('LIVE_SESSION_H126', 'SCHEDULED_PAGE07_H126', 'DIRECT_MANUAL_PAGE07_H126')]
     distinct = {x.get('decision_fingerprint_sha256') for x in today}
     conflict = len(distinct) > 1
     current = today[0] if len(distinct) == 1 else None

@@ -222,12 +222,14 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                         v=str(seal.get(k,'') or '')
                         if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)
                     counts.append('封存已確認 '+str(int(seal.get('confirmed') is True)))
+                    if seal.get('seal_required') is False:counts.append('本輪非盤後封存')
+                    if seal.get('scan_ok') is True:counts.append('掃描已返回 1')
                 prior=[v for k,v in states.items() if k!=REC]
                 if any(v!='SUCCESS' for v in prior):counts.append('非核心前置警示 '+str(sum(v!='SUCCESS' for v in prior)))
             if job=='record_latest_price':
                 summary=(result.get('details') or {}).get('summary') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(summary,dict):
-                    for k in ('target','success','fail','waiting_new_trade','stale_quote','unverified_date'):
+                    for k in ('target','success','fail','waiting_new_trade','stale_quote','unverified_date','stale_time','future_quote','archive_fallback','unique_quote_queries','preserved_old_price'):
                         if type(summary.get(k)) is int and 0<=summary[k]<=1000000:counts.append(k+' '+str(summary[k]))
             safe='｜'.join([state,*dict.fromkeys(codes),*counts])[:500]
             if safe==state:safe+='｜詳細資料請核對該模組的資料驗收'

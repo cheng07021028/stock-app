@@ -292,7 +292,11 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
         success = int(summary.get("success", 0) or 0)
         target = int(summary.get("target", len(updated)) or len(updated))
         ok = bool(save_ok and (success > 0 or target == 0 or int(summary.get("unchanged_price", 0) or 0) > 0))
-        return _report(ok, f"推薦紀錄最新價：目標 {target}／成功 {success}／永久同步 {'成功' if save_ok else '失敗'}", details={"summary": summary, "load_messages": load_msgs[-10:]}, changed_files=["godpick_records.json"], started=t0)
+        fail = int(summary.get("fail", 0) or 0)
+        waiting = int(summary.get("waiting_new_trade", 0) or 0)
+        # Existing partial-save semantics are retained but no longer reported
+        # as unconditional SUCCESS. Expected maturity waits remain visible.
+        return _report(ok, f"H258R26 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}", details={"summary": summary, "load_messages": load_msgs[-10:]}, changed_files=["godpick_records.json"], started=t0, warning=fail > 0)
     except Exception as exc:
         return _report(False, f"推薦紀錄最新價更新失敗：{type(exc).__name__}: {exc}", started=t0)
 
@@ -795,14 +799,16 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         # The scan's own success MUST NOT imply H134 remote durability.
         try:
             from godpick_h138_unattended_bridge import seal_scheduled_decision, verified_eod_with_recovery
-            result["h138_auto_seal"] = seal_scheduled_decision(result, ns, root=BASE_DIR, eod_checker=verified_eod_with_recovery)
+            result["h138_auto_seal"] = seal_scheduled_decision(result, ns, root=BASE_DIR, eod_checker=verified_eod_with_recovery, allow_direct_manual=run_cfg.get("h258r21_full_scope") is True)
         except Exception as _h138_exc:
             result["h138_auto_seal"] = {"status": "H138_BRIDGE_EXCEPTION", "confirmed": False,
                                           "error_type": type(_h138_exc).__name__}
         ok=bool(result.get("ok"))
         msg=str(result.get("message") or ("07股神推薦模組自動執行完成" if ok else "07股神推薦模組自動執行失敗"))
         if ok and not result["h138_auto_seal"].get("confirmed"):
-            if result["h138_auto_seal"].get("eod_status") == "CLOSED_WEEKEND":
+            if result["h138_auto_seal"].get("status") == "MANUAL_RESEARCH_SCAN_EOD_NOT_DUE":
+                msg += "｜H258R26 人工研究掃描已完成；本輪非正式盤後封存時點，封存未確認（需另行盤後執行）"
+            elif result["h138_auto_seal"].get("eod_status") == "CLOSED_WEEKEND":
                 msg += "｜H138週末休市：無當日官方盤後可封存（掃描與封存分開；不冒充已確認）"
             else:
                 msg += "｜H138主管決策遠端封存尚未確認（與Page07掃描成功分開）"

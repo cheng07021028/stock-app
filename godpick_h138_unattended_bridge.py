@@ -20,7 +20,9 @@ from godpick_h117_official_market_closure import MARKET_URLS, MIN_COUNTS, verify
 from godpick_h134_decision_vault import build_snapshot, archive_once
 from godpick_h126_authority_report import attach_authority
 
-VERSION = 'V191-H138.0'
+VERSION = 'V191-H258-R26'
+DIRECT_TRIGGER = 'H258-R21獨立人工14項'
+DIRECT_SOURCE = 'DIRECT_MANUAL_PAGE07_H126'
 TW = ZoneInfo('Asia/Taipei')
 
 
@@ -89,7 +91,8 @@ def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=No
 def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                             now: datetime | None = None, root: Path | None = None,
                             config: dict | None = None, transport: Any = None,
-                            eod_checker: Any = verified_eod) -> dict[str, Any]:
+                            eod_checker: Any = verified_eod,
+                            allow_direct_manual: bool = False) -> dict[str, Any]:
     """Seal only the *same scheduled execution*, never a saved/previous scan.
 
     All closures and disk/remote clients may be injected for offline tests. A
@@ -103,9 +106,11 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         return _state('SCAN_FAILED_NO_SEAL')
     ctx = result.get('execution_context')
     if (not isinstance(ctx, dict) or ctx.get('owner') != '07_股神推薦'
-            or ctx.get('trigger') != 'V191中央自動排程'
+            or (ctx.get('trigger') != 'V191中央自動排程'
+                and not (allow_direct_manual is True and ctx.get('trigger') == DIRECT_TRIGGER))
             or result.get('execution_owner') != 'pages/7_股神推薦.py'):
         return _state('NOT_CANONICAL_SCHEDULED_RUN')
+    manual = ctx.get('trigger') == DIRECT_TRIGGER
     day = clock.date()
     if ctx.get('run_date') != day.isoformat():
         return _state('STALE_RUN_DATE')
@@ -116,6 +121,20 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
     elapsed = (clock - start).total_seconds()
     if elapsed < 0 or elapsed > 3600:
         return _state('RUN_NOT_CURRENT', elapsed_seconds=round(elapsed))
+    if manual:
+        # A label or previous scan alone cannot authorize the independent path.
+        try:
+            same = namespace['__headless_st__'].session_state.get(namespace['_k']('recommend_execution_context_v191'), {})
+            if not isinstance(same, dict) or not ctx.get('run_id') or any(same.get(k)!=ctx.get(k) for k in ('owner','trigger','run_id','run_date','started_at')):
+                return _state('SESSION_SCAN_ID_MISMATCH')
+        except (KeyError, AttributeError, TypeError):
+            return _state('SESSION_SCAN_ID_MISMATCH')
+        # A scan that started before EOD must not become a final EOD decision
+        # merely because the clock crossed the close during execution.
+        if day.weekday() >= 5 or start.time() < time(15,0):
+            return _state('MANUAL_RESEARCH_SCAN_EOD_NOT_DUE', scan_ok=True, seal_required=False,
+                          eod_status='CLOSED_WEEKEND' if day.weekday()>=5 else 'WAIT_FOR_MARKET_CLOSE',
+                          run_id=ctx['run_id'], research_day=day.isoformat())
     checker = eod_checker(Path(root or Path(__file__).resolve().parent), day, now=clock)
     if checker.get('status') != 'EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':
         return _state('MARKET_DAY_UNVERIFIED', eod_status=checker.get('status', 'UNKNOWN'),
@@ -157,7 +176,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         if not isinstance(authority, pd.DataFrame) or authority.empty:
             return _state('H126_NO_AUTHORITY')
         bundle = build_snapshot(authority, research_day=day,
-                                source='SCHEDULED_PAGE07_H126', captured_at=clock)
+                                source=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126', captured_at=clock)
         freshness = bundle['payload']['freshness']
         if freshness != 'REPORTED_DAY_MATCHES_UNVERIFIED':
             return _state('H126_EVIDENCE_NOT_CURRENT', freshness=freshness)
@@ -169,6 +188,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                       confirmed=bool(receipt.get('confirmed')), path=receipt.get('path', ''),
                       remote_status=receipt.get('status', ''), research_day=day.isoformat(),
                       research_count=int(bundle['payload']['summary'].get('研究股', 0)),
-                      run_id=ctx['run_id'], freshness=freshness)
+                      run_id=ctx['run_id'], freshness=freshness, scan_ok=True, seal_required=True,
+                      source_type=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126')
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return _state('H138_GUARDED_BUILD_FAILED', reason=type(exc).__name__)

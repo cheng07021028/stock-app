@@ -212,7 +212,7 @@ BACKTEST_V12_VERSION = "record_v110_official_factor_sync_20260513"
 PRELAUNCH_789_VERSION = "record_prelaunch_789_delete_fix_v1_20260425"
 DELETE_FIX_VERSION = "record_delete_form_atomic_v162_20260720"
 RECORD_SPEED_FIX_VERSION = "record_v175_reboot_remote_authority_restore_20260727"
-LATEST_PRICE_PNL_FIX_VERSION = "record_v179_official_market_snapshot_price_fix_v1_20260809"
+LATEST_PRICE_PNL_FIX_VERSION = "H258R26_atomic_quote_evidence"
 RECORD_AUTHORITY_COMPAT_VERSION = "record_v181_authority_restore_nameerror_compat_20260809"
 RECORD_INTEGRITY_FIX_VERSION = "record_v178_record_identity_perf_separation_v1_20260807"
 NORMALIZED_RECORD_CACHE_FILE_V165 = "data/godpick_records_normalized_v165.pkl"
@@ -387,6 +387,7 @@ DEFAULT_ADVANCED_COLS = _dedupe_keep_order(DEFAULT_ADVANCED_COLS)
 V176_PRICE_AUDIT_COLUMNS = [
     "推薦價格", "推薦日價格", "最新價", "最新價資料日期", "最新價資料時間",
     "最新價來源", "最新價更新狀態", "推薦基準價來源",
+    "最新價市場別", "最新價嘗試日期", "最新價嘗試時間", "最新價嘗試來源",
     "損益金額", "損益幅%", "損益計算基準", "損益計算狀態",
 ]
 for _v176_col in V176_PRICE_AUDIT_COLUMNS:
@@ -696,6 +697,7 @@ V73_MESSAGE_TEXT_FIELDS = [
     "是否領先同類股", "推薦標籤", "推薦理由摘要", "K線驗證標記", "推薦日支撐壓力摘要",
     "K線查詢參數", "K線檢視提示", "建立時間", "更新時間", "目前狀態", "最新更新時間",
     "最新價資料日期", "最新價資料時間", "最新價來源", "最新價更新狀態", "推薦基準價來源", "損益計算基準", "損益計算狀態",
+    "最新價市場別", "最新價嘗試日期", "最新價嘗試時間", "最新價嘗試來源",
     "模式績效標籤", "股神建議動作", "股神信心", "股神進場區間", "股神推論", "績效資料型態", "績效資料來源", "備註",
     "是否達標_回測", "是否停損_回測", "命中結果", "績效評語", "追蹤更新時間",
 ]
@@ -4463,6 +4465,14 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
     missing_basis = 0
     unchanged_price = 0
     source_counts: dict[str, int] = {}
+    accepted_sources: dict[str, int] = {}
+    future_quote = stale_time = archive_fallback = 0
+    quote_cache = {}
+    from godpick_h258r26_quote_truth import official_backup, prefer_official, quote_rejection
+    try:
+        archive_map, archive_status = official_backup(now=_tw_now())
+    except Exception:
+        archive_map, archive_status = {}, "OFFICIAL_BACKUP_UNAVAILABLE"
     batches = 0
     issue_samples: list[dict[str, str]] = []
     today_text = _tw_today().isoformat()
@@ -4476,42 +4486,62 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         if not batch_indexes:
             continue
         batches += 1
-        quote_map = _batch_latest_quotes([rows[i] for i in batch_indexes])
+        # Within one refresh, one network observation per (code, original market).
+        # Do not re-query the same symbol because it has many recommendation IDs.
+        pending = {}
+        for i in batch_indexes:
+            r = rows[i]
+            k = (_normalize_code(r.get("股票代號")), _safe_str(r.get("市場別")))
+            if k not in quote_cache:
+                pending.setdefault(k, r)
+        if pending:
+            quote_map = _batch_latest_quotes(list(pending.values()))
+            for k in pending:
+                quote_cache[k] = quote_map.get(k[0], (None, k[1], "ONLINE_FAIL", "", ""))
 
         for i in batch_indexes:
             payload = rows[i]
             code = _normalize_code(payload.get("股票代號"))
-            latest, used_market, price_src, quote_date, quote_time = quote_map.get(
-                code,
-                (None, _safe_str(payload.get("市場別")), "ONLINE_FAIL", "", ""),
-            )
+            quote = quote_cache[(code, _safe_str(payload.get("市場別")))]
+            quote = (quote[0], quote[1], quote[2], _normalize_quote_date_v176(quote[3]), _normalize_quote_time_v176(quote[4]))
+            quote, used_archive = prefer_official(quote, archive_map.get(code), today_text)
+            latest, used_market, price_src, quote_date, quote_time = quote
             old_latest = _safe_float(payload.get("最新價"))
             old_quote_date = _normalize_quote_date_v176(payload.get("最新價資料日期"))
             rec_date = _normalize_quote_date_v176(payload.get("推薦日期"))
             source_key = _safe_str(price_src) or "UNKNOWN"
             source_counts[source_key] = source_counts.get(source_key, 0) + 1
 
-            accept_quote = latest is not None and latest > 0 and bool(quote_date)
+            reason = quote_rejection(latest, quote_date, quote_time, old_quote_date,
+                _normalize_quote_time_v176(payload.get("最新價資料時間")), rec_date, today_text,
+                now_time=_tw_now().strftime("%H:%M:%S"))
+            accept_quote = not reason
             status_text = ""
-            if latest is not None and latest > 0 and not quote_date:
+            if reason == "DATE_UNVERIFIED":
                 unverified_date += 1
                 status_text = f"保留舊價｜行情日期未驗證：{source_key}"
-            if accept_quote and quote_date and old_quote_date and quote_date < old_quote_date:
-                accept_quote = False
+            elif reason == "FUTURE_QUOTE":
+                future_quote += 1
+                status_text = "保留舊價｜來源行情日期或時間晚於目前時間"
+            elif reason == "STALE_DATE":
                 stale_quote += 1
-                status_text = f"保留舊價｜來源行情日期 {quote_date} 早於已保存日期 {old_quote_date}"
-            elif accept_quote and quote_date and rec_date and rec_date < today_text and quote_date <= rec_date:
-                accept_quote = False
+                status_text = f"保留舊價｜來源日期 {quote_date} 早於已保存日期或推薦日"
+            elif reason == "WAIT_NEW_TRADE":
                 waiting_new_trade += 1
                 status_text = f"等待新交易日｜來源日期 {quote_date} 未晚於推薦日 {rec_date}"
-            elif accept_quote and quote_date and rec_date and quote_date < rec_date:
-                accept_quote = False
-                stale_quote += 1
-                status_text = f"保留舊價｜來源日期 {quote_date} 早於推薦日 {rec_date}"
+            elif reason == "STALE_TIME":
+                stale_time += 1
+                status_text = "保留舊價｜同日行情時間過舊或未驗證"
+            # Attempt metadata must never masquerade as accepted-price provenance.
+            payload["最新價嘗試日期"] = quote_date
+            payload["最新價嘗試時間"] = quote_time
+            payload["最新價嘗試來源"] = source_key
 
             if accept_quote:
                 payload["最新價"] = float(latest)
-                payload["市場別"] = used_market or _safe_str(payload.get("市場別"))
+                payload["最新價市場別"] = used_market or _safe_str(payload.get("市場別"))
+                accepted_sources[source_key] = accepted_sources.get(source_key, 0) + 1
+                archive_fallback += int(used_archive)
                 payload["最新價資料日期"] = quote_date
                 payload["最新價資料時間"] = quote_time
                 payload["最新價來源"] = source_key
@@ -4524,11 +4554,8 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
                     unchanged_price += 1
             else:
                 fail += 1
-                payload["最新價來源"] = source_key
-                if quote_date:
-                    payload["最新價資料日期"] = quote_date
-                if quote_time:
-                    payload["最新價資料時間"] = quote_time
+                # Preserve the entire original quote tuple (price, date, time,
+                # source, market). A rejected quote is attempt evidence only.
                 if old_latest is not None and old_latest > 0:
                     payload["最新價"] = old_latest
                     preserved_old_price += 1
@@ -4562,7 +4589,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
     out = _ensure_godpick_record_columns(pd.DataFrame(rows))
     _official_diag_v179 = dict(st.session_state.get(_k("v179_official_snapshot_diag"), {}) or {})
     _official_diag_v179["matched_records"] = int(sum(
-        count for src, count in source_counts.items()
+        count for src, count in accepted_sources.items()
         if _safe_str(src).startswith("TWSE_OFFICIAL_DAILY_CLOSE") or _safe_str(src).startswith("TPEX_OFFICIAL_DAILY_CLOSE")
     ))
     out.attrs["latest_refresh_summary"] = {
@@ -4577,6 +4604,12 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         "preserved_old_price": preserved_old_price,
         "waiting_new_trade": waiting_new_trade,
         "stale_quote": stale_quote,
+        "stale_time": stale_time,
+        "future_quote": future_quote,
+        "archive_fallback": archive_fallback,
+        "archive_status": archive_status,
+        "unique_quote_queries": len(quote_cache),
+        "accepted_sources": accepted_sources,
         "unverified_date": unverified_date,
         "pnl_calculated": pnl_calculated,
         "missing_basis": missing_basis,
