@@ -6,7 +6,7 @@ import hashlib
 import inspect
 import json
 
-VERSION='V191-H258-R28'
+VERSION='V191-H258-R29'
 ROOT=Path(__file__).resolve().parent
 # Include the full launch chain, not data or user settings. Other release files
 # can be checked separately using the existing complete manifest verifier.
@@ -26,7 +26,7 @@ REQUIRED=frozenset({
     'pages/8_股神推薦紀錄.py','pages/7_股神推薦.py',
     'godpick_h258r26_quote_truth.py','godpick_h258r27_evidence.py','godpick_h258r28_actions.py','godpick_h138_unattended_bridge.py',
     'godpick_h134_decision_vault.py','godpick_h135_signal_governance.py','godpick_h138_daily_brief.py',
-    'tools/h137_ops_audit.py',
+    'tools/h137_ops_audit.py','tools/h258r29_prepare.py',
 })
 
 def check_release(root=ROOT, *, enqueue=None):

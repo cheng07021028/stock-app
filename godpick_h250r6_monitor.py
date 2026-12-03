@@ -195,25 +195,56 @@ def snapshot(api,run,*,queue_owner=None):
         else:
             d,msg=api.get('/actions/runs/'+str(run))
             if d is None or not matches_run(d,run):return {'available':False,'error':msg or 'Run identity mismatch'}
-        attempt=str(d['run_attempt']); phase=''; failed_phase=''; progress=None; error=''; prep_status=''; writer_status=''
+        attempt=str(d['run_attempt']); phase=''; failed_phase=''; progress=None; error=''; prep_status=''; writer_status=''; phase_started=''; phase_job=''; step_done=0; step_total=0; jobs_known=False
         # Pending jobs are not started. No unnecessary contents request until running.
         if d.get('status') in {'in_progress','completed'}:
             try:
                 j,_=api.get(f'/actions/runs/{run}/attempts/{attempt}/jobs',params={'per_page':20})
-                for job in arr(obj(j).get('jobs')):
+                jobs=arr(obj(j).get('jobs'));jobs_known=isinstance(obj(j).get('jobs'),list)
+                for job in jobs:
                     name=str(job.get('name') or '')
                     if name=='R24 public prefetch (no business write lock)':prep_status=str(job.get('status') or '')
                     elif name=='direct':writer_status=str(job.get('status') or '')
-                for job in arr(obj(j).get('jobs')):
-                    for step in arr(obj(job).get('steps')):
-                        if obj(step).get('conclusion') in ('failure','timed_out','cancelled') and not failed_phase:failed_phase=str(step.get('name',''))[:150]
-                        if obj(step).get('status')=='in_progress':phase=str(step.get('name',''))[:150];break
-                    if phase:break
+                # Prefer the actual writer over an overlapping optional prepare
+                # step or stale list ordering. Never borrow another Run's steps.
+                ordered=sorted(jobs,key=lambda job: 0 if job.get('name')=='direct' else 1)
+                for job in ordered:
+                    steps=[obj(x) for x in arr(obj(job).get('steps'))]
+                    for step in steps:
+                        if step.get('conclusion') in ('failure','timed_out','cancelled') and not failed_phase:failed_phase=str(step.get('name',''))[:150]
+                    active=next((step for step in steps if step.get('status')=='in_progress'),None)
+                    if active is not None and not phase:
+                        phase=str(active.get('name',''))[:150];phase_started=str(active.get('started_at') or '')[:40];phase_job=str(job.get('name') or '')[:100]
+                        step_done=sum(step.get('status')=='completed' for step in steps);step_total=len(steps)
             except Exception:pass
             try:progress,error=api.read_json(path_for(run,attempt))
             except Exception as exc:error=type(exc).__name__
-        return {'available':True,'run_id':str(run),'attempt':attempt,'status':d.get('status'),'conclusion':d.get('conclusion'),'phase':phase,'failed_phase':failed_phase,'workflow':str(d.get('path','')).split('@')[0],'progress':progress,'progress_error':error,'prep_status':prep_status,'writer_status':writer_status,'request_id':request_from_title(d) if not queue_owner or str(d.get('path','')).split('@')[0]==DIRECT_WORKFLOW else ''}
+        return {'available':True,'run_id':str(run),'attempt':attempt,'status':d.get('status'),'conclusion':d.get('conclusion'),'phase':phase,'failed_phase':failed_phase,'workflow':str(d.get('path','')).split('@')[0],'progress':progress,'progress_error':error,'prep_status':prep_status,'writer_status':writer_status,'phase_started':phase_started,'phase_job':phase_job,'step_done':step_done,'step_total':step_total,'jobs_known':jobs_known,'run_created':str(d.get('created_at') or '')[:40],'request_id':request_from_title(d) if not queue_owner or str(d.get('path','')).split('@')[0]==DIRECT_WORKFLOW else ''}
     except Exception as exc:return {'available':False,'error':type(exc).__name__}
+
+def elapsed_seconds(value, current=None):
+    try:
+        start=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+        if start.tzinfo is None:return None
+        delta=((current or datetime.now(timezone.utc))-start).total_seconds()
+        return int(delta) if delta>=0 else None
+    except (ValueError,TypeError,OverflowError):return None
+
+
+def startup_detail(snap, current=None):
+    if not snap.get('available') or snap.get('status') not in ACTIVE:return ''
+    parts=[]
+    total=elapsed_seconds(snap.get('run_created'),current)
+    phase=elapsed_seconds(snap.get('phase_started'),current)
+    if total is not None:parts.append(f'Run 建立至今 {total//60}分{total%60}秒')
+    if snap.get('phase_job'):parts.append('Runner：'+str(snap['phase_job']))
+    if phase is not None:parts.append(f'本階段已經過 {phase//60}分{phase%60}秒')
+    if snap.get('step_total'):parts.append(f"Actions 步驟 {snap['step_done']}/{snap['step_total']} 已結束（非14項業務進度）")
+    if snap.get('status') in ACTIVE-{'in_progress'}:parts.append('等待 GitHub Runner／共用寫入鎖，未證明業務開始')
+    elif snap.get('phase','').startswith('Execute exact direct request'):parts.append('已進入業務入口，仍須永久認領與逐項 STARTED 證據')
+    elif phase is not None and phase>=120:parts.append('啟動階段延遲；請檢查本次 Actions，勿重複派工')
+    return '｜'.join(parts)
+
 
 def discover_direct_run(api, request_id):
     """Find an exact dispatch title, never use a nearby/other active run.
@@ -441,7 +472,7 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_scope=False):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R28｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R29｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
         if full_scope:
             from godpick_h258r21_full_scope import full_plan
             plan=full_plan()
@@ -612,6 +643,8 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
             elif m['state']=='completed' or m['state']=='unknown':st.warning(m['title'])
             else:st.info(m['title'])
             if snap.get('preclaim'):st.caption('已核對本次專用 Run；尚未認領，不計為業務工作已執行。')
+            detail=startup_detail(snap)
+            if detail:st.caption(detail)
             if snap.get('failed_phase'):st.warning('Actions 未通過階段：'+snap['failed_phase'])
             st.caption(f"Attempt {snap.get('attempt','待確認')}｜{m['origin']}｜最後回報 {m['updated'] or '尚未取得'}")
             interrupted=[k for k,v in m['rows'].items() if v.get('status')=='INTERRUPTED']

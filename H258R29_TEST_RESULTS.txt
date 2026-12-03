@@ -1,0 +1,5 @@
+206 targeted regression tests passed; 0 failed. 148/148 release manifest hashes verified. Release guard PASS. Changed Python files compiled. No real R29 GitHub runner deployment or timing measurement.
+........................................................................ [ 34%]
+........................................................................ [ 69%]
+..............................................................           [100%]
+206 passed in 20.40s

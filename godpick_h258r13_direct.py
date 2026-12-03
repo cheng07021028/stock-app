@@ -257,6 +257,7 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
 
 
 def main():
+    print('R29 direct entry: loading scheduler and authority modules (not claimed)',flush=True)
     from godpick_auto_scheduler import BASE_DIR,SETTINGS_FILE,JOB_LABELS,normalize_settings
     from godpick_h250r5_manual import plan_enabled,verify_restored_settings
     from godpick_h250r6_monitor import ProgressPublisher
@@ -274,6 +275,7 @@ def main():
         verify_restored_settings(raw,BASE_DIR)
         cfg=normalize_settings(raw);plan=plan_enabled(cfg,JOB_LABELS,raw=raw)
     if not q.valid_force_plan(plan):raise q.GuardError('R13 no verified enabled jobs')
+    print('R29 direct entry: verified request and plan; loading handlers',flush=True)
     import godpick_auto_update_tasks as tasks
     try:
         from godpick_h250r7_tracking import install_handlers
@@ -285,6 +287,7 @@ def main():
         for k in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
             tasks.TASK_HANDLERS[k]=lambda opts,reason=reason:{'ok':False,'message':'R13 verified tracking unavailable '+reason}
     if not all(callable(tasks.TASK_HANDLERS.get(k)) for k in plan):raise q.GuardError('R13 handler missing')
+    print('R29 direct entry: attempting exact durable claim',flush=True)
     claimed=q.claim(store,rid,MODE,identity,route=ROUTE)
     if not claimed:raise q.GuardError('R13 request not claimed; no duplicate execution')
     os.environ['GODPICK_PAGE17_FULL_REFRESH']='1'

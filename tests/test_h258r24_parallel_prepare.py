@@ -99,12 +99,14 @@ def test_conflicting_prefetch_does_not_partially_modify_target(tmp_path,monkeypa
     with pytest.raises(ValueError,match='immutable'):pref.merge_artifact(target,a,ident=ID,now=now)
     assert not (target/cal).exists() and (target/rel).read_bytes()==before
 
-def test_workflow_moves_only_manual_prepare_outside_existing_writer_group():
+def test_workflow_single_runner_preserves_existing_writer_group():
     import yaml
     root=Path(__file__).resolve().parents[1]
     manual=yaml.safe_load((root/'.github/workflows/godpick_manual_force_v191.yml').read_text())
     central=yaml.safe_load((root/'.github/workflows/godpick_auto_scheduler_v191.yml').read_text())
-    assert 'concurrency' not in manual and 'concurrency' not in manual['jobs']['prepare']
-    assert manual['jobs']['prepare']['permissions']=={'contents':'read'}
-    writer=manual['jobs']['direct'];assert writer['needs']=='prepare' and writer['concurrency']==central['concurrency']
-    steps=[s.get('run','') for s in writer['steps']];assert next(i for i,s in enumerate(steps) if 'prefetch.py merge' in s)<next(i for i,s in enumerate(steps) if 'python godpick_h258r13_direct.py' in s)
+    assert 'concurrency' not in manual and set(manual['jobs'])=={'direct'}
+    writer=manual['jobs']['direct'];assert 'needs' not in writer and writer['concurrency']==central['concurrency']
+    steps=writer['steps'];runs=[s.get('run','') for s in steps]
+    assert sum(s.get('uses','').startswith('actions/setup-python@') for s in steps)==1
+    assert next(i for i,s in enumerate(runs) if 'h258r29_prepare.py' in s)<next(i for i,s in enumerate(runs) if 'python godpick_h258r13_direct.py' in s)
+    assert not any('continue-on-error' in s for s in steps if s.get('id')=='restore')

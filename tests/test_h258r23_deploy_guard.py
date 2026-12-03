@@ -53,4 +53,4 @@ def test_page17_entry_is_direct_and_worker_checks_before_restore():
     page=(g.ROOT/'pages/17_系統健康檢查.py').read_text()
     assert '_r5_render_button(st,{},_r21_labels,_r23_direct_dispatch)' in page
     workflow=(g.ROOT/'.github/workflows/godpick_manual_force_v191.yml').read_text()
-    assert workflow.index('python godpick_h258r23_deploy_guard.py')<workflow.index('python tools/restore_runtime_data_v191.py')<workflow.index('run: python godpick_h258r13_direct.py')
+    assert workflow.index('python godpick_h258r23_deploy_guard.py')<workflow.index('python tools/h258r29_prepare.py')<workflow.index('run: python godpick_h258r13_direct.py')
