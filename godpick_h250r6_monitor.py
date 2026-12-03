@@ -92,15 +92,18 @@ def safe_tracking_message(job,message):
     labels={'IDENTITY_PENDING':'原始身分待證','CALENDAR_GAP':'交易日曆缺口','QUOTE_PENDING':'行情待證','ADJUSTED_PENDING':'還原價待證','DEFERRED':'待分批','CLOSED_PUBLICATION_RESOLVED':'休市推薦已對應','OFFICIAL_MARKET_RESOLVED':'市場已對應','ADJUSTED_NEW_CONFIRMED':'新增還原確認','ADJUSTED_CORROBORATED':'還原已核對','ADJUSTED_PROVIDER_DEFERRED':'還原待查詢','ADJUSTED_COOLDOWN':'還原冷卻','ADJUSTED_ATTEMPT_FAILED':'還原查詢未證','DIAGNOSTICS_CONFIRMED':'診斷已保存','WORK_VERIFIED':'執行已確認','ADJUSTED_RATE_LIMITED':'來源限流','ADJUSTED_ATTEMPTS_CONFIRMED':'還原查詢履歷已保存','ADJUSTED_SYMBOL_CAP':'單輪股票查詢上限','ADJUSTED_SYMBOLS_ATTEMPTED':'實查股票','ADJUSTED_SYMBOLS_DEFERRED':'待查股票','ADJUSTED_HISTORICAL_VERIFIED':'歷史還原已核實（非當日）','ADJUSTED_QUERY_BUDGET_REACHED':'查詢預算已達','ADJUSTED_SHARED_REUSED':'同股證據重用','ADJUSTED_FULL_SCAN':'手動完整查詢模式','MARKET_SCOPE_REVIEW':'市場身分待核紀錄','ADJUSTED_CROSS_MARKET_REVIEW':'跨市場還原待核'}
     labels.update({'ADJUSTED_LEGACY_REPROBED':'舊衝突重新核查','ADJUSTED_ALTERNATE_QUERIES':'第二端點查詢','ADJUSTED_ALTERNATE_VERIFIED':'第二端點核實','STALE_REFERENCE_COHORT':'舊參考價群組隔離'})
     labels.update({'ACTION_REPORT_REQUESTS':'除權息報表查詢','ACTION_REPORTS_VERIFIED':'新核實事件報表','ACTION_SOURCE_PENDING':'事件來源待證','ACTION_WINDOWS_PENDING':'事件月份待核','ACTION_EVENT_CORROBORATED':'事件核對紀錄','ACTION_REVIEW_PENDING':'事件錨點待核','ACTION_INVALID_RECEIPT':'事件回執異常'})
-    result=['H258R28'] if '｜H258R28' in text else ['H258R27'] if '｜H258R27' in text else ['H258R22'] if '｜H258R22' in text else ['H258R19'] if '｜H258R19' in text else ['H258R17'] if '｜H258R17' in text else ['H258R15'] if '｜H258R15' in text else []
+    result=['H258R30'] if '｜H258R30' in text else ['H258R28'] if '｜H258R28' in text else ['H258R27'] if '｜H258R27' in text else ['H258R22'] if '｜H258R22' in text else ['H258R19'] if '｜H258R19' in text else ['H258R17'] if '｜H258R17' in text else ['H258R15'] if '｜H258R15' in text else []
     for pat,label in [(r'08權威 (\d{1,7}) 筆','歷史'),(r'永久確認 (\d{1,7}) 筆','永久確認'),(r'官方補證查詢 (\d{1,7})','官方補證查詢'),(r'核實行情 (\d{1,7})','新增核實行情'),(r'個股月報查詢 (\d{1,7})','個股月報查詢'),(r'月報診斷 (\d{1,7})','月報待核診斷'),(r'市場範圍待核 (\d{1,7})','市場範圍待核行情')]:
         m=re.search(pat,text)
         if m:result.append(label+' '+m.group(1)+' 筆')
     day=re.search(r'官方至 (\d{4}-\d{2}-\d{2})',text)
     if day:result.append('官方至 '+day.group(1))
+    labels['ADJUSTED_EVENT_SCALE_VERIFIED']='事件支持還原已核實'
     for k,label in labels.items():
         m=re.search(r'(?<![A-Z_])'+k+r' (\d{1,7})(?!\d)',text)
         if m:result.append(label+' '+m.group(1))
+    for key,n in re.findall(r'(?<![A-Z_])ACTION_ERROR_([A-Z0-9_]{1,70}) (\d{1,7})(?!\d)',text)[:8]:
+        result.append('事件來源 '+key+' '+n)
     return '｜'.join(result)
 
 
@@ -472,7 +475,7 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_scope=False):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R29｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R30｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
         if full_scope:
             from godpick_h258r21_full_scope import full_plan
             plan=full_plan()

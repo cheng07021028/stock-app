@@ -69,8 +69,10 @@ def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=No
     claim of permanent H117 publication. H134 still needs remote readback.
     """
     state=verified_eod(root,day,now=now)
-    if state.get('status')!='EOD_NOT_VERIFIED' or now.astimezone(TW).time()<time(18,15):
+    if state.get('status')!='EOD_NOT_VERIFIED':
         return state
+    if now.astimezone(TW).time()<time(18,15):
+        return {**state,'recovery_status':'WAIT_FOR_OFFICIAL_EOD_1815'}
     from godpick_h117_official_market_closure import fetch_sources,resolve_freshness,persist_official_daily
     try:
         fetched=fetch_sources(timeout=8,attempts=1)

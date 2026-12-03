@@ -93,6 +93,8 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     r22=full and cfg.get('h258r22_reprobe') is True
     r27=cfg.get('h258r27_evidence') is True
     action_index=cfg.get('_h258r28_index')
+    r30=cfg.get('h258r30_reconcile') is True
+    from godpick_h258r30_reconcile import delta as event_delta, VERSION as EVENT_SCALE
     from godpick_h258r28_actions import review as action_review
     if fallback_fetch is None and fetch is None and r22:
         fallback_fetch=lambda *args:r.fetch_adjusted(*args,host='query2.finance.yahoo.com')
@@ -179,13 +181,18 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         old_review=old.get('raw_endpoint_review')
         old_review=old_review if isinstance(old_review,dict) else {}
         if (r22 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and
-                prior_doc.get('probe_revision') not in ('R22','R27') and
+                prior_doc.get('probe_revision') not in ('R22','R27','R30') and
                 not all(isinstance(old_review.get(k),dict) and
                         'official_close' in old_review[k] and
                         'provider_raw' in old_review[k] for k in ('start','end'))):
             migration.add(rid)
-        if r27 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and prior_doc.get('probe_revision')!='R27':
+        if r27 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and prior_doc.get('probe_revision') not in ('R27','R30'):
             migration.add(rid)
+        if r30 and prev and prev[1] in ('OFFICIAL_RAW_MISMATCH','ACTION_RECEIPT_UNVERIFIED'):
+            # Reprobe on the new verified session or once when new event proof is available.
+            event_ready=diag.get('corporate_action_review',{}).get('status')=='ACTION_EVENT_CORROBORATED'
+            if (isinstance(prev[2],str) and prev[2]<a.latest) or (event_ready and prior_doc.get('probe_revision')!='R30'):
+                migration.add(rid)
         groups[('TWSE',eid[2]) if r27 and cross_transfer(eid,a.latest) else eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
@@ -228,7 +235,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     def check(row,eid,provider):
         if r27 and cross_transfer(eid,a.latest):return scaled_delta(row,a,eid,provider)
         delta,reason=r.adjusted_delta(row,a,eid,provider)
-        if r27 and reason=='OFFICIAL_RAW_MISMATCH':return scaled_delta(row,a,eid,provider)
+        if r27 and reason=='OFFICIAL_RAW_MISMATCH':
+            delta,reason=scaled_delta(row,a,eid,provider)
+            if not delta and r30 and action_index is not None:
+                delta,reason=event_delta(row,a,eid,provider,action_index)
         return delta,reason
 
     def probe(key, due, deadline):
@@ -301,7 +311,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 if not delta:continue
                 stats['ADJUSTED_SHARED_REUSED']+=1
                 stats['ADJUSTED_COOLDOWN']-=1
-            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R27' if r27 else 'R22'} if r22 or r27 else {})})
+            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R30' if r30 else 'R27' if r27 else 'R22'} if r22 or r27 else {})})
             if rid in migration:stats['ADJUSTED_LEGACY_REPROBED']+=1
             metadata.setdefault(rid,{})[ATTEMPT]=attempt
             if delta:
@@ -310,6 +320,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 elif r.text(row.get(MAP)):changes[rid][MAP]=''
                 stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None);diag.pop('alternate_endpoint_review',None);diag.pop('alternate_attempt_reason',None)
                 if r.parse(delta.get(r.ADJ_PROOF)).get('version')==NORMALIZED:stats['ADJUSTED_CONSTANT_SCALE_VERIFIED']+=1
+                if r.parse(delta.get(r.ADJ_PROOF)).get('version')==EVENT_SCALE:stats['ADJUSTED_EVENT_SCALE_VERIFIED']+=1
             else:
                 stats['ADJUSTED_ATTEMPT_FAILED']+=1;diag['adjusted']=reason;diag['previous_attempt_reason']=reason;gaps[reason]+=1
                 if reason=='OFFICIAL_RAW_MISMATCH' and provider is not None:diag['raw_endpoint_review']=endpoint_review(a,eid,provider)

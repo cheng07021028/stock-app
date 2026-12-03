@@ -95,7 +95,11 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
                 v=receipt(ar._get(http,URLS[m],params,8),m,start,end,now);path=base/(v['sha256']+'.json.gz')
                 if not path.exists():ar._write(path,v)
                 docs.append(verify_receipt(path,now));covered=True;stats['ACTION_REPORTS_VERIFIED']+=1
-            except Exception:stats['ACTION_SOURCE_PENDING']+=1
+            except Exception as exc:
+                stats['ACTION_SOURCE_PENDING']+=1
+                reason=str(exc).replace('HTTP ','HTTP_')
+                reason=reason if re.fullmatch(r'(?:ACTION_[A-Z_]+|HTTP_[0-9]{3})',reason) else type(exc).__name__.upper()
+                if re.fullmatch(r'[A-Z0-9_]{1,70}',reason):stats['ACTION_ERROR_'+reason]+=1
         if not covered:stats['ACTION_WINDOWS_PENDING']+=1
         for v in docs:
             sha=ar._seal(v)['sha256']

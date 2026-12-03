@@ -4473,6 +4473,8 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         archive_map, archive_status = official_backup(now=_tw_now())
     except Exception:
         archive_map, archive_status = {}, "OFFICIAL_BACKUP_UNAVAILABLE"
+    r30_fresh_map = None
+    r30_stale_recovered = 0
     batches = 0
     issue_samples: list[dict[str, str]] = []
     today_text = _tw_today().isoformat()
@@ -4509,6 +4511,20 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
             old_latest = _safe_float(payload.get("最新價"))
             old_quote_date = _normalize_quote_date_v176(payload.get("最新價資料日期"))
             rec_date = _normalize_quote_date_v176(payload.get("推薦日期"))
+            if old_quote_date and quote_date < old_quote_date and old_quote_date == today_text:
+                # A stale H190 cutoff backup must not prevent a fresh official daily lookup.
+                if r30_fresh_map is None:
+                    try:
+                        r30_fresh_map, _ = _official_latest_market_snapshot_v179(today_text)
+                    except Exception:
+                        r30_fresh_map = {}
+                from godpick_h258r30_quote import same_day_official
+                fresh = same_day_official((r30_fresh_map or {}).get(code), today_text, _safe_str(payload.get("市場別")))
+                if fresh and not quote_rejection(fresh[0], fresh[3], fresh[4], old_quote_date,
+                        _normalize_quote_time_v176(payload.get("最新價資料時間")), rec_date, today_text,
+                        now_time=_tw_now().strftime("%H:%M:%S")):
+                    latest, used_market, price_src, quote_date, quote_time = fresh
+                    r30_stale_recovered += 1
             source_key = _safe_str(price_src) or "UNKNOWN"
             source_counts[source_key] = source_counts.get(source_key, 0) + 1
 
@@ -4607,6 +4623,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         "stale_time": stale_time,
         "future_quote": future_quote,
         "archive_fallback": archive_fallback,
+        "r30_stale_recovered": r30_stale_recovered,
         "archive_status": archive_status,
         "unique_quote_queries": len(quote_cache),
         "accepted_sources": accepted_sources,
@@ -6463,6 +6480,19 @@ def main():
                     except Exception as _v188_e:
                         st.error(f"V188真相更新失敗：{_v188_e}")
 
+    # Read-only display; independently revalidate the original archive before showing a valuation.
+    with st.expander("H258-R30｜股份轉換與歷史行情例外", expanded=False):
+        try:
+            from godpick_h258r30_quote import lifecycle_rows
+            st.caption("舊代號最後成交價保留；新代號估值獨立列示，不計已成交績效、不覆蓋歷史價格。")
+            if st.button("核實股份轉換估值", key=_k("r30_lifecycle_verify")):
+                _r30_lifecycle = lifecycle_rows(_get_state_df())
+                if _r30_lifecycle:
+                    st.dataframe(pd.DataFrame(_r30_lifecycle), use_container_width=True, hide_index=True)
+                else:
+                    st.caption("本機沒有可獨立核實的股份轉換紀錄。")
+        except Exception:
+            st.warning("股份轉換證據尚未核實；原價及原始推薦紀錄保留。")
     top_cols = st.columns([1.1, 1.1, 1.1, 1.1, 1.2, 1.4, 2.0])
     with top_cols[0]:
         if st.button("🔄 重新載入", use_container_width=True):

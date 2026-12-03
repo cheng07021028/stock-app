@@ -83,7 +83,7 @@ def load_archive(root=ROOT,now=None):
     c=load_calendar(root,now)
     if not c.days or {m:set(v) for m,v in cal.items()}!=c.cal:raise ValueError('H190_CALENDAR_PENDING')
     if ar._archive_manifest(path)[1]!=sig:raise ValueError('H190_ARCHIVE_CHANGED')
-    a=Archive(c,index,markets);_ARCHIVE=(cache_key,time.monotonic(),a);return a
+    a=Archive(c,index,markets);a.project_root=root;_ARCHIVE=(cache_key,time.monotonic(),a);return a
 
 
 def current_delta(r,a,ident):
@@ -302,6 +302,8 @@ def adjusted_proof_valid(r,a,ident,*,asof=None):
     p=parse(r.get(ADJ_PROOF));_,m,c,d=ident;q=a.quotes.get((m,c),{});base=a.base(r,ident)
     from godpick_h258r27_evidence import NORMALIZED, scaled_valid
     if p.get('version')==NORMALIZED:return scaled_valid(r,a,ident,p,day)
+    from godpick_h258r30_reconcile import VERSION as EVENT_SCALE, valid as event_valid
+    if p.get('version')==EVENT_SCALE:return event_valid(r,a,ident,p,day)
     if cross_transfer(ident,day):return False
     try:
         if day<d or p.get('version')!=ADJ_VERSION or tuple(p['identity'])!=ident or p['day']!=day or p['base']!=base:return False
@@ -587,6 +589,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             if cfg.get('h258r22_reprobe'):marker='｜H258R22'+marker
             if cfg.get('h258r27_evidence'):marker='｜H258R27'+marker
             if cfg.get('h258r28_actions'):marker='｜H258R28'+marker
+            if cfg.get('h258r30_reconcile'):marker='｜H258R30'+marker
             if kind==TASKS[0]:marker+=f" 查詢上限 {stats.get('ADJUSTED_SYMBOL_CAP',0)}／實查 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／待查股票 {stats.get('ADJUSTED_SYMBOLS_DEFERRED',0)}"
             if gap_recovery is not None:
                 details['official_gap_recovery']=gap_recovery
@@ -623,7 +626,7 @@ def install_handlers(module):
     if not all(callable(mapping.get(k)) for k in TASKS):raise RuntimeError('R7 central task contract mismatch')
     def bind(k):
         def call(cfg=None):
-            opts=dict(cfg or {},h258r27_evidence=True,h258r28_actions=True)
+            opts=dict(cfg or {},h258r27_evidence=True,h258r28_actions=True,h258r30_reconcile=True)
             opts.setdefault('h258r17_gap_review',True)
             return task(k,opts,r10=True)
         call.__name__='h250r7_'+k

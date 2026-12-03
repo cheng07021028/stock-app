@@ -158,7 +158,9 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8):
                 verify_receipt(path,now)
                 for d,x in v['rows'].items():values[d].add(tuple(x));digests[d].add(v['sha256'])
             except Exception as exc:
-                failure=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r'ESB_[A-Z_]+',str(exc)) else 'ESB_SOURCE_PENDING'
+                reason=str(exc).replace('HTTP ','HTTP_')
+                failure=reason if re.fullmatch(r'ESB_[A-Z_]+',reason) else 'ESB_'+reason if re.fullmatch(r'HTTP_[0-9]{3}',reason) else 'ESB_SOURCE_'+type(exc).__name__.upper()
+                if not re.fullmatch(r'ESB_[A-Z0-9_]{1,70}',failure):failure='ESB_SOURCE_PENDING'
         for d in sorted(days):
             k=('TPEX',d,c);v={'market':'TPEX','code':c,'day':d}
             if len(values[d])==1:

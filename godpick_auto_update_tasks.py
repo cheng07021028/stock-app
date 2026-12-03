@@ -812,6 +812,8 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 msg += "｜H138週末休市：無當日官方盤後可封存（掃描與封存分開；不冒充已確認）"
             else:
                 msg += "｜H138主管決策遠端封存尚未確認（與Page07掃描成功分開）"
+                if result["h138_auto_seal"].get("recovery_status")=="WAIT_FOR_OFFICIAL_EOD_1815":
+                    msg += "｜正式盤後資料核實時間18:15（台灣），本輪尚未到門檻；不計正式封存"
                 seal=result["h138_auto_seal"]
                 # Only internal status identifiers; no token, path or arbitrary exception text.
                 import re
