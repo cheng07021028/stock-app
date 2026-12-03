@@ -1,4 +1,4 @@
-name: GodPick H258-R22 Direct Manual Full Refresh
+name: GodPick H258-R23 Direct Manual Full Refresh
 run-name: "Direct | force_enabled_jobs | ${{ inputs.request_id }}"
 on:
   workflow_dispatch:
@@ -42,6 +42,8 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
+      - name: Verify consistent manual release before restoring or claiming
+        run: python godpick_h258r23_deploy_guard.py
       - run: pip install -r requirements.txt
       - name: Restore business data (manual full scope independent of scheduler settings)
         id: restore
