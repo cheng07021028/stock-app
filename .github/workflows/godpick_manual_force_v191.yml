@@ -1,4 +1,4 @@
-name: GodPick H258-R25 Direct Manual Full Refresh
+name: GodPick H258-R26 Direct Manual Full Refresh
 run-name: "Direct | force_enabled_jobs | ${{ inputs.request_id }}"
 on:
   workflow_dispatch:
