@@ -6,7 +6,7 @@ import hashlib
 import inspect
 import json
 
-VERSION='V191-H258-R24'
+VERSION='V191-H258-R25'
 ROOT=Path(__file__).resolve().parent
 # Include the full launch chain, not data or user settings. Other release files
 # can be checked separately using the existing complete manifest verifier.
@@ -20,6 +20,8 @@ REQUIRED=frozenset({
     'godpick_h250r7_tracking.py','godpick_h250r10_recovery.py',
     'tools/h258r22_publish_archive.py','tools/h258r24_prefetch.py',
     'godpick_h258r24_activity.py','godpick_h258_calendar.py',
+    'godpick_h258r8_credentials.py','godpick_h162_github_auth_diagnostic.py',
+    'runtime_branch_bootstrap.py','godpick_headless_page_loader.py',
     '.github/workflows/godpick_auto_scheduler_v191.yml',
 })
 

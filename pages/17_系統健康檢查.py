@@ -193,10 +193,10 @@ try:
     from godpick_h250r5_manual import render_button as _r5_render_button
     from godpick_auto_scheduler import JOB_LABELS as _r21_labels
     from godpick_h258r13_direct import dispatch as _r23_direct_dispatch
-    with st.expander("🚀 H258-R24｜獨立人工一鍵更新全部14項",expanded=True):
+    with st.expander("🚀 H258-R25｜獨立人工一鍵更新全部14項",expanded=True):
         _r5_render_button(st,{},_r21_labels,_r23_direct_dispatch)
 except Exception as _r21_exc:
-    st.error("R24人工更新入口異常："+type(_r21_exc).__name__)
+    st.error("R25人工更新入口異常："+type(_r21_exc).__name__)
 if callable(load_auto_scheduler_settings):
     _auto_cfg = load_auto_scheduler_settings(refresh_remote=True)
     _auto_status = load_auto_scheduler_status(refresh_remote=True) if callable(load_auto_scheduler_status) else {}

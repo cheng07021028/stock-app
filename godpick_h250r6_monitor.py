@@ -248,6 +248,7 @@ def preclaim_snapshot(st,api,request_id):
 def progress_text(m,receipt,queue_state):
     total=len(m['plan']);done=m['finished']
     if not receipt:return f'尚未派工｜0 / {total} 項（設定預覽）'
+    if receipt.get('not_started'):return f'未派工｜0 / {total} 項（本次未啟動）'
     if m['origin']=='設定預覽':return f'0 / {total} 項已確認返回（設定預覽；實際計畫待 Worker）'
     return f'{done} / {total} 項已返回結果（{done/max(1,total):.1%}；非全部成功）'
 
@@ -327,8 +328,41 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
         except (TypeError,ValueError):pass
     return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'state':state,'batch':batch,'updated':updated}
 
+def credential_config(st, *, retry=False):
+    # Same resolver as H162, against the actual page's live Secrets object.
+    # Re-resolve on every explicit action; never persist the token in UI state.
+    from godpick_h162_github_auth_diagnostic import resolve_config
+    return resolve_config(st=st, retry=retry)
+
+
 def credentials(st):
-    return (str(_r8_setting('GITHUB_TOKEN', '', st=st) or '').strip(),str(_r8_setting('GITHUB_REPO_OWNER', 'cheng07021028', st=st) or '').strip(),str(_r8_setting('GITHUB_REPO_NAME', 'stock-app', st=st) or '').strip())
+    cfg=credential_config(st)
+    return cfg['token'],cfg['owner'],cfg['repo']
+
+
+def dispatch_credentials(st):
+    cfg=credential_config(st,retry=True)
+    state=cfg.get('state','UNKNOWN')
+    attempts=int(cfg.get('read_attempts',1))
+    summary=f'憑證狀態 {state}｜本次讀取 {attempts} 次'
+    if not cfg.get('token'):
+        from godpick_h258r8_credentials import diagnostic_message
+        return cfg,summary,diagnostic_message(state)
+    if not part(cfg.get('owner')) or not part(cfg.get('repo')):
+        return cfg,summary,'儲存庫名稱格式異常；請核對 H162。'
+    if cfg.get('code_branch')!='main':
+        return cfg,summary,'程式分支不是 main；未送出 Actions。'
+    if cfg.get('branch')!='runtime-data':
+        return cfg,summary,'資料分支不是 runtime-data；為保護權威資料，未派工。'
+    return cfg,summary,''
+
+
+def mark_local_failure(st, message, summary):
+    # No request ID was created; this is a known local failure, not uncertainty.
+    st.session_state['_r5_receipt']={'ok':False,'not_started':True,'uncertain':False,
+        'manual_job':MODE,'message':message,'auth_check':summary,'local_preflight':True}
+    clear_poll(st)
+
 
 def get_snapshot(st,api,run,*,queue_owner=None):
     cache=st.session_state.get('_r6_poll') or {}; t=time.monotonic()
@@ -404,7 +438,7 @@ def clear_poll(st):
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_scope=False):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R24｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R25｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
         if full_scope:
             from godpick_h258r21_full_scope import full_plan
             plan=full_plan()
@@ -478,10 +512,12 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
             st.info('正在受理手動強制更新：核對專用工作流程及建立永久派工，尚未開始業務更新。')
             st.progress(0.,text=f'派工中｜0 / {len(plan)} 項已返回')
             try:
-                branch=str(_r8_setting('GITHUB_CODE_BRANCH', 'main', st=st) or 'main').strip()
-                if branch!='main':raise ValueError('nonmain')
-                if not token or not part(owner) or not part(repo):
-                    st.error('未派工：目前APP缺少有效GitHub憑證或儲存庫設定。請看H162診斷；未啟動任何工作。');return
+                cfg,auth_check,reason=dispatch_credentials(st)
+                if reason:
+                    message='未派工：'+reason+'；'+auth_check+'；未啟動任何工作。'
+                    mark_local_failure(st,message,auth_check);st.error(message);st.rerun();return
+                token,owner,repo,branch=(cfg[k] for k in ('token','owner','repo','code_branch'))
+                st.caption('本次派工憑證核對：'+auth_check)
                 if full_scope:active,msg='', ''
                 else:active,msg=active_manual(token=token,owner=owner,repo=repo)
                 if active is None:st.warning('未派送：'+msg);return
@@ -489,7 +525,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                 else:
                     details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details,**({'full_scope':True,'coalesce_pending':not explicit_new} if full_scope else {}))
                     # Any ambiguous response is held until user confirms Actions; never auto-resend.
-                    st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),**details}
+                    st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),'auth_check':auth_check,**details}
                     if not ok:st.session_state['_r5_receipt']['uncertain']=not bool(details.get('not_started'));st.error(str(msg))
                     else:st.info('已加入同一等待批次；沒有新增 Run。' if details.get('coalesced') else '永久派工已受理；專用 Run 啟動狀態請看本次回執。')
                 clear_poll(st)
@@ -506,6 +542,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
             clear_poll(st);st.rerun()
         if receipt:
             st.caption('本次派送：'+str(receipt.get('message') or '待核對')[:500])
+            if receipt.get('auth_check'):st.caption('本次派工憑證核對：'+str(receipt['auth_check'])[:150])
         if request_id:
             st.caption('永久派工 ID：'+request_id)
             if discovery_msg:st.caption('專用 Run 定位：'+discovery_msg)
@@ -529,7 +566,12 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                         if st.button('重新送出同一尚未認領派工（不新增批次）',key='h258r13_resubmit',disabled=bool(snap.get('status') in ACTIVE or ((number(probe) or probe is None) and not (full_scope and snap.get('available') and snap.get('status')=='completed')))):
                             from godpick_h258r13_direct import submit
                             from godpick_h249_queue import Store
-                            ok,msg,details=submit(Store(token,owner,repo),request_id);st.session_state['_r5_receipt']={**receipt,**details,'message':msg};st.info(msg);clear_poll(st);st.rerun()
+                            cfg,auth_check,reason=dispatch_credentials(st)
+                            if reason:
+                                st.error('未重新送出：'+reason+'；'+auth_check);return
+                            if (cfg['owner'],cfg['repo'])!=(owner,repo):
+                                st.error('儲存庫已變更，請重新核對原永久派工。');return
+                            ok,msg,details=submit(Store(cfg['token'],owner,repo),request_id);st.session_state['_r5_receipt']={**receipt,**details,'message':msg};st.info(msg);clear_poll(st);st.rerun()
                     else:st.info('舊版人工派工：等待原中央 Worker；不會中斷正在寫入的批次。')
                 if direct_request and queue_state in ('CLAIMED','REVIEW_REQUIRED','EXECUTION_RECORDED') and m['state']=='completed':
                     st.warning(('本次專用 Run 已結束；舊回執仍待查核，但不阻擋新的固定14項派工。' if full_scope else '本次專用 Run 已結束；仍有未驗收的永久派工鎖。')+'已開始但未返回的工作可能有部分寫入，不會自動重跑。')
@@ -597,7 +639,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                 except (ValueError,TypeError,NameError):pass
         else:
             if request_id:st.caption('等待永久佇列認領或核對回執，不使用其他批次代替。')
-            elif receipt.get('not_started'):st.error('本次尚未派工：請依上方版本診斷修復後重新按下按鈕。')
+            elif receipt.get('not_started'):st.error('本次尚未派工：請依本次憑證或版本診斷修復後重新按下按鈕。')
             elif receipt.get('ok') or receipt.get('uncertain'):st.warning('派送狀態未取得確切Run ID；請查Actions，不會以其他批次冒充本次。')
             else:
                 st.caption('目前未選取人工批次。')

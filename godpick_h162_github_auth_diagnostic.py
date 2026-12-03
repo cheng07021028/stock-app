@@ -24,14 +24,15 @@ _TIMEOUT = (3, 12)
 
 
 def resolve_config(*, secrets: Mapping | None = None, environ: Mapping | None = None,
-                   retry=False) -> dict[str, Any]:
+                   retry=False, st=None) -> dict[str, Any]:
     from godpick_h258r8_credentials import resolve_token, resolve_token_for_probe, setting, inspect_secret_structure
     resolver = resolve_token_for_probe if retry else resolve_token
-    auth = resolver(secrets=secrets, environ=environ)
+    auth = resolver(secrets=secrets, environ=environ, st=st)
     def get(name, default=""):
-        return setting(name, default, secrets=secrets, environ=environ)
+        return setting(name, default, secrets=secrets, environ=environ, st=st)
     return {**auth,
-            "structure": inspect_secret_structure(secrets) if not auth["token"] else {},
+            "structure": inspect_secret_structure(secrets, st=st) if not auth["token"] else {},
+            "code_branch": get("GITHUB_CODE_BRANCH", "main"),
             "owner": get("GITHUB_REPO_OWNER", "cheng07021028"),
             "repo": get("GITHUB_REPO_NAME", "stock-app"),
             "branch": get("GITHUB_RUNTIME_DATA_BRANCH") or get("GITHUB_REPO_BRANCH", "runtime-data")}
