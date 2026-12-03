@@ -7,8 +7,10 @@ from __future__ import annotations
 import os
 import re
 import time
+import sys
+from types import ModuleType
 
-VERSION = "V191-H258-R20"
+VERSION = "V191-H258-R31"
 
 _MISSING = object()
 
@@ -32,6 +34,14 @@ def _read(source, key):
 
 def _secrets(st=None):
     try:
+        # A long-lived persistence service may retain a temporary headless
+        # module, or an old Streamlit module after a reload. Prefer the actual
+        # live module only for production module references, never override
+        # explicitly injected mapping/test objects or cache credential values.
+        live = sys.modules.get("streamlit")
+        if (isinstance(live, ModuleType) and not vars(live).get("_stock_app_headless_shim", False)
+                and (st is None or isinstance(st, ModuleType) and st.__name__ == "streamlit")):
+            st = live
         if st is None:
             import streamlit as st
         return st.secrets, False

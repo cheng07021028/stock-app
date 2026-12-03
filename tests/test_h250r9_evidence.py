@@ -68,7 +68,8 @@ class Evidence(unittest.TestCase):
         root=Path(__file__).resolve().parents[1];p8=(root/'pages/8_股神推薦紀錄.py').read_text();p10=(root/'pages/10_推薦清單.py').read_text()
         self.assertIn('NORMALIZED_RECORD_CACHE_VERSION_V165 = "v178_integrity_r9_',p8);self.assertIn('官方原價核實統計',p8);self.assertIn('官方原價核實統計',p10)
         self.assertIn('drop_duplicates(subset=["_merge_key"], keep="first")',p10);self.assertIn('publication_dates(work["推薦日期"])',p10)
-        for k in r.TASKS:self.assertIn(f'dispatch_one(st, "{k}")',p10)
+        for k in r.TASKS:self.assertIn(f'render_run(st, "{k}")',p10)
+        self.assertNotIn("dispatch_one(st",p10)
     def test_legacy_merge_preserves_proof(self):
         if 'streamlit' not in sys.modules:sys.modules['streamlit']=types.SimpleNamespace(secrets={})
         import godpick_h241_github_records as h

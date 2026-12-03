@@ -722,7 +722,9 @@ def _github_raw_bytes(path_name: str, timeout: int = 120) -> tuple[bytes | None,
 def read_github_json(path_name: str, default: Any) -> tuple[Any, str]:
     cfg = github_config()
     if not cfg["token"]:
-        return copy.deepcopy(default), "未設定 GITHUB_TOKEN"
+        from godpick_h258r8_credentials import resolve_token, diagnostic_message
+        auth = resolve_token(st=st)
+        return copy.deepcopy(default), "GitHub 憑證未核實｜" + auth["state"] + "｜" + diagnostic_message(auth["state"])
     # >>> V191_H127_RECORDS_SHARD_AUTHORITY
     # The remote state is the publication pointer; a failed/incomplete shard
     # set must not be replaced with an older legacy JSON as if it were current.

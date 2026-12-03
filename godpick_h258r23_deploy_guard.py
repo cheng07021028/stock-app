@@ -29,6 +29,7 @@ REQUIRED=frozenset({
     'tools/h137_ops_audit.py','tools/h258r29_prepare.py',
     'godpick_h258r30_reconcile.py','godpick_h258r30_quote.py',
     'tools/h195_daily_command.py','.github/workflows/h195_daily_command.yml',
+    'pages/10_推薦清單.py','godpick_h258r31_page10.py','godpick_persistence_service.py',
 })
 
 def check_release(root=ROOT, *, enqueue=None):

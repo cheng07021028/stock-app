@@ -2914,29 +2914,35 @@ def main():
     if _k("last_sync_msgs") not in st.session_state:
         st.session_state[_k("last_sync_msgs")] = []
 
+    from godpick_h258r31_page10 import render_run, render_receipt
+    _r31_reload = bool(st.session_state.pop("_h258r31_page10_reload", False))
     with st.sidebar:
         st.subheader("操作區")
         reload_btn = st.button("重新讀取推薦清單", use_container_width=True, type="primary")
-        if reload_btn:
-            _load_records_cached(force=True)
-        df = _load_records_cached(force=False)
-        from godpick_h250r9_evidence import dispatch_one
-        st.caption("R9：手動追蹤由中央 Worker 單項執行，沿用已保存排程工作選項；不重跑07、不改寫本輪快照。")
+        df = _load_records_cached(force=bool(reload_btn or _r31_reload))
+        st.caption("H258-R31：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
         if st.button("🧮 更新推薦後績效", use_container_width=True):
-            dispatch_one(st, "recommend_list_performance")
+            render_run(st, "recommend_list_performance")
         if st.button("📅 正式N日績效回補", use_container_width=True):
-            dispatch_one(st, "recommend_list_n_day")
+            render_run(st, "recommend_list_n_day")
         if st.button("🎯 更新隔日命中追蹤", use_container_width=True):
-            dispatch_one(st, "recommend_list_hits")
-        _r9_receipt = st.session_state.get('_r9_page10_dispatch', {})
-        if str(_r9_receipt.get('run_id','')).isdigit():
-            st.caption("最近單項派送 Run " + str(_r9_receipt['run_id']) + "；完成狀態請至17查核。")
+            render_run(st, "recommend_list_hits")
+        render_receipt(st)
         load_msg = _safe_str(st.session_state.get(_k("load_msg"), ""))
         if load_msg:
             st.caption(load_msg)
         st.caption(f"最近載入時間：{_safe_str(st.session_state.get(_k('loaded_at'), ''))}")
 
     df = _load_records_cached(force=False)
+    try:
+        from godpick_persistence_service import records_authority_verification_h240
+        _r31_authority = records_authority_verification_h240()
+        if _r31_authority.get("status") != "VERIFIED":
+            st.error("H258-R31｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
+        else:
+            st.caption(f"H258-R31｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
+    except Exception:
+        st.warning("H258-R31｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
 
     if df.empty:
         render_pro_section("推薦清單資料")
@@ -2950,6 +2956,13 @@ def main():
     min_d = rec_dates.min().date() if not rec_dates.empty else (date.today() - timedelta(days=30))
     max_d = rec_dates.max().date() if not rec_dates.empty else date.today()
 
+    # A refresh after a stale fallback must not keep the obsolete default end date.
+    old_bounds = st.session_state.get(_k("r31_date_bounds"))
+    if old_bounds and isinstance(old_bounds, (tuple, list)) and len(old_bounds)==2:
+        for key, previous, current in ((_k("start_date"),old_bounds[0],min_d),(_k("end_date"),old_bounds[1],max_d)):
+            if st.session_state.get(key)==previous and previous!=current:
+                st.session_state[key]=current
+    st.session_state[_k("r31_date_bounds")]=(min_d,max_d)
     c1, c2, c3, c4, c5 = st.columns([1.1, 1.1, 1.1, 1.1, 1.4])
     with c1:
         start_date = st.date_input("開始日期", value=min_d, key=_k("start_date"))
@@ -2993,7 +3006,6 @@ def main():
     _render_v50_performance_tracker(filtered_df, "V50 推薦後績效追蹤總控｜10_推薦清單")
 
     # H250-R9: distinguish missing proof from not-yet-mature periods.
-    from godpick_h250r9_evidence import dispatch_one
     _r9_history = df[df["資料來源"].astype(str)=="股神推薦紀錄"] if "資料來源" in df else df
     _r9_proof = verified_frame(_r9_history)
     _r9_undated = _r9_history[publication_dates(_r9_history["推薦日期"]).isna()]
@@ -3011,12 +3023,12 @@ def main():
     b1,b2,b3=st.columns([1.2,1.2,2])
     with b1:
         if st.button("📅 正式N日績效回補",key=_k("formal_backfill_main_v99"),use_container_width=True,type="primary"):
-            dispatch_one(st,"recommend_list_n_day")
+            render_run(st,"recommend_list_n_day")
     with b2:
         if st.button("🔁 強制重新檢查正式績效",key=_k("formal_backfill_force_main_v99"),use_container_width=True):
-            dispatch_one(st,"recommend_list_n_day")
+            render_run(st,"recommend_list_n_day")
     with b3:
-        st.caption("中央單項驗證：重算可核實期間，不重跑股神推薦；派送成功不等於永久保存成功。")
+        st.caption("H258-R31 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
 
 
     render_pro_section("推薦清單明細")

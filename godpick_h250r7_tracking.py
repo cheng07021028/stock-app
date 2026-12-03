@@ -435,12 +435,20 @@ def exact_commit(rows,patch,sig,h,p):
 # recommendation identities, no mutation of existing H190 bars or references.
 _R15_RECOVERY_DONE=set()
 _R17_REVIEWS={}
-def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
+_R31_RECOVERY_AT={}
+def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False):
     from godpick_h250r10_recovery import live_gap_items, GAP_FIELDS
     from tools.h250r10_gap_repair import recover,monthly_review
     key=(str(Path(root).resolve()),a.latest)
-    if key in _R15_RECOVERY_DONE:return a,{'status':'ALREADY_CHECKED','requests':0,'verified':0}
-    _R15_RECOVERY_DONE.add(key)
+    if local_manual:
+        # Streamlit is long-lived; do not permanently block manual repair after
+        # one run per trading day. Preserve per-source cooldowns and reuse reviews.
+        now=time.monotonic()
+        if now-_R31_RECOVERY_AT.get(key,-1e20)<600:return a,{'status':'COOLDOWN','requests':0,'verified':0}
+        _R31_RECOVERY_AT.clear();_R31_RECOVERY_AT[key]=now
+    else:
+        if key in _R15_RECOVERY_DONE:return a,{'status':'ALREADY_CHECKED','requests':0,'verified':0}
+        _R15_RECOVERY_DONE.add(key)
     try:
         items=live_gap_items(rows,a)
         if not items:return a,{'status':'NO_QUOTE_GAPS','requests':0,'verified':0}
@@ -508,7 +516,14 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
     """Return scheduler contract. No source list/snapshot writes, no Page07 rerun."""
     from godpick_auto_update_tasks import _report
     t=time.perf_counter();cfg=dict(cfg or {});title={TASKS[0]:'推薦後績效',TASKS[1]:'正式N日績效',TASKS[2]:'隔日命中追蹤'}[kind]
+    local_manual = r10 and cfg.get('_h258r31_page_local') is True
+    progress = cfg.get('_h258r31_progress') if local_manual else None
+    def phase(n, label):
+        if callable(progress):
+            try: progress(n, label)
+            except Exception: pass
     try:
+        phase(8, '讀取 GitHub 現行權威與完整分片')
         import godpick_h241_github_records as h
         import godpick_persistence_service as p
         gate=getattr(h,'write_gate',None)
@@ -526,6 +541,13 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0,'local_id_review':diagnosis},started=t)
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
         recovery=None
+        phase(25, '核對官方交易日與行情庫')
+        if local_manual:
+            from godpick_h258_calendar import refresh
+            try:
+                recovery=refresh(root, timeout=10, parallel_markets=True)
+            except Exception as exc:
+                recovery={'refresh':'SOURCE_PENDING','errors':{'refresh':type(exc).__name__}}
         try:
             a=load_archive(root)
         except ValueError as exc:
@@ -544,17 +566,19 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 if retry_reason not in ('H190_CALENDAR_STALE','H190_CALENDAR_PENDING','H190_CALENDAR_MONTH_UNFINALIZED','H190_TODAY_CALENDAR_NOT_CONFIRMED') and not (retry_reason.startswith('H190_ARCHIVE_ERROR') and 'past month not finalized' in retry_reason and 'digest mismatch' not in retry_reason):raise
                 return _report(False,title+'｜H258_CALENDAR_REFRESH_PENDING｜'+str(retry_exc)[:180]+'｜'+str(recovery.get('refresh',''))+'｜補證錯誤 '+str(recovery.get('errors',{}))[:240]+'；未確認不算成功',details={'outcome':'CALENDAR_PENDING','confirmed':0,'calendar_recovery':recovery},started=t)
         gap_recovery=None
-        if r10 and os.getenv('GITHUB_ACTIONS')=='true' and cfg.get('official_gap_preflight',True):
+        if r10 and (os.getenv('GITHUB_ACTIONS')=='true' or local_manual) and cfg.get('official_gap_preflight',True):
+            phase(40, '依官方來源補證行情缺口（有時間與冷卻限制）')
             extended=cfg.get('h258r17_gap_review') is True
             gap_recovery_budget=max(1,min(int(cfg.get('official_gap_days',4)),12 if extended else 8))
             if extended:
-                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True)
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True,**({'local_manual':True} if local_manual else {}))
                 cfg['_h258r17_source_reviews']=_R17_REVIEWS.get((str(Path(root).resolve()),a.latest),{})
             else:
-                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget)
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,**({'local_manual':True} if local_manual else {}))
         if r10 and kind==TASKS[0] and cfg.get('h258r28_actions'):
             from godpick_h258r28_actions import collect
-            cfg['_h258r28_index'],cfg['_h258r28_stats']=collect(rows,a,root,live=os.getenv('GITHUB_ACTIONS')=='true',budget=12)
+            cfg['_h258r28_index'],cfg['_h258r28_stats']=collect(rows,a,root,live=os.getenv('GITHUB_ACTIONS')=='true' or local_manual,budget=4 if local_manual else 12)
+        phase(60, '計算本項績效與逐筆證據；不重跑推薦')
         limit=archive_limit(cfg,kind)
         if r10:
             from godpick_h250r10_recovery import plan as plan_r10, FIELDS
@@ -562,6 +586,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         else:
             patches,stats,gaps=build_extended_plan(rows,a,kind,limit,cfg)
         pending=sum(stats.get(k,0) for k in ('IDENTITY_PENDING','CALENDAR_GAP','QUOTE_PENDING','BASE_PENDING','PLAN_PENDING','ADJUSTED_PENDING','DEFERRED'))
+        phase(82, '核對權威版本、精確 ID 與 GitHub 永久保存')
         report=exact_commit(rows,patches,sig,h,p)
         ok=not patches or bool(report and report.local_ok and report.github_ok and report.permanent_ok)
         confirmed=(stats.get('METRICS_PLANNED',0) if r10 else len(patches)) if ok else 0
