@@ -1,0 +1,31 @@
+聯合回歸測試（含舊測試 stub 污染）
+........................................................................ [ 12%]
+........................................................................ [ 25%]
+........................................................................ [ 38%]
+........................................................................ [ 51%]
+........................................................................ [ 64%]
+..........................................................F............. [ 77%]
+............................ssssss...................................... [ 90%]
+..................................................                       [100%]
+=================================== FAILURES ===================================
+__________________________ test_real_streamlit_native __________________________
+
+    def test_real_streamlit_native():
+        st=pytest.importorskip('streamlit');import pandas as pd
+        # Native bare-mode call; CI installs the exact production version.
+>       before=(st.dataframe,st.data_editor)
+                ^^^^^^^^^^^^
+E       AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+
+tests/test_h250r3_table_guard.py:117: AttributeError
+=========================== short test summary info ============================
+FAILED tests/test_h250r3_table_guard.py::test_real_streamlit_native - AttributeError: 'types.SimpleNamespace' object has no attribute 'dataframe'
+1 failed, 547 passed, 6 skipped in 27.70s
+
+獨立表格測試
+...............s                                                         [100%]
+15 passed, 1 skipped in 0.09s
+
+R27與版本防護測試
+...............................                                          [100%]
+31 passed in 0.36s

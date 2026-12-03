@@ -88,8 +88,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     import godpick_h250r7_tracking as r
     from godpick_h250r9_evidence import resolve, MAP, encode
     from godpick_h258r19_market_scope import cross_transfer, scope_review, endpoint_review
+    from godpick_h258r27_evidence import conversion_review, scaled_delta, NORMALIZED
     full=cfg.get('h258r17_full_scan') is True
     r22=full and cfg.get('h258r22_reprobe') is True
+    r27=cfg.get('h258r27_evidence') is True
     if fallback_fetch is None and fetch is None and r22:
         fallback_fetch=lambda *args:r.fetch_adjusted(*args,host='query2.finance.yahoo.com')
     fetch=fetch or r.fetch_adjusted
@@ -132,6 +134,11 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
             if eid[3] not in a.cal.dayset:diag['missing']=anchor_gaps(a,ident)
             if state=='BASE_PENDING':diag['reasons'].insert(0,'BASE_PENDING')
         elif state!='READY':diag['reasons']=[state]
+        if idx==0:
+            lifecycle=conversion_review(eff,a,eid)
+            if lifecycle:
+                diag['lifecycle_valuation']=lifecycle
+                stats[lifecycle['status']]+=1
         if idx==1:
             diag['periods']=period_audit(dict(eff,**changes.get(rid,{})),a,eid)
         if idx or state!='READY':continue
@@ -144,7 +151,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
             diag['prior_verified_day']=old_day
         if legacy:stats['PAGE08_CURRENT_REUSED']+=1 # legacy label is not a strict adjusted proof
         diag['adjusted']=reason
-        if cross_transfer(eid,a.latest):
+        if cross_transfer(eid,a.latest) and not r27:
             diag['adjusted']='CROSS_MARKET_ADJUSTMENT_REVIEW'
             stats['ADJUSTED_CROSS_MARKET_REVIEW']+=1
             continue
@@ -164,12 +171,14 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         old_review=old.get('raw_endpoint_review')
         old_review=old_review if isinstance(old_review,dict) else {}
         if (r22 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and
-                prior_doc.get('probe_revision')!='R22' and
+                prior_doc.get('probe_revision') not in ('R22','R27') and
                 not all(isinstance(old_review.get(k),dict) and
                         'official_close' in old_review[k] and
                         'provider_raw' in old_review[k] for k in ('start','end'))):
             migration.add(rid)
-        groups[eid[1:3]].append((rid,row,eff,eid,prev))
+        if r27 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and prior_doc.get('probe_revision')!='R27':
+            migration.add(rid)
+        groups[('TWSE',eid[2]) if r27 and cross_transfer(eid,a.latest) else eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
     # former batch failed 20 minutes ago. A failed attempt is not evidence.
@@ -208,6 +217,12 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         due=due[:budget]
         if not due:continue
         chosen.append((rank,key,due));reserved.update(x[0] for x in due);budget-=len(due)
+    def check(row,eid,provider):
+        if r27 and cross_transfer(eid,a.latest):return scaled_delta(row,a,eid,provider)
+        delta,reason=r.adjusted_delta(row,a,eid,provider)
+        if r27 and reason=='OFFICIAL_RAW_MISMATCH':return scaled_delta(row,a,eid,provider)
+        return delta,reason
+
     def probe(key, due, deadline):
         start=min(x[3][3] for x in due)
         primary=fetch(*key,start,a.latest)
@@ -216,7 +231,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         # exchange corroboration. Same provider, not independent price proof.
         # The alternate must independently pass the unchanged official gate.
         if r22 and fallback_fetch is not None and time.monotonic()<deadline and any(
-            r.adjusted_delta(x[2],a,x[3],primary)[1] in ('OFFICIAL_RAW_MISMATCH','PROVIDER_ENDPOINT_MISSING') for x in due):
+            check(x[2],x[3],primary)[1] in ('OFFICIAL_RAW_MISMATCH','PROVIDER_ENDPOINT_MISSING') for x in due):
             try:alternate=fallback_fetch(*key,start,a.latest);alternate_reason='RETURNED'
             except Exception as exc:
                 msg=str(exc);alternate_reason=msg if isinstance(exc,ValueError) and re.fullmatch(r'[A-Z0-9_]{1,70}',msg) else 'PROVIDER_ERROR'
@@ -260,9 +275,10 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
             if key not in results or rid not in reserved:
                 stats['ADJUSTED_PROVIDER_DEFERRED']+=1;diag['adjusted']='QUEUED';continue
             provider,reason,alternate,alternate_reason=results[key];delta={}
-            if provider is not None:delta,reason=r.adjusted_delta(eff,a,eid,provider)
+            if provider is not None:
+                delta,reason=check(eff,eid,provider)
             if alternate is not None and not delta:
-                alt_delta,alt_reason=r.adjusted_delta(eff,a,eid,alternate)
+                alt_delta,alt_reason=check(eff,eid,alternate)
                 if alt_delta:
                     delta,reason=alt_delta,alt_reason
                     stats['ADJUSTED_ALTERNATE_VERIFIED']+=1
@@ -277,7 +293,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 if not delta:continue
                 stats['ADJUSTED_SHARED_REUSED']+=1
                 stats['ADJUSTED_COOLDOWN']-=1
-            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R22'} if r22 else {})})
+            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R27' if r27 else 'R22'} if r22 or r27 else {})})
             if rid in migration:stats['ADJUSTED_LEGACY_REPROBED']+=1
             metadata.setdefault(rid,{})[ATTEMPT]=attempt
             if delta:
@@ -285,6 +301,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 if mappings[rid]:changes[rid][MAP]=encode(mappings[rid])
                 elif r.text(row.get(MAP)):changes[rid][MAP]=''
                 stats['ADJUSTED_CORROBORATED']+=1;diag['adjusted']='VERIFIED';diag.pop('raw_endpoint_review',None);diag.pop('alternate_endpoint_review',None);diag.pop('alternate_attempt_reason',None)
+                if r.parse(delta.get(r.ADJ_PROOF)).get('version')==NORMALIZED:stats['ADJUSTED_CONSTANT_SCALE_VERIFIED']+=1
             else:
                 stats['ADJUSTED_ATTEMPT_FAILED']+=1;diag['adjusted']=reason;diag['previous_attempt_reason']=reason;gaps[reason]+=1
                 if reason=='OFFICIAL_RAW_MISMATCH' and provider is not None:diag['raw_endpoint_review']=endpoint_review(a,eid,provider)
@@ -303,6 +320,8 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 k=(item['market'],item['day'],item['code'])
                 scope=scope_review(k[0],k[2],k[1],a)
                 v={**prior.get(k,{}),**reviews.get(k,{})}
+                if 'esb_status' in reviews.get(k,{}) and v.get('esb_status')!='ESB_LAST_TRADE_VERIFIED_SEPARATE_SCOPE':
+                    for name in ('esb_last','esb_high','esb_low','esb_volume','esb_receipts'):v.pop(name,None)
                 if scope:v.update(market=k[0],day=k[1],code=k[2],**scope)
                 else:
                     for key in ('scope_status','scope_source','successor','target_market'):v.pop(key,None)
@@ -425,5 +444,5 @@ def diagnostic_details(df):
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []
-            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {}),'第二端點核對':r.compact(doc.get('alternate_endpoint_review') or {}),'第二端點原因':str(doc.get('alternate_attempt_reason') or '')})
-    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對','第二端點核對','第二端點原因'])
+            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {}),'第二端點核對':r.compact(doc.get('alternate_endpoint_review') or {}),'第二端點原因':str(doc.get('alternate_attempt_reason') or ''),'R27股份轉換估值':r.compact(doc.get('lifecycle_valuation') or {})})
+    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對','第二端點核對','第二端點原因','R27股份轉換估值'])

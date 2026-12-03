@@ -298,9 +298,11 @@ def adjusted_proof_valid(r,a,ident,*,asof=None):
     # An earlier proof remains historical evidence, not a current-day quote.
     day=asof or a.latest
     from godpick_h258r19_market_scope import cross_transfer
-    if cross_transfer(ident,day):return False
     if not isinstance(day,str) or day not in a.cal.dayset or day>a.latest:return False
     p=parse(r.get(ADJ_PROOF));_,m,c,d=ident;q=a.quotes.get((m,c),{});base=a.base(r,ident)
+    from godpick_h258r27_evidence import NORMALIZED, scaled_valid
+    if p.get('version')==NORMALIZED:return scaled_valid(r,a,ident,p,day)
+    if cross_transfer(ident,day):return False
     try:
         if day<d or p.get('version')!=ADJ_VERSION or tuple(p['identity'])!=ident or p['day']!=day or p['base']!=base:return False
         if p['symbol']!=c+('.TW' if m=='TWSE' else '.TWO') or p['basis']!='PROVIDER_ADJUSTED_CANDIDATE_NOT_EXECUTED_OR_OFFICIAL_TOTAL_RETURN':return False
@@ -448,7 +450,7 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
                         if not isinstance(item,dict):continue
                         k=(item.get('market'),item.get('day'),item.get('code'))
                         v=prior.setdefault(k,{})
-                        for prefix in ('daily','monthly'):
+                        for prefix in ('daily','monthly','esb'):
                             if str(item.get(prefix+'_observed_at',''))>str(v.get(prefix+'_observed_at','')):
                                 v.update({x:item[x] for x in (prefix+'_observed_at',prefix+'_status') if x in item})
         kwargs={'prior_reviews':prior} if extended else {}
@@ -489,6 +491,13 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False):
                 review.setdefault(k,dict(market=k[0],day=k[1],code=k[2])).update(item)
         except Exception as exc:
             summary['monthly_error']=type(exc).__name__
+        try:
+            from godpick_h258r27_evidence import collect_esb
+            esb,esb_stats=collect_esb(items,a,root,prior=prior)
+            for k,item in esb.items():review.setdefault(k,{}).update(item)
+            summary.update(esb_stats)
+        except Exception as exc:
+            summary['esb_error']=type(exc).__name__
         _R17_REVIEWS[key]=review
     return a,summary
 
@@ -568,10 +577,11 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         if r10:
             marker='｜H258R19｜H258R17' if cfg.get('h258r17_gap_review') else '｜H258R19｜H258R15'
             if cfg.get('h258r22_reprobe'):marker='｜H258R22'+marker
+            if cfg.get('h258r27_evidence'):marker='｜H258R27'+marker
             if kind==TASKS[0]:marker+=f" 查詢上限 {stats.get('ADJUSTED_SYMBOL_CAP',0)}／實查 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／待查股票 {stats.get('ADJUSTED_SYMBOLS_DEFERRED',0)}"
             if gap_recovery is not None:
                 details['official_gap_recovery']=gap_recovery
-                marker+=f"／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}／個股月報查詢 {gap_recovery.get('monthly_requests',0)}／月報診斷 {gap_recovery.get('monthly_reviewed',0)}／市場範圍待核 {gap_recovery.get('scope_reviewed',0)}"
+                marker+=f"／興櫃查詢 {gap_recovery.get('esb_requests',0)}／興櫃獨立行情 {gap_recovery.get('esb_verified_targets',0)}／官方補證查詢 {gap_recovery.get('requests',0)}／核實行情 {gap_recovery.get('verified',0)}／個股月報查詢 {gap_recovery.get('monthly_requests',0)}／月報診斷 {gap_recovery.get('monthly_reviewed',0)}／市場範圍待核 {gap_recovery.get('scope_reviewed',0)}"
             if cfg.get('h258r22_reprobe'):marker+=f'／官方至 {a.latest}'
             msg=msg.replace('｜WORK_VERIFIED 1','｜WORK_VERIFIED 1'+marker,1) if '｜WORK_VERIFIED 1' in msg else msg+marker
         if not ok:
@@ -603,7 +613,10 @@ def install_handlers(module):
     mapping=module.TASK_HANDLERS
     if not all(callable(mapping.get(k)) for k in TASKS):raise RuntimeError('R7 central task contract mismatch')
     def bind(k):
-        def call(cfg=None):return task(k,cfg,r10=True)
+        def call(cfg=None):
+            opts=dict(cfg or {},h258r27_evidence=True)
+            opts.setdefault('h258r17_gap_review',True)
+            return task(k,opts,r10=True)
         call.__name__='h250r7_'+k
         return call
     mapping.update({k:bind(k) for k in TASKS})

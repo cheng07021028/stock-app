@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""R27: strict separate lifecycle and normalized provider evidence.
+No synthetic quotes, no authority or trading changes. ESB last trades are NOT
+mainboard closes. All persisted evidence stays in protected R10 diagnostics.
+"""
+from datetime import datetime, timedelta, time as clock
+from pathlib import Path
+import re, time, hashlib
+from collections import defaultdict
+import godpick_h190_market_archive as ar
+
+VERSION='H258R27_V1'
+ESB_URL='https://www.tpex.org.tw/zh-tw/esb/trading/info/stock-pricing.html'
+CONVERSION_DAY='2026-09-03'
+STOP_DAY='2026-08-24'
+NORMALIZED='H258R27_PROVIDER_CONSTANT_SCALE_V1'
+
+
+def conversion_review(row,a,ident):
+    """Official 1:1 successor valuation, never a fill or dividend-adjusted return."""
+    from godpick_h258r19_market_scope import CONVERSION_SOURCE, STOP_SOURCE
+    from godpick_h250r7_tracking import positive
+    rid,m,c,d=ident
+    if m!='TPEX' or c!='5371' or not d<STOP_DAY or a.latest<CONVERSION_DAY:return None
+    proof={'version':VERSION,'identity':list(ident),'effective':CONVERSION_DAY,
+           'stop_from':STOP_DAY,'successor':'3718','shares_per_original_share':1,
+           'source':CONVERSION_SOURCE,'stop_source':STOP_SOURCE,'day':a.latest,
+           'status':'SUCCESSOR_QUOTE_PENDING'}
+    # Both full market partitions must exist and neither identifier may be ambiguous.
+    if not all(x in a.markets.get(k,{}) for x in (d,a.latest) for k in ('TWSE','TPEX')):return proof
+    if any(x in a.quotes.get(k,{}) for k,x in [(('TWSE','5371'),d),(('TWSE','3718'),a.latest),(('TPEX','5371'),a.latest)]):
+        return dict(proof,status='LIFECYCLE_CONFLICT')
+    anchor=positive(a.quotes.get(('TPEX','5371'),{}).get(d));end=positive(a.quotes.get(('TPEX','3718'),{}).get(a.latest));base=positive(a.base(row,ident))
+    if not all((anchor,end,base)):return proof
+    return dict(proof,status='SUCCESSOR_VALUATION_VERIFIED',anchor_close=anchor,base=base,successor_close=end,
+                price_return_pct=round((end/base-1)*100,2),basis='ONE_FOR_ONE_SUCCESSOR_PRICE_ONLY_NOT_TOTAL_RETURN_OR_FILL')
+
+
+def _scaled(row,a,ident,bars,sha,symbol,day):
+    from godpick_h250r7_tracking import positive, _close_match
+    from godpick_h250r2_nday import months
+    from godpick_h258r19_market_scope import cross_transfer,routed_archive,TRANSFER
+    _,m,c,d=ident
+    cross=cross_transfer(ident,day)
+    if day not in a.cal.dayset or d not in a.cal.dayset or day>a.latest:return None
+    if any(x not in a.cal.cal for x in months(d,day)):return None
+    if symbol!=c+('.TW' if m=='TWSE' or cross else '.TWO') or not isinstance(sha,str) or not re.fullmatch(r'[0-9a-f]{64}',sha):return None
+    sessions=[x for x in a.cal.days if d<=x<=day]
+    if len(sessions)<5:return None
+    a=routed_archive(a,ident) if cross else a
+    q=a.quotes.get((m,c),{});base=positive(a.base(row,ident));raw=[]
+    if not base:return None
+    for x in sessions:
+        v=bars.get(x);p=positive(q.get(x))
+        if not p or not isinstance(v,(tuple,list)) or len(v)!=2 or not all(positive(k) for k in v):return None
+        raw.append([x,float(v[0]),float(v[1])])
+    # A single proportional rescaling must explain EVERY overlapping session.
+    # No inferred split date, no varying ratio, no tolerance change on raw checks.
+    factor=raw[0][1]/q[d]
+    if not 0.001<=factor<=1000 or (not cross and _close_match(raw[0][1],q[d])):return None
+    if not all(_close_match(v/factor,q[x]) for x,v,_ in raw):return None
+    try:value=round((raw[-1][2]/raw[0][2]*q[d]/base-1)*100,2)
+    except (OverflowError,ZeroDivisionError):return None
+    if ar._num(value) is None:return None
+    return {'version':NORMALIZED,'identity':list(ident),'day':day,'symbol':symbol,'source_sha256':sha,'base':base,
+            'factor':factor,'sessions':raw,'value':value,**({'market_route':TRANSFER} if cross else {}),'basis':'FULL_SESSION_CONSTANT_SCALE_PROVIDER_CANDIDATE_NOT_OFFICIAL_TOTAL_RETURN'}
+
+
+def scaled_delta(row,a,ident,provider):
+    from godpick_h250r7_tracking import ADJ_VALUE,ADJ_PROOF,compact
+    if not isinstance(provider,dict):return {},'OFFICIAL_RAW_MISMATCH'
+    bars=provider.get('bars')
+    if not isinstance(bars,dict):return {},'OFFICIAL_RAW_MISMATCH'
+    p=_scaled(row,a,ident,bars,provider.get('sha256'),provider.get('symbol'),a.latest)
+    return ({ADJ_VALUE:p['value'],ADJ_PROOF:compact(p)},'ADJUSTED_CORROBORATED') if p else ({},'OFFICIAL_RAW_MISMATCH')
+
+
+def scaled_valid(row,a,ident,p,day):
+    from godpick_h250r7_tracking import ADJ_VALUE,number
+    try:
+        seq=p['sessions'];bars={x:(r,v) for x,r,v in seq}
+        if len(bars)!=len(seq):return False
+        verified=_scaled(row,a,ident,bars,p['source_sha256'],p['symbol'],day)
+        return verified is not None and p==verified and number(row.get(ADJ_VALUE))==p['value']
+    except (KeyError,TypeError,ValueError,OverflowError):return False
+
+
+def parse_esb(raw,code,month,now):
+    """Validate response identity and dates; no average->last or OHLC fallback."""
+    if not isinstance(raw,dict) or not re.fullmatch(r'[1-9]\d{3}',code) or not re.fullmatch(r'\d{4}-\d{2}',month):raise ValueError('ESB_BAD_REQUEST')
+    if now.tzinfo is None or str(raw.get('stat','')).lower() not in ('','ok'):raise ValueError('ESB_SOURCE_REJECTED')
+    candidates=[]
+    aliases={'day':('日期','成交日期'),'last':('最後成交價','最後成交價(元)'), 'high':('最高成交價','最高成交價(元)'), 'low':('最低成交價','最低成交價(元)'), 'volume':('成交股數','成交股數(股)','成交量(股)')}
+    for t in raw.get('tables') or [raw]:
+        if not isinstance(t,dict):continue
+        f=[ar._field(x) for x in t.get('fields',t.get('headers',[]))]
+        indexes={k:[i for i,x in enumerate(f) if x in v] for k,v in aliases.items()}
+        if all(len(v)==1 for v in indexes.values()):candidates.append((t,{k:v[0] for k,v in indexes.items()}))
+    if len(candidates)!=1:raise ValueError('ESB_FIELDS_UNPROVEN')
+    t,i=candidates[0];ids=set()
+    for obj in (raw,t):
+        for k in ('code','stockNo','stockCode','股票代號','證券代號'):
+            if obj.get(k) is not None:ids.add(str(obj[k]).strip())
+        for k in ('title','subtitle','name'):
+            ids.update(re.findall(r'(?<!\d)([1-9]\d{3})(?!\d|年)',str(obj.get(k,''))))
+    if ids!={code}:raise ValueError('ESB_IDENTITY_UNPROVEN')
+    rows={};seen=set();now=now.astimezone(ar.TZ)
+    for x in t.get('data',[]):
+        if not isinstance(x,(list,tuple)) or len(x)<=max(i.values()):raise ValueError('ESB_SHORT_ROW')
+        d=ar._day(x[i['day']]);h,l,p,v=(ar._num(x[i[k]]) for k in ('high','low','last','volume'))
+        if d[:7]!=month or d in seen or d>now.date().isoformat() or (d==now.date().isoformat() and now.time()<clock(18,15)):raise ValueError('ESB_DATE_UNPROVEN')
+        seen.add(d)
+        if all(k is not None and k>0 for k in (h,l,p,v)) and l<=p<=h and v.is_integer():rows[d]=[p,h,l,int(v)]
+    if not rows:raise ValueError('ESB_NO_POSITIVE_LAST_TRADE')
+    return rows
+
+
+def receipt(raw,code,month,now):
+    return ar._seal({'version':VERSION,'market':'ESB','code':code,'month':month,'observed_at':now.isoformat(),'source_url':ESB_URL,
+                     'raw':raw,'rows':parse_esb(raw,code,month,now)})
+
+
+def verify_receipt(path,now):
+    v=ar._read(path);obs=datetime.fromisoformat(v['observed_at'])
+    if obs.tzinfo is None or obs>now or v.get('version')!=VERSION or v.get('market')!='ESB' or v.get('source_url')!=ESB_URL or v.get('rows')!=parse_esb(v['raw'],v['code'],v['month'],obs):raise ValueError('ESB_RECEIPT_INVALID')
+    if path.name!=ar._seal(v)['sha256']+'.json.gz' or path.parent.name!=v['month'] or path.parent.parent.name!=v['code']:raise ValueError('ESB_PATH_MISMATCH')
+    return v
+
+
+def collect_esb(items,a,root,*,prior=None,http=None,budget=8):
+    """Only known scope reviews; bounded, separate public archive, never mutate H190 bars."""
+    from godpick_h258r19_market_scope import scope_review
+    queue=defaultdict(set);prior=prior or {};now=a.cal.now;out={};requests=0;found=0;deadline=time.monotonic()+60
+    for x in items:
+        m,c,d=x['market'],x['code'],x['day'];s=scope_review(m,c,d,a)
+        if s and s.get('scope_status')=='EMERGING_SCOPE_REVIEW':queue[c,d[:7]].add(d)
+    for (c,month),days in sorted(queue.items(),key=lambda x:(min(prior.get(('TPEX',d,x[0][0]),{}).get('esb_observed_at','') for d in x[1]),x[0])):
+        base=Path(root)/'data/h190/esb_r27'/c/month;values=defaultdict(set);digests=defaultdict(set)
+        for path in sorted(base.glob('*.json.gz')):
+            v=verify_receipt(path,now)
+            for d,x in v['rows'].items():values[d].add(tuple(x));digests[d].add(path.name.split('.')[0])
+        missing=[d for d in days if not values[d]]
+        def due(d):
+            try:
+                stamp=datetime.fromisoformat(prior.get(('TPEX',d,c),{}).get('esb_observed_at',''))
+                return stamp.tzinfo is None or stamp>now or now-stamp>=timedelta(hours=24)
+            except (TypeError,ValueError):return True
+        failure=None
+        if missing and requests<budget and time.monotonic()<deadline and any(due(d) for d in missing):
+            requests+=1
+            try:
+                if http is None:
+                    import requests as req
+                    http=req.Session()
+                raw=ar._get(http,ESB_URL,{'code':c,'date':month.replace('-','/')+'/01','type':'Monthly','response':'json'},8)
+                v=receipt(raw,c,month,now);path=base/(v['sha256']+'.json.gz')
+                if not path.exists():ar._write(path,v)
+                verify_receipt(path,now)
+                for d,x in v['rows'].items():values[d].add(tuple(x));digests[d].add(v['sha256'])
+            except Exception as exc:
+                failure=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r'ESB_[A-Z_]+',str(exc)) else 'ESB_SOURCE_PENDING'
+        for d in sorted(days):
+            k=('TPEX',d,c);v={'market':'TPEX','code':c,'day':d}
+            if len(values[d])==1:
+                p,h,l,n=next(iter(values[d]));v.update(esb_status='ESB_LAST_TRADE_VERIFIED_SEPARATE_SCOPE',esb_last=p,esb_high=h,esb_low=l,esb_volume=n,esb_receipts=sorted(digests[d]));found+=1
+            elif len(values[d])>1:v['esb_status']='ESB_RECEIPT_CONFLICT'
+            elif failure:v.update(esb_status=failure,esb_observed_at=now.isoformat())
+            else:continue
+            out[k]=v
+    return out,{'esb_requests':requests,'esb_verified_targets':found,'esb_target_groups':len(queue)}
