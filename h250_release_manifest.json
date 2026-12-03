@@ -36,6 +36,10 @@
       "git_blob": "5c9e394e1d84ce7708eb59fd4b0082e7e20255d0",
       "sha256": "7325aff3dcce16f96f5fa7a5380c28a94548f549efd45734e8c9ba80a5d91965"
     },
+    "godpick_column_manager.py": {
+      "git_blob": "9e3f410ff45f2641730321cba12487d6f874e88c",
+      "sha256": "19bd7d25170bc120525f86171727ce7ee6a2acb22002d24c73fe4566b5c9056b"
+    },
     "godpick_durability_service.py": {
       "git_blob": "a01bcb87084b0738228cb18e6ede178fc1159a98",
       "sha256": "778c6e5f5c89967f2df0f8beae92d46b79cba8c1a58b0c9d1dcd6c13910333ea"
@@ -139,6 +143,10 @@
     "godpick_h250r2_nday.py": {
       "git_blob": "08e6224c4f86707e7fe2d2f9498902be3893763b",
       "sha256": "c1771ee65ff61ba4f7d4488d48ff4ef2ec3f31cc0d86f7de006c202a357a5ec1"
+    },
+    "godpick_h250r2_table.py": {
+      "git_blob": "36b1e4aca38862debd204c588bf0fcc28318da22",
+      "sha256": "172620ae70f63e362fd33190e8bba9262e826b75a63853f2064c471eb37473bb"
     },
     "godpick_h250r3_table_guard.py": {
       "git_blob": "74d5f374eda224cfdceea53680cb3cc7b77abc2c",

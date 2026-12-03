@@ -20,6 +20,7 @@ import json
 
 import pandas as pd
 import streamlit as st
+from godpick_h250r2_table import render_native as _render_managed_native
 
 try:
     from godpick_column_schema import is_legacy_version_column, V135_EFFECTIVE_COLUMNS, filter_effective_columns
@@ -1077,14 +1078,12 @@ def managed_dataframe(df: pd.DataFrame, table_key: str, table_label: str, defaul
     filtered = apply_table_view(df, table_key)
     cols = render_column_manager(table_key, table_label, filtered, default_cols or (list(filtered.columns) if isinstance(filtered, pd.DataFrame) else []))
     show = apply_columns(filtered, table_key, cols or (list(filtered.columns) if isinstance(filtered, pd.DataFrame) else []), hide_empty_columns=hide_empty_columns)
-    kwargs["_godpick_bypass"] = True
-    return st.dataframe(show, **kwargs)
+    return _render_managed_native(st, "dataframe", show, **kwargs)
 
 
 def managed_data_editor(df: pd.DataFrame, table_key: str, table_label: str, default_cols: Optional[Iterable[str]] = None, hide_empty_columns: bool = False, **kwargs: Any) -> Any:
     if df is None or not isinstance(df, pd.DataFrame) or df.empty:
-        kwargs["_godpick_bypass"] = True
-        return st.data_editor(df, **kwargs)
+        return _render_managed_native(st, "data_editor", df, **kwargs)
     original = df.copy()
     render_table_view_manager(table_key, table_label, original)
     filtered = apply_table_view(original, table_key)
@@ -1093,7 +1092,6 @@ def managed_data_editor(df: pd.DataFrame, table_key: str, table_label: str, defa
     cfg = kwargs.get("column_config")
     if isinstance(cfg, dict):
         kwargs["column_config"] = {k: v for k, v in cfg.items() if k in show.columns}
-    kwargs["_godpick_bypass"] = True
 
     if _has_checkbox_like_column(show):
         safe_key = _key_safe(table_key)
@@ -1102,7 +1100,7 @@ def managed_data_editor(df: pd.DataFrame, table_key: str, table_label: str, defa
         show = render_checkbox_bulk_controls(table_key, table_label, show)
         try:
             with st.form(form_key, clear_on_submit=False):
-                edited = st.data_editor(show, **kwargs)
+                edited = _render_managed_native(st, "data_editor", show, **kwargs)
                 submitted = st.form_submit_button("✅ 套用勾選 / 編輯結果", type="primary", use_container_width=True)
             if submitted and isinstance(edited, pd.DataFrame):
                 merged = _merge_edited_subset(original, edited)
@@ -1115,10 +1113,10 @@ def managed_data_editor(df: pd.DataFrame, table_key: str, table_label: str, defa
             return original
         except Exception:
             # 原頁若已經包在 form 內，不能再巢狀 form；退回普通 editor，但全選/取消草稿仍可顯示。
-            edited = st.data_editor(show, **kwargs)
+            edited = _render_managed_native(st, "data_editor", show, **kwargs)
             return _merge_edited_subset(original, edited) if isinstance(edited, pd.DataFrame) else edited
 
-    edited = st.data_editor(show, **kwargs)
+    edited = _render_managed_native(st, "data_editor", show, **kwargs)
     return _merge_edited_subset(original, edited) if isinstance(edited, pd.DataFrame) else edited
 
 
