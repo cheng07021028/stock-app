@@ -76,8 +76,8 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
         wanted.update((m,month) for month in months(d,a.latest))
     deadline=time.monotonic()+65
     # A window that failed must not starve untried windows on the next click.
-    def key(m,month):return (str(Path(root).resolve()),m,month,a.latest if month==a.latest[:7] else '')
-    ordered=sorted(wanted,key=lambda x:(_WINDOW_ATTEMPTS.get(key(*x),('',0))[0],x[1],x[0]))
+    def window_key(m,month):return (str(Path(root).resolve()),m,month,a.latest if month==a.latest[:7] else '')
+    ordered=sorted(wanted,key=lambda x:(_WINDOW_ATTEMPTS.get(window_key(*x),('',0))[0],x[1],x[0]))
     limited=set()
     for m,month in ordered:
         start=month+'-01';y,mo=map(int,month.split('-'));end=min(a.latest,f'{month}-{calendar.monthrange(y,mo)[1]:02d}')
@@ -87,7 +87,7 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
             except (OSError,ValueError,TypeError,KeyError):stats['ACTION_INVALID_RECEIPT']+=1
         # Successful receipts cache historical windows; no negative caching.
         covered=any(v['start']==start and v['end']==end for v in docs)
-        stamp,wait=_WINDOW_ATTEMPTS.get(key(m,month),('',0))
+        stamp,wait=_WINDOW_ATTEMPTS.get(window_key(m,month),('',0))
         cooled=bool(stamp and (now-datetime.fromisoformat(stamp)).total_seconds()<wait)
         if not covered and cooled:stats['ACTION_WINDOWS_COOLDOWN']+=1
         if not covered and live and not cooled and m not in limited and stats['ACTION_REPORT_REQUESTS']<max(0,min(16,int(budget))) and time.monotonic()<deadline:
@@ -105,13 +105,13 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
                 reason=str(exc).replace('HTTP ','HTTP_')
                 reason=reason if re.fullmatch(r'(?:ACTION_[A-Z_]+|HTTP_[0-9]{3})',reason) else type(exc).__name__.upper()
                 if re.fullmatch(r'[A-Z0-9_]{1,70}',reason):stats['ACTION_ERROR_'+reason]+=1
-                _WINDOW_ATTEMPTS[key(m,month)]=(now.isoformat(),21600 if reason=='HTTP_429' else 3600)
+                _WINDOW_ATTEMPTS[window_key(m,month)]=(now.isoformat(),21600 if reason=='HTTP_429' else 3600)
                 if reason=='HTTP_429':limited.add(m)
         if not covered:stats['ACTION_WINDOWS_PENDING']+=1
         for v in docs:
             sha=ar._seal(v)['sha256']
             for event in v['events']:
-                k=(m,event['code']);key=(event['day'],event['kind'],event['before'],event['reference']);index[k].setdefault(key,set()).add(sha)
+                k=(m,event['code']);event_key=(event['day'],event['kind'],event['before'],event['reference']);index[k].setdefault(event_key,set()).add(sha)
     stats['ACTION_WINDOWS_REQUESTED']=len(wanted);stats['ACTION_EVENTS_INDEXED']=sum(len(v) for v in index.values())
     return index,dict(stats)
 

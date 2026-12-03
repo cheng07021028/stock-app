@@ -463,7 +463,9 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
         verified=sum(len(x.get('verified_codes',[])) for x in result['targets'])
         summary={'status':'RECHECKED','requests':result['requests'],'verified':verified,
                  'target_days':len(result['targets']),'counts':dict(Counter(x['status'] for x in result['targets'])),
-                 'scope_reviewed':len(result.get('scope_reviews',[]))}
+                 'scope_reviewed':len(result.get('scope_reviews',[])),
+                 'source_reasons':dict(Counter(x.get('source_reason',x['status']) for x in result['targets'])),
+                 'scope_reasons':dict(Counter(x.get('scope_status','UNKNOWN') for x in result.get('scope_reviews',[])))}
     except Exception as exc:
         return a,{'status':'SOURCE_PENDING','error_type':type(exc).__name__,'requests':0,'verified':0}
     # Reload even when requested rows were absent: a full daily report may
@@ -490,6 +492,7 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
             monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75,prior_reviews=prior)
             summary['monthly_requests']=monthly['requests']
             summary['monthly_reviewed']=len(monthly['reviews'])
+            summary['monthly_reasons']=dict(Counter(x.get('monthly_status','UNKNOWN') for x in monthly['reviews']))
             summary['monthly_remaining_groups']=monthly['remaining_groups']
             summary['monthly_cooldown_groups']=monthly.get('cooldown_groups',0)
             for item in monthly['reviews']:
@@ -514,7 +517,10 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
     t=time.perf_counter();cfg=dict(cfg or {});title={TASKS[0]:'推薦後績效',TASKS[1]:'正式N日績效',TASKS[2]:'隔日命中追蹤'}[kind]
     local_manual = r10 and cfg.get('_h258r31_page_local') is True
     progress = cfg.get('_h258r31_progress') if local_manual else None
+    last_phase=0
     def phase(n, label):
+        nonlocal last_phase
+        last_phase=n
         if callable(progress):
             try: progress(n, label)
             except Exception: pass
@@ -593,6 +599,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             else:
                 a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,**({'local_manual':True,'kind':kind} if local_manual else {}))
         if r10 and kind==TASKS[0] and cfg.get('h258r28_actions'):
+            phase(48, '核對除權息事件與官方原價')
             from godpick_h258r28_actions import collect
             cfg['_h258r28_index'],cfg['_h258r28_stats']=collect(rows,a,root,live=os.getenv('GITHUB_ACTIONS')=='true' or local_manual,budget=4 if local_manual else 12)
         if before is not None:
@@ -666,7 +673,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             (kind==TASKS[0] and (stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)>0 if r10 else stats.get('ADJUSTED_NEW_CONFIRMED',0)>0) and stats.get('ADJUSTED_PROVIDER_DEFERRED',0)>0 and not stats.get('ADJUSTED_RATE_LIMITED',0))))
         return result
     except Exception as exc:
-        return _report(False,'H258R2｜'+('R10 ' if r10 else 'R9 ')+title+'：'+type(exc).__name__+'｜'+str(exc)[:220]+'；未確認不算成功',started=t)
+        return _report(False,'H258R2｜'+('R10 ' if r10 else 'R9 ')+title+'：'+type(exc).__name__+'｜'+str(exc)[:220]+'；未確認不算成功',details={'outcome':'EXECUTION_ERROR','failed_phase':last_phase,'error_type':type(exc).__name__,'confirmed':0},started=t)
 
 
 def install_handlers(module):

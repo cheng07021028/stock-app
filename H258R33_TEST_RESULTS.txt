@@ -1,0 +1,85 @@
+R32 baseline reproduction (expected failure):
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________________ test_positive_event_followed_by_another_window ________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-9/test_positive_event_followed_b0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc661caf100>
+
+    def test_positive_event_followed_by_another_window(tmp_path,monkeypatch):
+        # A real positive receipt in the first month must not shadow the
+        # window-key callable before processing the next market/month.
+        a=fixture.archive()
+        row=t.row(推薦日期='2026-10-30')
+        monkeypatch.setattr(actions,'_WINDOW_ATTEMPTS',{})
+        from godpick_h250r9_evidence import resolve
+        import godpick_h250r9_evidence as evidence
+        monkeypatch.setattr(evidence,'resolve',lambda row,a:(row,{},'READY'))
+        first=fixture.raw('2026-10-01','2026-10-31');first['data'][0][0]='115年10月03日'
+        second=fixture.raw()
+        class HTTP:
+            def __init__(self):self.calls=[]
+            def get(self,url,**kw):
+                self.calls.append(kw['params']['startDate'])
+                return type('Response',(),{'status_code':200,'json':lambda _:first if kw['params']['startDate']=='20261001' else second})()
+        http=HTTP()
+>       idx,stats=actions.collect([row],a,tmp_path,http=http,live=True)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_h258r33_regression.py:27: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+rows = [{'record_id': 'A', '停損價': 98, '市場別': '上市', '推薦價格': 100, ...}]
+a = <godpick_h250r7_tracking.Archive object at 0x7fc661d27380>
+root = PosixPath('/tmp/pytest-of-root/pytest-9/test_positive_event_followed_b0')
+
+    def collect(rows,a,root,*,http=None,budget=12,live=False):
+        """Bounded market/month report fetch. Read-only unless running in worker.
+        Positive evidence only; missing/empty/changed reports do not prove absence.
+        """
+        from godpick_h250r2_nday import identity, months
+        from godpick_h250r9_evidence import resolve
+        from godpick_h250r7_tracking import adjusted_proof_valid
+        from godpick_h258r19_market_scope import cross_transfer
+        now=a.cal.now; wanted=set(); index=defaultdict(dict); stats=Counter(); ids=Counter(str(x.get('record_id') or '').strip() for x in rows)
+        for row in rows:
+            rid=str(row.get('record_id') or '').strip()
+            if not rid or ids[rid]!=1:continue
+            eff,_,state=resolve(row,a);ident=identity(eff,now)
+            if not ident or state in ('AMBIGUOUS_OFFICIAL_MARKET','CLOSED_REFERENCE_PRICE_UNCORROBORATED','CLOSED_ANCHOR_QUOTE_PENDING','NOT_DUE') or adjusted_proof_valid(eff,a,ident):continue
+            _,m,c,d=ident
+            if m not in URLS or d>=a.latest or cross_transfer(ident,a.latest):continue
+            wanted.update((m,month) for month in months(d,a.latest))
+        deadline=time.monotonic()+65
+        # A window that failed must not starve untried windows on the next click.
+        def key(m,month):return (str(Path(root).resolve()),m,month,a.latest if month==a.latest[:7] else '')
+        ordered=sorted(wanted,key=lambda x:(_WINDOW_ATTEMPTS.get(key(*x),('',0))[0],x[1],x[0]))
+        limited=set()
+        for m,month in ordered:
+            start=month+'-01';y,mo=map(int,month.split('-'));end=min(a.latest,f'{month}-{calendar.monthrange(y,mo)[1]:02d}')
+            base=Path(root)/'data/h190/actions_r28'/m/month;docs=[]
+            for path in sorted(base.glob('*.json.gz')):
+                try:docs.append(verify_receipt(path,now))
+                except (OSError,ValueError,TypeError,KeyError):stats['ACTION_INVALID_RECEIPT']+=1
+            # Successful receipts cache historical windows; no negative caching.
+            covered=any(v['start']==start and v['end']==end for v in docs)
+>           stamp,wait=_WINDOW_ATTEMPTS.get(key(m,month),('',0))
+                                            ^^^^^^^^^^^^
+E           TypeError: 'tuple' object is not callable
+
+godpick_h258r28_actions.py:90: TypeError
+=========================== short test summary info ============================
+FAILED tests/test_h258r33_regression.py::test_positive_event_followed_by_another_window - TypeError: 'tuple' object is not callable
+1 failed in 0.15s
+
+R33 regression set 1:
+........................................................................ [ 53%]
+..............................................................           [100%]
+134 passed in 1.62s
+
+R33 regression set 2:
+........................................................................ [ 71%]
+.............................                                            [100%]
+101 passed in 1.68s
+
+Release manifest: 154/154 SHA256; required guard PASS.
