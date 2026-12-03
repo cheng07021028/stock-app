@@ -10,6 +10,7 @@ from collections import defaultdict
 import argparse,csv,json,re,sys,time,os,tempfile
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 import godpick_h190_market_archive as ar
+from godpick_h258r34_retry import next_due
 
 
 def routing_plan(items,a):
@@ -52,7 +53,7 @@ def source_error(exc):
     return 'SOURCE_UNAVAILABLE'
 
 
-def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_reviews=None):
+def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_reviews=None,manual=False):
     """Target only missing endpoints, using existing H213 official monthly parser.
     Monthly rows are diagnostic evidence only, NEVER injected into H190 or used
     to fill a return. A zero-volume report is not proof of delisting/suspension.
@@ -68,7 +69,7 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
             if re.fullmatch(r'[1-9]\d{3}',c):queue[m,c,d[:7]].add(d)
     # Prior per-date diagnostics are stored by the existing exact-ID H241 CAS.
     # Rotate month groups rather than re-querying the largest eight forever.
-    prior_reviews=prior_reviews or {}; eligible=[]; cooled=0
+    prior_reviews=prior_reviews or {}; ready=[]; cooled=0; retry_times=[]
     for (m,c,month),days in queue.items():
         stamps=[];due=False
         for d in days:
@@ -77,13 +78,14 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
                 stamp=datetime.fromisoformat(old.get('monthly_observed_at',''))
                 if stamp.tzinfo is None or stamp>now:raise ValueError('invalid review time')
                 stamps.append(stamp.isoformat())
-                hours=24 if old.get('monthly_status','').startswith(('HTTP_','SOURCE_')) else 168
-                if now-stamp>=timedelta(hours=hours):due=True
+                end=next_due('monthly',old.get('monthly_status'),stamp,now,manual=manual)
+                if end is None or now>=end:due=True
+                else:retry_times.append(end)
             except (TypeError,ValueError):due=True
-        if due:eligible.append((min(stamps) if len(stamps)==len(days) else '',m,c,month,days))
+        if due:ready.append((min(stamps) if len(stamps)==len(days) else '',m,c,month,days))
         else:cooled+=1
     out=[];count=0;deadline=time.monotonic()+max_seconds;limited=set()
-    for _,m,c,month,days in sorted(eligible,key=lambda x:(x[0],-len(x[4]),x[1:4])):
+    for _,m,c,month,days in sorted(ready,key=lambda x:(x[0],-len(x[4]),x[1:4])):
         if count>=budget or time.monotonic()>=deadline or m in limited:continue
         count+=1
         try:
@@ -98,10 +100,10 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
             code=source_error(exc)
             if code=='HTTP_429':limited.add(m)
             out.extend(dict(market=m,day=d,code=c,monthly_status=code,monthly_observed_at=now.isoformat()) for d in sorted(days))
-    return {'requests':count,'reviews':out,'remaining_groups':len(queue)-count,'cooldown_groups':cooled}
+    return {'requests':count,'reviews':out,'remaining_groups':len(queue)-count,'cooldown_groups':cooled,'target_groups':len(queue),'eligible_groups':len(ready),'next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}
 
 
-def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False, archive=None, max_seconds=None, prior_reviews=None):
+def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2, durable=False, archive=None, max_seconds=None, prior_reviews=None,manual=False):
     from godpick_h250r7_tracking import load_archive
     if not 1<=budget<=12:raise ValueError('budget outside 1..12')
     root=Path(root);p=root/'data/h190';a=archive if archive is not None else load_archive(root,now);queue,scope_reviews=routing_plan(items,a);result=[];count=0
@@ -140,8 +142,11 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
                     if stamp.tzinfo is None or stamp>now:raise ValueError('invalid review time')
                     # Positive additions are immutable. A genuinely missing
                     # target is not repeatedly requested every new runner.
-                    wait=168 if status=='NO_TARGET_QUOTES_CONFIRMED' else 24
-                    if now-stamp<timedelta(hours=wait):cooled.append(c);continue
+                    end=next_due('daily',status,stamp,now,manual=manual)
+                    if end is not None and now<end:
+                        cooled.append(c)
+                        row['next_retry_epoch']=min(row.get('next_retry_epoch',int(end.timestamp())),int(end.timestamp()))
+                        continue
                 except (ValueError,TypeError):pass
                 due.append(c)
             if cooled:row['cooled_codes']=cooled

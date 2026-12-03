@@ -197,11 +197,13 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
     # former batch failed 20 minutes ago. A failed attempt is not evidence.
-    cooldown=timedelta(hours=6)
+    from godpick_h258r34_retry import eligible, next_due
+    local_manual=cfg.get('_h258r31_page_local') is True
+    retry_times=[]
     for key,items in groups.items():
         # A successful prior session must not impose its cooldown on a new session.
         # Failed queries retain their existing cooldown, including across dates.
-        due=[x for x in items if x[0] in migration or x[4] is None or now-x[4][0]>=cooldown or (x[4][1]=='ADJUSTED_CORROBORATED' and isinstance(x[4][2],str) and x[4][2]<a.latest)]
+        due=[x for x in items if x[0] in migration or x[4] is None or eligible('adjusted',x[4][1],x[4][0],now,manual=local_manual) or (x[4][1]=='ADJUSTED_CORROBORATED' and isinstance(x[4][2],str) and x[4][2]<a.latest)]
         if due:
             rank=min((x[4][0].isoformat() if x[4] else '') for x in due)
             eligible_keys.append((rank,key,due))
@@ -209,10 +211,13 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         for x in items:
             if x[0] not in due_ids:
                 stats['ADJUSTED_COOLDOWN']+=1;diags[x[0]][1]['adjusted']='COOLDOWN'
+                end=next_due('adjusted',x[4][1],x[4][0],now,manual=local_manual)
+                if end is not None:retry_times.append(end)
     # Full manual scan gets a bounded multi-wave envelope, not an unlimited retry.
     cap=max(0,min(int(cfg.get('adjusted_max_symbols',768 if full else 128)),768 if full else 256))
     if idx==0:
         stats['ADJUSTED_SYMBOL_CAP']=cap
+        stats['ADJUSTED_NEXT_RETRY_EPOCH']=int(min(retry_times).timestamp()) if retry_times else 0
         stats['ADJUSTED_SYMBOLS_ELIGIBLE']=len(eligible_keys)
     query_seconds=max(1,min(int(cfg.get('adjusted_query_seconds',360 if full else 90)),360 if full else 180))
     eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=[];results={};reserved=set()
@@ -347,6 +352,13 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 if v:available.append(v)
             if available:diag['source_review']=available
             if any(x.get('scope_status') for x in available):stats['MARKET_SCOPE_REVIEW']+=1
+    # Distinguish the full unresolved record population from network targets.
+    for _,diag in diags.values():
+        if diag['state']=='QUOTE_PENDING':
+            reasons=diag.get('reasons',[])
+            if 'CLOSED_REFERENCE_PRICE_UNCORROBORATED' in reasons:stats['QUOTE_REFERENCE_CONFLICT']+=1
+            elif any(v.get('scope_status') for v in diag.get('source_review',[])):stats['QUOTE_SCOPE_REVIEW']+=1
+            else:stats['QUOTE_OTHER_PENDING']+=1
     # Stable diagnosis: no timestamp churn for unchanged historical gaps.
     for rid,(row,diag) in diags.items():
         value=r.compact(diag)

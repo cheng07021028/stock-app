@@ -76,8 +76,10 @@ def load_archive(root=ROOT,now=None):
     if not calendar_state['ready']:raise ValueError(calendar_state['reason'])
     _,sig=ar._archive_manifest(path)
     cache_key=(str(root),now.date(),now.hour>=19,(now.hour,now.minute)>=(18,15),sig)
-    if _ARCHIVE and _ARCHIVE[0]==cache_key and time.monotonic()-_ARCHIVE[1]<1800:
-        return _ARCHIVE[2]
+    if _ARCHIVE and _ARCHIVE[0]==cache_key and now>=_ARCHIVE[2].cal.now and time.monotonic()-_ARCHIVE[1]<1800:
+        # Reuse immutable bars but never reuse the old retry clock.
+        cached=copy.copy(_ARCHIVE[2]);cached.cal=copy.copy(cached.cal);cached.cal.now=now
+        return cached
     cal,markets,index,errors=ar._index(path,asof=now)
     if errors:raise ValueError('H190_ARCHIVE_ERROR '+str(errors[:3]))
     c=load_calendar(root,now)
@@ -459,10 +461,13 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
                             if str(item.get(prefix+'_observed_at',''))>str(v.get(prefix+'_observed_at','')):
                                 v.update({x:item[x] for x in (prefix+'_observed_at',prefix+'_status') if x in item})
         kwargs={'prior_reviews':prior} if extended else {}
+        if local_manual:kwargs['manual']=True
         result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=120 if extended else 45,**kwargs)
         verified=sum(len(x.get('verified_codes',[])) for x in result['targets'])
         summary={'status':'RECHECKED','requests':result['requests'],'verified':verified,
-                 'target_days':len(result['targets']),'counts':dict(Counter(x['status'] for x in result['targets'])),
+                 'exact_gap_targets':len(items),'target_days':len(result['targets']),
+                 'daily_cooled_quotes':sum(len(x.get('cooled_codes',[])) for x in result['targets']),
+                 'daily_next_retry_epoch':min((x['next_retry_epoch'] for x in result['targets'] if x.get('next_retry_epoch')),default=0),'counts':dict(Counter(x['status'] for x in result['targets'])),
                  'scope_reviewed':len(result.get('scope_reviews',[])),
                  'source_reasons':dict(Counter(x.get('source_reason',x['status']) for x in result['targets'])),
                  'scope_reasons':dict(Counter(x.get('scope_status','UNKNOWN') for x in result.get('scope_reviews',[])))}
@@ -489,12 +494,13 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
         try:
             # Daily and monthly endpoints can share the same exchange limit.
             limited={t['market'] for t in result['targets'] if t.get('source_reason')=='HTTP_429'}
-            monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75,prior_reviews=prior)
+            monthly=monthly_review([i for i in items if i['market'] not in limited],a,budget=8,max_seconds=75,prior_reviews=prior,**({'manual':True} if local_manual else {}))
             summary['monthly_requests']=monthly['requests']
             summary['monthly_reviewed']=len(monthly['reviews'])
             summary['monthly_reasons']=dict(Counter(x.get('monthly_status','UNKNOWN') for x in monthly['reviews']))
             summary['monthly_remaining_groups']=monthly['remaining_groups']
             summary['monthly_cooldown_groups']=monthly.get('cooldown_groups',0)
+            for field in ('target_groups','eligible_groups','next_retry_epoch'):summary['monthly_'+field]=monthly.get(field,0)
             for item in monthly['reviews']:
                 k=(item['market'],item['day'],item['code'])
                 review.setdefault(k,dict(market=k[0],day=k[1],code=k[2])).update(item)
@@ -502,12 +508,14 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
             summary['monthly_error']=type(exc).__name__
         try:
             from godpick_h258r27_evidence import collect_esb
-            esb,esb_stats=collect_esb(items,a,root,prior=prior)
+            esb,esb_stats=collect_esb(items,a,root,prior=prior,**({'manual':True} if local_manual else {}))
             for k,item in esb.items():review.setdefault(k,{}).update(item)
             summary.update(esb_stats)
         except Exception as exc:
             summary['esb_error']=type(exc).__name__
         _R17_REVIEWS[key]=review
+    if not any(summary.get(k,0) for k in ('requests','monthly_requests','esb_requests','esb_discovery_requests')):
+        summary['status']='NO_NETWORK_QUERY'
     return a,summary
 
 

@@ -1,0 +1,13 @@
+R34 new tests included in set 1: 21 pass.
+Regression set 1:
+........................................................................ [ 35%]
+........................................................................ [ 70%]
+...........................................................              [100%]
+203 passed in 2.42s
+
+Regression set 2 (disjoint):
+......................................................................   [100%]
+70 passed in 11.37s
+
+Manifest 155/155 SHA256, guard PASS.
+Historical CSV replay at 2026-12-03 19:46 Asia/Taipei: legacy ESB_SOURCE_PENDING 453 targets; old due 0; R34 due 453; 26 distinct code/month groups. Offline only, no official data received.
