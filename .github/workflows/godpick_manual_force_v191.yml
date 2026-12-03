@@ -1,4 +1,4 @@
-name: GodPick H258-R23 Direct Manual Full Refresh
+name: GodPick H258-R24 Direct Manual Full Refresh
 run-name: "Direct | force_enabled_jobs | ${{ inputs.request_id }}"
 on:
   workflow_dispatch:
@@ -10,13 +10,47 @@ on:
 permissions:
   contents: write
   actions: read
-concurrency:
-  group: godpick-v191-central-auto-scheduler
-  cancel-in-progress: false
-  queue: max
 jobs:
-  direct:
+  prepare:
+    name: R24 public prefetch (no business write lock)
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      GODPICK_DIRECT_REQUEST: ${{ inputs.request_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify consistent manual release before restoring or claiming
+        run: python godpick_h258r23_deploy_guard.py
+      - name: Install public prefetch dependencies
+        run: python -m pip install 'requests>=2.31,<3'
+      - name: R24 prefetch official calendar and latest TWSE/TPEX in isolated checkout
+        id: prefetch
+        continue-on-error: true
+        run: python tools/h258r24_prefetch.py prepare "$RUNNER_TEMP/r24-public"
+      - uses: actions/upload-artifact@v4
+        if: steps.prefetch.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: r24-public-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r24-public
+          retention-days: 1
+          if-no-files-found: error
+  direct:
+    needs: prepare
+    concurrency:
+      group: godpick-v191-central-auto-scheduler
+      cancel-in-progress: false
+      queue: max
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -50,6 +84,16 @@ jobs:
         run: |
           git fetch origin +refs/heads/runtime-data:refs/remotes/origin/runtime-data
           python tools/restore_runtime_data_v191.py
+      - uses: actions/download-artifact@v4
+        id: public_artifact
+        continue-on-error: true
+        with:
+          name: r24-public-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r24-public
+      - name: R24 merge verified same-run public prefetch (optional)
+        if: steps.public_artifact.outcome == 'success'
+        continue-on-error: true
+        run: python tools/h258r24_prefetch.py merge "$RUNNER_TEMP/r24-public"
       - name: Execute exact direct request and verify permanent results
         run: python godpick_h258r13_direct.py
       - name: H258R22 publish verified public H190 additions
