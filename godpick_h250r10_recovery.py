@@ -92,6 +92,8 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     full=cfg.get('h258r17_full_scan') is True
     r22=full and cfg.get('h258r22_reprobe') is True
     r27=cfg.get('h258r27_evidence') is True
+    action_index=cfg.get('_h258r28_index')
+    from godpick_h258r28_actions import review as action_review
     if fallback_fetch is None and fetch is None and r22:
         fallback_fetch=lambda *args:r.fetch_adjusted(*args,host='query2.finance.yahoo.com')
     fetch=fetch or r.fetch_adjusted
@@ -104,6 +106,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     from godpick_h258r22_reference_audit import cohorts
     stale_cohorts=cohorts(rows,a)
     if idx==0:
+        stats.update(cfg.get('_h258r28_stats') or {})
         for k in ('ADJUSTED_PENDING','ADJUSTED_PROVIDER_DEFERRED','ADJUSTED_SYMBOLS_ATTEMPTED','ADJUSTED_CORROBORATED','PAGE08_CURRENT_REUSED'):
             stats.pop(k,None)
     for row in rows:
@@ -151,6 +154,11 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
             diag['prior_verified_day']=old_day
         if legacy:stats['PAGE08_CURRENT_REUSED']+=1 # legacy label is not a strict adjusted proof
         diag['adjusted']=reason
+        if action_index is not None:
+            event_review=action_review(a,eid,action_index)
+            if event_review['events']:
+                diag['corporate_action_review']=event_review
+                stats[event_review['status']]+=1
         if cross_transfer(eid,a.latest) and not r27:
             diag['adjusted']='CROSS_MARKET_ADJUSTMENT_REVIEW'
             stats['ADJUSTED_CROSS_MARKET_REVIEW']+=1
@@ -444,5 +452,5 @@ def diagnostic_details(df):
             if doc.get('version')!=VERSION or not isinstance(state,str):continue
             if state in ('READY','NOT_DUE') and adj in (None,'VERIFIED'):continue
             reasons=doc.get('reasons') if isinstance(doc.get('reasons'),list) else []
-            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {}),'第二端點核對':r.compact(doc.get('alternate_endpoint_review') or {}),'第二端點原因':str(doc.get('alternate_attempt_reason') or ''),'R27股份轉換估值':r.compact(doc.get('lifecycle_valuation') or {})})
-    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對','第二端點核對','第二端點原因','R27股份轉換估值'])
+            items.append({'record_id':r.text(row.get('record_id')),'股票代號':r.text(row.get('股票代號')),'原始推薦日期':r.text(row.get('推薦日期')),'任務':label,'診斷':state,'原因':'、'.join(str(z) for z in reasons),'還原查詢狀態':adj if isinstance(adj,str) else '', '精確缺漏行情': '、'.join(f"{x.get('market','')}:{x.get('code','')}:{x.get('day','')}" for x in (doc.get('missing') or []) if isinstance(x,dict)) if isinstance(doc.get('missing'),list) else '', '前次核實還原日': str(doc.get('prior_verified_day') or ''), '前次還原查詢結果':str(doc.get('previous_attempt_reason') or ''),'原市場':r.text(row.get('市場別')), '原推薦參考價':r.base_price(row), '休市參考核對':r.compact(doc.get('reference_review') or {}), '官方補證結果':r.compact(doc.get('source_review') or []), '還原原價端點核對':r.compact(doc.get('raw_endpoint_review') or {}),'第二端點核對':r.compact(doc.get('alternate_endpoint_review') or {}),'第二端點原因':str(doc.get('alternate_attempt_reason') or ''),'R27股份轉換估值':r.compact(doc.get('lifecycle_valuation') or {}),'R28除權息事件核對':r.compact(doc.get('corporate_action_review') or {})})
+    return pd.DataFrame(items,columns=['record_id','股票代號','原始推薦日期','任務','診斷','原因','還原查詢狀態','精確缺漏行情','前次核實還原日','前次還原查詢結果','原市場','原推薦參考價','休市參考核對','官方補證結果','還原原價端點核對','第二端點核對','第二端點原因','R27股份轉換估值','R28除權息事件核對'])

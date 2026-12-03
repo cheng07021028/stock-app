@@ -516,7 +516,12 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         rows,msgs,_=h.ensure()
         if p.records_authority_verification_h240().get('status')!='VERIFIED' or not isinstance(rows,list) or not rows:
             safe='｜'.join(str(m)[:650] for m in msgs if 'H250R12' in str(m))
-            return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0},started=t)
+            diagnosis={}
+            if cfg.get('h258r28_actions') and isinstance(rows,list) and all(isinstance(x,dict) for x in rows):
+                from godpick_h258r28_actions import duplicate_review
+                audit=duplicate_review(rows);diagnosis={k:audit[k] for k in ('duplicate_groups','affected_rows','proposed','manual_review')}
+                if diagnosis['affected_rows']:safe+='｜H258R28 本機參考ID衝突組 '+str(diagnosis['duplicate_groups'])+'／涉及 '+str(diagnosis['affected_rows'])+'／人工核對 '+str(diagnosis['manual_review'])
+            return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0,'local_id_review':diagnosis},started=t)
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
         recovery=None
         try:
@@ -545,6 +550,9 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 cfg['_h258r17_source_reviews']=_R17_REVIEWS.get((str(Path(root).resolve()),a.latest),{})
             else:
                 a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget)
+        if r10 and kind==TASKS[0] and cfg.get('h258r28_actions'):
+            from godpick_h258r28_actions import collect
+            cfg['_h258r28_index'],cfg['_h258r28_stats']=collect(rows,a,root,live=os.getenv('GITHUB_ACTIONS')=='true',budget=12)
         limit=archive_limit(cfg,kind)
         if r10:
             from godpick_h250r10_recovery import plan as plan_r10, FIELDS
@@ -578,6 +586,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             marker='｜H258R19｜H258R17' if cfg.get('h258r17_gap_review') else '｜H258R19｜H258R15'
             if cfg.get('h258r22_reprobe'):marker='｜H258R22'+marker
             if cfg.get('h258r27_evidence'):marker='｜H258R27'+marker
+            if cfg.get('h258r28_actions'):marker='｜H258R28'+marker
             if kind==TASKS[0]:marker+=f" 查詢上限 {stats.get('ADJUSTED_SYMBOL_CAP',0)}／實查 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／待查股票 {stats.get('ADJUSTED_SYMBOLS_DEFERRED',0)}"
             if gap_recovery is not None:
                 details['official_gap_recovery']=gap_recovery
@@ -614,7 +623,7 @@ def install_handlers(module):
     if not all(callable(mapping.get(k)) for k in TASKS):raise RuntimeError('R7 central task contract mismatch')
     def bind(k):
         def call(cfg=None):
-            opts=dict(cfg or {},h258r27_evidence=True)
+            opts=dict(cfg or {},h258r27_evidence=True,h258r28_actions=True)
             opts.setdefault('h258r17_gap_review',True)
             return task(k,opts,r10=True)
         call.__name__='h250r7_'+k

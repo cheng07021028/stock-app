@@ -1,0 +1,6 @@
+R28 targeted suite: 105 passed (11.15s).
+R28 related regression: 356 passed (26.86s), command: PYTHONPATH=.:tests python -m pytest -q tests/test_h258r*.py tests/test_h250r7_tracking.py tests/test_h250r10_recovery.py
+Release guard: PASS.
+Release source manifest: 146/146 verified, no errors.
+Live API and Streamlit/GitHub deployment: NOT VERIFIED. API test fixtures are simulated, official public report pages cross-checked.
+Original history not modified.

@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 import godpick_h190_market_archive as ar
 import godpick_h258_calendar as calendar
 
-ALLOW=re.compile(r'data/h190/(?:daily/(?:TWSE|TPEX)/\d{4}-\d{2}-\d{2}\.json\.gz|supplemental/(?:TWSE|TPEX)/\d{4}-\d{2}-\d{2}\.json\.gz|supplemental_more/(?:TWSE|TPEX)/\d{4}-\d{2}-\d{2}/\d{6}\.json\.gz|esb_r27/[1-9]\d{3}/\d{4}-\d{2}/[0-9a-f]{64}\.json\.gz|calendar(?:_checks)?/\d{4}-\d{2}\.json)\Z')
+ALLOW=re.compile(r'data/h190/(?:daily/(?:TWSE|TPEX)/\d{4}-\d{2}-\d{2}\.json\.gz|supplemental/(?:TWSE|TPEX)/\d{4}-\d{2}-\d{2}\.json\.gz|supplemental_more/(?:TWSE|TPEX)/\d{4}-\d{2}-\d{2}/\d{6}\.json\.gz|actions_r28/(?:TWSE|TPEX)/\d{4}-\d{2}/[0-9a-f]{64}\.json\.gz|esb_r27/[1-9]\d{3}/\d{4}-\d{2}/[0-9a-f]{64}\.json\.gz|calendar(?:_checks)?/\d{4}-\d{2}\.json)\Z')
 
 def git(root,*args):
     return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.STDOUT,timeout=90)
@@ -60,6 +60,10 @@ def copy_public(source,target,paths,now):
             if dst.exists():
                 old=ar._read(dst)
                 if old.get('calendar_sha256')==v['calendar_sha256'] and calendar._time(old['observed_at'])>=obs:continue
+        elif '/actions_r28/' in rel:
+            from godpick_h258r28_actions import verify_receipt
+            verify_receipt(src,now)
+            if dst.exists():raise ValueError('corporate action receipt conflict')
         elif '/esb_r27/' in rel:
             from godpick_h258r27_evidence import verify_receipt
             verify_receipt(src,now)
