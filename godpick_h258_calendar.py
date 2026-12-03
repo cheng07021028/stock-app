@@ -69,7 +69,7 @@ def status(root,now):
         return {**out,'ready':True,'reason':'VERIFIED'}
     except (OSError,ValueError,KeyError,TypeError):return out
 
-def refresh(project,*,http=None,now=None,timeout=10):
+def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
     """One bounded recovery attempt per process/cutoff per 20 minutes.
     Refresh only the required month and its unfinished immediate predecessor.
     Collect missing latest official quotes independently; never replace existing bars.
@@ -80,9 +80,10 @@ def refresh(project,*,http=None,now=None,timeout=10):
         key=(str(root.resolve()),target.isoformat());tick=time.monotonic()
         if tick-_ATTEMPTS.get(key,-1e20)<COOLDOWN:return {**status(root,now),'refresh':'COOLDOWN','requests':0}
         _ATTEMPTS.clear();_ATTEMPTS[key]=tick
-        if http is None:
-            import requests
-            http=requests.Session()
+        own_http = http is None
+        if own_http:
+            import requests as _requests
+            http=_requests.Session()
         wanted=[m];prev=(now.date().replace(day=1)-timedelta(days=1)).isoformat()[:7]
         p=root/'calendar'/(prev+'.json')
         if prev!=m and p.exists():
@@ -102,13 +103,27 @@ def refresh(project,*,http=None,now=None,timeout=10):
         state=status(root,stamp())
         if state['ready'] and not errors:
             day=state['latest']
-            for market,url in ar.URLS.items():
+            def fetch_market(market,url):
+                attempted=0;client=http
                 try:
                     path=root/'daily'/market/(day+'.json.gz')
-                    if path.exists():continue
-                    requests+=1
+                    if path.exists():return market,attempted,None
+                    # Each parallel request uses its own Session in production.
+                    if parallel_markets and own_http:client=_requests.Session()
+                    attempted=1
                     params={'date':day.replace('-',''),'type':'ALLBUT0999','response':'json'} if market=='TWSE' else {'date':day.replace('-','/'),'type':'EW','response':'json'}
-                    raw=ar._get(http,url,params,timeout)
+                    raw=ar._get(client,url,params,timeout)
                     ar.save_day(root,ar.parse_daily(raw,market,day,observed_at=stamp().isoformat()))
-                except Exception as ex:errors[market]=type(ex).__name__
+                    return market,attempted,None
+                except Exception as ex:return market,attempted,type(ex).__name__
+                finally:
+                    if client is not http:client.close()
+            if parallel_markets:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results=list(pool.map(lambda pair:fetch_market(*pair),ar.URLS.items()))
+            else:results=[fetch_market(m,u) for m,u in ar.URLS.items()]
+            for market,n,error in results:
+                requests+=n
+                if error:errors[market]=error
         return {**state,'refresh':'SOURCE_PENDING' if errors or not state['ready'] else 'VERIFIED','requests':requests,'errors':errors}

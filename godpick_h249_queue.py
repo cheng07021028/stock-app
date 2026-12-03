@@ -123,13 +123,26 @@ def queue_doc(obj,day):
         if any(j not in MODES or not isinstance(v,dict) or v.get('state') not in ('STARTED','RETURNED') for j,v in r['jobs'].items()):raise GuardError('H249 invalid job journal')
     return obj
 
-def enqueue(store,mode,now=None,*,route="",full_scope=False):
+def enqueue(store,mode,now=None,*,route="",full_scope=False,coalesce_pending=False,active_pending=()):
     if route not in ("", "direct_r13") or (route and mode!="force_enabled_jobs"):raise GuardError("invalid route")
     if mode not in MODES:raise GuardError('H249 unknown manual mode')
     if full_scope and (route!='direct_r13' or mode!='force_enabled_jobs'):raise GuardError('R21 invalid full scope')
     now=now or clock();day=daytag(now);rid=day+'-'+uuid.uuid4().hex
-    # A new explicit full-scope click is a new request, not a replay of an old
-    # request. Actions shared writer concurrency + exact claim remain mandatory.
+    # R24: optional coalescing only for an unclaimed full-scope request.
+    # The default API still permits an explicit fresh batch. A short same-day
+    # CAS window catches simultaneous clicks even before Actions lists the Run.
+    live=frozenset(active_pending)
+    def reusable(r):
+        return (full_scope and coalesce_pending and r.get('full_scope') is True
+                and r.get('route')==route and r.get('mode')==mode and r.get('state')=='QUEUED'
+                and not r.get('owner') and not r.get('jobs')
+                and timedelta(0)<=now-parsed(r['created_at'])<timedelta(hours=24)
+                and (r['id'] in live or now-parsed(r['created_at'])<timedelta(seconds=90)))
+    if full_scope and coalesce_pending:
+        oldday=daytag(now-timedelta(days=1));old,_=store.read(qpath(oldday))
+        for r in queue_doc(old,oldday)['requests'].values():
+            if reusable(r):return r,False
+    # Actions shared writer concurrency + exact claim remain mandatory.
     # Deduplicate pending same-mode across midnight. Same-day CAS covers competing sessions.
     if not full_scope:
         oldday=daytag(now-timedelta(days=1));old,_=store.read(qpath(oldday))
@@ -142,6 +155,7 @@ def enqueue(store,mode,now=None,*,route="",full_scope=False):
             # Never replace a request already created by this exact CAS intent.
             return d,(d['requests'][rid],True)
         for r in d['requests'].values():
+            if reusable(r):return d,(r,False)
             if not full_scope and r['mode']==mode and r.get('route','')==route and r['state'] in ACTIVE:return d,(r,False)
         if len(d['requests'])>=MAX_DAY:raise GuardError('H249 daily queue capacity reached; no deletion')
         r={'id':rid,'mode':mode,'created_at':stamp(now),'updated_at':stamp(now),'state':'QUEUED','owner':'','jobs':{},'claims':0}

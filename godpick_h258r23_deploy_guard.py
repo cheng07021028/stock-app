@@ -6,7 +6,7 @@ import hashlib
 import inspect
 import json
 
-VERSION='V191-H258-R23'
+VERSION='V191-H258-R24'
 ROOT=Path(__file__).resolve().parent
 # Include the full launch chain, not data or user settings. Other release files
 # can be checked separately using the existing complete manifest verifier.
@@ -18,7 +18,9 @@ REQUIRED=frozenset({
     'pages/17_系統健康檢查.py','tools/restore_runtime_data_v191.py',
     '.github/workflows/godpick_manual_force_v191.yml',
     'godpick_h250r7_tracking.py','godpick_h250r10_recovery.py',
-    'tools/h258r22_publish_archive.py',
+    'tools/h258r22_publish_archive.py','tools/h258r24_prefetch.py',
+    'godpick_h258r24_activity.py','godpick_h258_calendar.py',
+    '.github/workflows/godpick_auto_scheduler_v191.yml',
 })
 
 def check_release(root=ROOT, *, enqueue=None):
@@ -41,7 +43,7 @@ def check_release(root=ROOT, *, enqueue=None):
     if enqueue is not None:
         try:
             # Catch a stale imported module even when on-disk files are correct.
-            inspect.signature(enqueue).bind(None,'force_enabled_jobs',route='direct_r13',full_scope=True)
+            inspect.signature(enqueue).bind(None,'force_enabled_jobs',route='direct_r13',full_scope=True,coalesce_pending=True,active_pending=())
         except (TypeError,ValueError):
             errors.append('godpick_h249_queue.py（執行中模組介面；須 Reboot APP）')
     return errors

@@ -192,11 +192,15 @@ def snapshot(api,run,*,queue_owner=None):
         else:
             d,msg=api.get('/actions/runs/'+str(run))
             if d is None or not matches_run(d,run):return {'available':False,'error':msg or 'Run identity mismatch'}
-        attempt=str(d['run_attempt']); phase=''; failed_phase=''; progress=None; error=''
+        attempt=str(d['run_attempt']); phase=''; failed_phase=''; progress=None; error=''; prep_status=''; writer_status=''
         # Pending jobs are not started. No unnecessary contents request until running.
         if d.get('status') in {'in_progress','completed'}:
             try:
                 j,_=api.get(f'/actions/runs/{run}/attempts/{attempt}/jobs',params={'per_page':20})
+                for job in arr(obj(j).get('jobs')):
+                    name=str(job.get('name') or '')
+                    if name=='R24 public prefetch (no business write lock)':prep_status=str(job.get('status') or '')
+                    elif name=='direct':writer_status=str(job.get('status') or '')
                 for job in arr(obj(j).get('jobs')):
                     for step in arr(obj(job).get('steps')):
                         if obj(step).get('conclusion') in ('failure','timed_out','cancelled') and not failed_phase:failed_phase=str(step.get('name',''))[:150]
@@ -205,7 +209,7 @@ def snapshot(api,run,*,queue_owner=None):
             except Exception:pass
             try:progress,error=api.read_json(path_for(run,attempt))
             except Exception as exc:error=type(exc).__name__
-        return {'available':True,'run_id':str(run),'attempt':attempt,'status':d.get('status'),'conclusion':d.get('conclusion'),'phase':phase,'failed_phase':failed_phase,'workflow':str(d.get('path','')).split('@')[0],'progress':progress,'progress_error':error,'request_id':request_from_title(d) if not queue_owner or str(d.get('path','')).split('@')[0]==DIRECT_WORKFLOW else ''}
+        return {'available':True,'run_id':str(run),'attempt':attempt,'status':d.get('status'),'conclusion':d.get('conclusion'),'phase':phase,'failed_phase':failed_phase,'workflow':str(d.get('path','')).split('@')[0],'progress':progress,'progress_error':error,'prep_status':prep_status,'writer_status':writer_status,'request_id':request_from_title(d) if not queue_owner or str(d.get('path','')).split('@')[0]==DIRECT_WORKFLOW else ''}
     except Exception as exc:return {'available':False,'error':type(exc).__name__}
 
 def discover_direct_run(api, request_id):
@@ -308,6 +312,8 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
     quality_pending=bool(batch and state=='completed' and snap.get('conclusion') in ('failure','success') and finished==len(plan)>0 and counts['WARNING']>0 and counts['FAILED']==counts['BLOCKED']==0 and obj(batch.get('summary')).get('in_progress') is False and obj(batch.get('summary')).get('executed')==len(plan) and all(obj(batch.get('summary')).get(k.lower())==v for k,v in counts.items()))
     if q.get('route')=='direct_r13' and q.get('owner')==ident and q.get('plan_owner')==ident and q.get('state')=='VERIFIED' and q.get('verification')=='DIRECT_REMOTE_VERIFIER_PASS' and q.get('_direct_verified') is True and q.get('execution_ok') is True and known and state=='completed' and snap.get('conclusion')=='success' and valid_plan(qp,labels) and plan==qp and counts['SUCCESS']==len(plan):all_ok=True
     if state in ACTIVE-{'in_progress'}: title='排隊中：等待專用 Worker 或安全寫入鎖，不代表已執行'
+    elif state=='in_progress' and not rows and snap.get('prep_status') in ACTIVE and snap.get('writer_status')!='in_progress':title='R24 公開行情預抓／初始化中；14項尚未開始'
+    elif state=='in_progress' and not rows and snap.get('prep_status')=='completed' and snap.get('writer_status')!='in_progress':title='R24 預抓階段已結束；正式 Worker 等待啟動／安全寫入鎖（0項已返回）'
     elif state=='in_progress':title='執行中：'+(snap.get('phase') or ('逐項回報中' if rows else '等待本輪進度'))
     elif quality_pending:title='本輪工作皆已返回，品質證據仍待補；嚴格批次驗收未通過（非全部執行失敗）'
     elif terminal_partial and finished<len(plan):title=f'批次已終止（{snap.get("conclusion")}）；{finished}/{len(plan)} 項已返回，未返回工作待查核，不再執行'
@@ -391,18 +397,18 @@ def verified_run_url(api,snap,run):
 
 
 def clear_poll(st):
-    for k in ('_r6_active_probe','_r6_poll','_r15_manual_queue_poll','_r1_recovery_poll','_r14_discovery'):
+    for k in ('_r6_active_probe','_r6_poll','_r15_manual_queue_poll','_r1_recovery_poll','_r14_discovery','_r24_overview'):
         st.session_state.pop(k,None)
 
 
 def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_scope=False):
     """Own fragment: button and progress update together, not just after page rerun."""
     def body():
-        st.markdown('#### H258-R23｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
+        st.markdown('#### H258-R24｜隨時一鍵強制更新14項（獨立執行）' if full_scope else '#### H258-R16｜手動強制執行即時戰情中心（獨立執行）')
         if full_scope:
             from godpick_h258r21_full_scope import full_plan
             plan=full_plan()
-            st.caption('固定14項，不依中央設定、啟用勾選、日期、時段、例行冷卻或舊批次狀態。每次明確點擊送出新派工；有活動寫入時由Actions安全排隊。07保留核心資料及正式交易品質門檻。')
+            st.caption('固定14項，不依中央設定、啟用勾選、日期、時段、例行冷卻或舊批次狀態。公開行情先行預抓；若已有未認領的完整派工，預設合併追蹤，仍可明確新增批次。正式寫入安全排隊。07保留核心資料及正式交易品質門檻。')
         else:
             try:plan=plan_enabled(config,labels)
             except Exception:plan=[]
@@ -464,6 +470,9 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
         busy=bool(number(probe) or m['state'] in ACTIVE or queue_locked)
         disabled=bool(not plan or cool or probe is None or busy or unknown_receipt or (not request_id and number(rid) and not snap.get('available')) or not callable(dispatch))
         if full_scope:disabled=not callable(dispatch)
+        explicit_new=False
+        if full_scope:
+            explicit_new=st.checkbox('另外建立新批次（即使已有等待中的完整派工）',key='h258r24_explicit_new',value=False)
         if st.button('🚀 隨時一鍵強制更新全部14項' if full_scope else f'🚀 手動強制執行全部已啟用工作（{len(plan)}項）',key='h250r5_force_enabled',type='primary',disabled=disabled,use_container_width=True):
             st.session_state['_r5_click_epoch']=time.time();st.session_state['_v191_h19_autocatchup_try_epoch']=time.time()
             st.info('正在受理手動強制更新：核對專用工作流程及建立永久派工，尚未開始業務更新。')
@@ -478,11 +487,11 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                 if active is None:st.warning('未派送：'+msg);return
                 if active:st.session_state['_r5_receipt']={'ok':True,'run_id':active,'manual_job':MODE,'message':msg}
                 else:
-                    details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details,**({'full_scope':True} if full_scope else {}))
+                    details={};ok,msg=dispatch(token=token,owner=owner,repo=repo,branch=branch,wakeup_source='page17_h250r5_force_enabled',manual_job=MODE,receipt=details,**({'full_scope':True,'coalesce_pending':not explicit_new} if full_scope else {}))
                     # Any ambiguous response is held until user confirms Actions; never auto-resend.
                     st.session_state['_r5_receipt']={'ok':bool(ok),'manual_job':MODE,'message':str(msg),**details}
                     if not ok:st.session_state['_r5_receipt']['uncertain']=not bool(details.get('not_started'));st.error(str(msg))
-                    else:st.info('永久派工已受理；專用 Run 啟動狀態請看本次回執。')
+                    else:st.info('已加入同一等待批次；沒有新增 Run。' if details.get('coalesced') else '永久派工已受理；專用 Run 啟動狀態請看本次回執。')
                 clear_poll(st)
                 st.rerun()
             except Exception as exc:
@@ -515,9 +524,9 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                 if queue_state=='QUEUED':
                     if row.get('route')=='direct_r13':
                         if snap.get('status')=='completed':st.warning('本次專用 Run 已結束，但尚無認領證據；請核對啟動階段及日誌。')
-                        elif snap.get('status')=='in_progress':st.info('專用 Run 正在初始化／等待認領；尚未確認業務工作已開始。')
+                        elif snap.get('status')=='in_progress':st.info(m['title']+'；尚未確認業務工作已開始。')
                         else:st.info('專用人工派工已受理，等待 Actions 啟動／安全寫入鎖。中央例行 Worker 不會認領。')
-                        if st.button('重新送出同一尚未認領派工（不新增批次）',key='h258r13_resubmit',disabled=bool(snap.get('status') in ACTIVE or number(probe) or probe is None)):
+                        if st.button('重新送出同一尚未認領派工（不新增批次）',key='h258r13_resubmit',disabled=bool(snap.get('status') in ACTIVE or ((number(probe) or probe is None) and not (full_scope and snap.get('available') and snap.get('status')=='completed')))):
                             from godpick_h258r13_direct import submit
                             from godpick_h249_queue import Store
                             ok,msg,details=submit(Store(token,owner,repo),request_id);st.session_state['_r5_receipt']={**receipt,**details,'message':msg};st.info(msg);clear_poll(st);st.rerun()
@@ -613,13 +622,35 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
             if table:st.dataframe(table,hide_index=True,use_container_width=True,height=min(620,38*(len(table)+1)+8))
         if snap.get('progress_error') and not m['batch']:st.caption('尚未取得逐項遠端回報：'+str(snap['progress_error'])+'。若流程已完成，須核對永久履歷；不推測進度。')
         if busy:
-            st.info(('可送出新的14項獨立派工；若已有寫入批次，新的Run將安全排隊，舊批次保留查核。' if full_scope else ('已有人工批次排隊／執行中，已鎖定重複派送。' if number(probe) or m['state'] in ACTIVE else '本次永久派工尚未終結或遠端狀態未核實，已鎖定重複派送。'))+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))
+            st.info(('可送出新的14項獨立派工並安全排隊；預設合併尚未認領的完整派工，舊批次保留查核。' if full_scope else ('已有人工批次排隊／執行中，已鎖定重複派送。' if number(probe) or m['state'] in ACTIVE else '本次永久派工尚未終結或遠端狀態未核實，已鎖定重複派送。'))+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))
             if not request_id and number(probe) and str(probe)!=rid and st.button('切換查看目前活動人工批次',key='h250r6_follow_active'):
                 st.session_state['_r5_receipt']={'ok':True,'run_id':str(probe),'manual_job':MODE,'message':'使用者選擇活動Run'};st.rerun()
         elif probe is None:st.warning(('活動批次未能查核；仍可嘗試建立新永久派工，須由GitHub確認：' if full_scope else '活動批次未能查核，暫停派送：')+str(probe_msg))
 
         if full_scope and token and part(owner) and part(repo):
             recovery=recent_requests(st,token,owner,repo)
+        if full_scope and api:
+            with st.expander('R24｜全部活動人工／中央批次（唯讀）',expanded=True):
+                try:
+                    from godpick_h258r24_activity import overview
+                    cache=obj(st.session_state.get('_r24_overview'));tick=time.monotonic()
+                    if cache.get('repo')!=(owner,repo) or tick-cache.get('at',-1000)>=15:
+                        activity=overview(api,recovery.get('rows',[]));st.session_state['_r24_overview']={'repo':(owner,repo),'at':tick,'value':activity}
+                    else:activity=cache['value']
+                    table=[]
+                    for x in activity['rows']:
+                        status={'in_progress':'已啟動／階段待核','queued':'等待','pending':'等待','waiting':'等待','requested':'已請求'}.get(x['status'],x['status'])
+                        if x['claimed']:status='已認領；業務回報'
+                        if x['kind']=='人工' and not x['claimed'] and x['status']=='in_progress':status='預抓／初始化或寫入等待；未認領'
+                        table.append({'通道':x['kind'],'Run ID':x['run'],'提交時間':x['created_at'],'狀態':status,'已返回':str(x['returned']) if x['returned'] is not None else '未核實','目前工作':'、'.join(labels.get(k,k) for k in x['running']) or '—','永久派工':x['request_id'] or '—'})
+                    if table:st.dataframe(table,hide_index=True,use_container_width=True)
+                    elif not activity['partial']:st.caption('未發現最近100筆清單中的活動批次。')
+                    if activity['partial']:st.warning('部分活動清單未取得；不能據此判定無其他批次。')
+                    st.caption('依實際建立時間顯示，非保證排隊順位。預抓不計入14項完成；未認領時不假設已執行。')
+                    for x in activity['rows']:
+                        if x['request_id'] and st.button('查看人工 Run '+x['run'],key='r24_follow_'+x['run']):
+                            st.session_state['_r5_receipt']={'ok':True,'request_id':x['request_id'],'manual_job':MODE,'message':'使用者切換活動批次，非新派送'};clear_poll(st);st.rerun()
+                except Exception as exc:st.caption('活動清單暫不可用：'+type(exc).__name__)
         if (full_scope or not request_id) and recovery.get('available'):
             # Explicit operator selection. The view is marked as historical/recovered
             # and no request is created, edited or claimed here.

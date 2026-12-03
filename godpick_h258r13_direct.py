@@ -30,7 +30,7 @@ def submit(store, rid, *, post=None):
         return False, 'R13 派送結果未知：'+type(exc).__name__, {}
 
 
-def dispatch(*,token,owner,repo,branch='main',receipt=None,full_scope=False,**kw):
+def dispatch(*,token,owner,repo,branch='main',receipt=None,full_scope=False,coalesce_pending=False,**kw):
     if receipt is not None:receipt.clear()
     if branch!='main':return False,'R13 專用工作流程僅使用 main'
     from godpick_h258r23_deploy_guard import check_release
@@ -40,10 +40,17 @@ def dispatch(*,token,owner,repo,branch='main',receipt=None,full_scope=False,**kw
         return False,'R23 部署版本不一致；未建立永久派工、未送出 Actions：'+'、'.join(errors)
     try:
         store=q.Store(token,owner,repo)
-        row,new=q.enqueue(store,MODE,route=ROUTE,full_scope=full_scope)
+        if full_scope and coalesce_pending:
+            from godpick_h258r24_activity import active_pending_ids
+            live=active_pending_ids(store)
+            row,new=q.enqueue(store,MODE,route=ROUTE,full_scope=True,coalesce_pending=True,active_pending=live)
+        else:
+            row,new=q.enqueue(store,MODE,route=ROUTE,full_scope=full_scope)
         rid=row['id']
         if receipt is not None:receipt.update(request_id=rid,route=ROUTE,full_scope=bool(row.get('full_scope')))
-        if not new:return True,'R13 已有人工永久派工 '+rid+'；不建立新批次'
+        if not new:
+            if receipt is not None:receipt.update(coalesced=True)
+            return True,'R24 已加入尚未認領的完整人工派工 '+rid+'；未重複送出 Actions，請核對該批次啟動狀態'
         ok,msg,details=submit(store,rid)
         if receipt is not None:receipt.update(details)
         return True, msg+'｜永久派工 '+rid+('；待專用 Worker 認領' if ok else '；尚未確認啟動，可重新送出同一派工，不會由中央排程接手')
