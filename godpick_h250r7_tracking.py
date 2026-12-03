@@ -437,7 +437,7 @@ def exact_commit(rows,patch,sig,h,p):
 # recommendation identities, no mutation of existing H190 bars or references.
 _R15_RECOVERY_DONE=set()
 _R17_REVIEWS={}
-def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,kind=None):
+def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,kind=None,esb_endpoint=None):
     from godpick_h250r10_recovery import live_gap_items, GAP_FIELDS
     from tools.h250r10_gap_repair import recover,monthly_review
     key=(str(Path(root).resolve()),a.latest)
@@ -508,14 +508,14 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
             summary['monthly_error']=type(exc).__name__
         try:
             from godpick_h258r27_evidence import collect_esb
-            esb,esb_stats=collect_esb(items,a,root,prior=prior,**({'manual':True} if local_manual else {}))
+            esb,esb_stats=collect_esb(items,a,root,prior=prior,**({'manual':True, **({'endpoint_override':esb_endpoint} if esb_endpoint else {})} if local_manual else {}))
             for k,item in esb.items():review.setdefault(k,{}).update(item)
             summary.update(esb_stats)
         except Exception as exc:
             summary['esb_error']=type(exc).__name__
         _R17_REVIEWS[key]=review
-    if not any(summary.get(k,0) for k in ('requests','monthly_requests','esb_requests','esb_discovery_requests')):
-        summary['status']='NO_NETWORK_QUERY'
+    if not any(summary.get(k,0) for k in ('requests','monthly_requests','esb_requests')):
+        summary['status']='SOURCE_DISCOVERY_ONLY' if summary.get('esb_discovery_requests') else 'NO_NETWORK_QUERY'
     return a,summary
 
 
@@ -602,10 +602,10 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             extended=cfg.get('h258r17_gap_review') is True
             gap_recovery_budget=max(1,min(int(cfg.get('official_gap_days',4)),12 if extended else 8))
             if extended:
-                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True,**({'local_manual':True,'kind':kind} if local_manual else {}))
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,extended=True,**({'local_manual':True,'kind':kind, **({'esb_endpoint':cfg['_h258r36_esb_endpoint']} if cfg.get('_h258r36_esb_endpoint') else {})} if local_manual else {}))
                 cfg['_h258r17_source_reviews']=_R17_REVIEWS.get((str(Path(root).resolve()),a.latest),{})
             else:
-                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,**({'local_manual':True,'kind':kind} if local_manual else {}))
+                a,gap_recovery=recover_live_gaps(rows,a,root,budget=gap_recovery_budget,**({'local_manual':True,'kind':kind, **({'esb_endpoint':cfg['_h258r36_esb_endpoint']} if cfg.get('_h258r36_esb_endpoint') else {})} if local_manual else {}))
         if r10 and kind==TASKS[0] and cfg.get('h258r28_actions'):
             phase(48, '核對除權息事件與官方原價')
             from godpick_h258r28_actions import collect

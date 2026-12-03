@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H258-R34'
+VERSION = 'H258-R36'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -79,7 +79,15 @@ def run(kind, *, st=None, progress=None, task_fn=None, auth_fn=None):
             return _receipt(kind,status='BLOCKED',message='資料分支非 runtime-data；未啟動，禁止寫入。',started=started,credential_state=auth.get('state','UNKNOWN'))
         if task_fn is None:
             from godpick_h250r7_tracking import task as task_fn
-        result=task_fn(kind,options(step),r10=True)
+        cfg=options(step)
+        if st is not None:
+            route=str(st.session_state.get('_h258r36_esb_endpoint','') or '').strip()
+            if route:
+                from godpick_h258r27_evidence import _api_url
+                try:cfg['_h258r36_esb_endpoint']=_api_url(route)
+                except ValueError:
+                    return _receipt(kind,status='BLOCKED',message='興櫃資料接口非有效櫃買中心同源資料路徑；請清空設定或確認網址。',started=started,failed_phase=last_phase,error_type='ESB_ENDPOINT_INVALID')
+        result=task_fn(kind,cfg,r10=True)
         if not isinstance(result,dict): raise ValueError('Invalid task result')
         d=result.get('details') or {}; d=d if isinstance(d,dict) else {}
         stats=d.get('diagnostics') or {};stats=stats if isinstance(stats,dict) else {}
@@ -157,8 +165,12 @@ def render_receipt(st):
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H258-R34｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H258-R36｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
+        st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
+        st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')
+        st.text_input('櫃買中心官方資料路徑（選用）',key='_h258r36_esb_endpoint')
+        st.caption('僅接受 https://www.tpex.org.tw/www/zh-tw/ 下的資料路徑。指定接口不代表驗證成功，仍需逐日、代號及欄位核對。')
         if not verified:st.warning('目前僅為待核實快照；以下不能當作正式權威驗收。')
         if not df.empty:
             st.dataframe(diagnostics_table(df),hide_index=True,use_container_width=True)
@@ -168,7 +180,7 @@ def render_center(st,df,verified=False):
                 safe=detail.copy()
                 for c in safe.columns:
                     safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R34_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R36_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
             queue=queue_from_rows(df.to_dict('records'))
             st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
         st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
@@ -181,5 +193,5 @@ def render_center(st,df,verified=False):
             st.caption(r.get('message',''))
             st.json({x:r.get(x,{}) for x in ('failed_phase','error_type','stats','gaps','recovery','public_evidence')})
         if history:
-            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R34_Receipts.json',mime='application/json',key='h258r32_receipts')
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R36_Receipts.json',mime='application/json',key='h258r32_receipts')
         st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')

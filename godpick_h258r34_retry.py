@@ -12,6 +12,14 @@ def wait_seconds(source, status, *, manual=False):
     # Only transient transport/5xx failures get earlier manual retry. Never
     # accelerate throttling, authorization, empty reports, or price conflicts.
     transient=status in ('SOURCE_UNAVAILABLE','PROVIDER_ERROR','ESB_SOURCE_TIMEOUT','ESB_SOURCE_READTIMEOUT','ESB_SOURCE_CONNECTTIMEOUT','ESB_SOURCE_CONNECTIONERROR','ESB_SOURCE_PENDING') or bool(re.fullmatch(r'(?:ESB_)?HTTP_(?:408|5\d\d)',status))
+    # R36: manual negative observations are retryable after an hour, not a week.
+    # This does not convert absence to positive evidence. Never accelerate 429,
+    # authorization, archive conflicts, or adjusted-price disagreement.
+    if manual and ((source=='daily' and status=='NO_TARGET_QUOTES_CONFIRMED') or
+                   (source=='monthly' and status in ('NOT_LISTED_IN_REPORT','MONTHLY_POSITIVE_SCOPE_REVIEW','MONTHLY_EMPTY_UNPROVEN','MONTHLY_FIELDS_UNPROVEN','MONTHLY_IDENTITY_UNPROVEN','MONTHLY_UNIT_UNPROVEN'))):
+        return min(seconds,3600)
+    if manual and source=='esb' and status in ('ESB_FORM_ACTION_UNPROVEN','ESB_FORM_UNPROVEN','ESB_FORM_FIELDS_UNPROVEN'):
+        return min(seconds,1800)
     return min(seconds,1800) if manual and transient else seconds
 
 def next_due(source, status, stamp, now, *, manual=False):

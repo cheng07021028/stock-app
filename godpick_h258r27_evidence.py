@@ -140,7 +140,7 @@ class _Form(HTMLParser):
         attrs=dict(attrs)
         if tag=='form':
             if attrs.get('id')=='tables-form':
-                self.current=[attrs.get('action'),set()];self.forms.append(self.current)
+                self.current=[attrs.get('action'),set(),{k:attrs[k] for k in ('data-action','data-url','data-api','data-endpoint') if attrs.get(k)}];self.forms.append(self.current)
             else:self.current=None
         elif self.current is not None and tag in ('input','select') and attrs.get('name'):
             self.current[1].add(attrs['name'])
@@ -155,9 +155,16 @@ def discover_esb_endpoint(http):
     if not isinstance(body,str) or len(body)>2_000_000:raise ValueError('ESB_FORM_BODY_UNPROVEN')
     parser=_Form();parser.feed(body)
     if len(parser.forms)!=1:raise ValueError('ESB_FORM_UNPROVEN')
-    action,fields=parser.forms[0]
+    action,fields,alternates=parser.forms[0]
     if not {'code','date'}<=fields:raise ValueError('ESB_FORM_FIELDS_UNPROVEN')
-    return _api_url(action)
+    # HTML forms may use a placeholder action and a published data attribute.
+    # Reject ambiguous or cross-origin candidates; never invent an endpoint.
+    candidates=set()
+    for value in [action,*alternates.values()]:
+        if not value or value.strip() in ('#','javascript:void(0)','javascript:void(0);'):continue
+        candidates.add(_api_url(value))
+    if len(candidates)!=1:raise ValueError('ESB_FORM_ACTION_UNPROVEN')
+    return candidates.pop()
 
 def fetch_esb_json(http,endpoint,code,month):
     endpoint=_api_url(endpoint)
@@ -181,12 +188,12 @@ def verify_receipt(path,now):
     return v
 
 
-def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False):
+def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoint_override=None):
     """Only known scope reviews; bounded, separate public archive, never mutate H190 bars."""
     from godpick_h258r19_market_scope import scope_review
     from godpick_h258r34_retry import next_due
     queue=defaultdict(set);prior=prior or {};now=a.cal.now;out={};requests=0;found=0;deadline=time.monotonic()+60
-    cooled=0;cached=0;deferred=0;retry_times=[];endpoint=None;discovery_error=None;discovery_requests=0;limited=False
+    cooled=0;cached=0;deferred=0;retry_times=[];endpoint=_api_url(endpoint_override) if manual and endpoint_override else None;discovery_error=None;discovery_requests=0;limited=False
     for x in items:
         m,c,d=x['market'],x['code'],x['day'];s=scope_review(m,c,d,a)
         if s and s.get('scope_status')=='EMERGING_SCOPE_REVIEW':queue[c,d[:7]].add(d)
@@ -241,4 +248,4 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False):
             elif attempted and not failure:v.update(esb_status='ESB_NO_TARGET_LAST_TRADE',esb_observed_at=now.isoformat())
             else:continue
             out[k]=v
-    return out,{'esb_requests':requests,'esb_verified_targets':found,'esb_target_groups':len(queue),'esb_discovery_requests':discovery_requests,'esb_discovery_error':discovery_error or '','esb_cooldown_groups':cooled,'esb_cached_groups':cached,'esb_deferred_groups':deferred,'esb_next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}
+    return out,{'esb_requests':requests,'esb_verified_targets':found,'esb_target_groups':len(queue),'esb_discovery_requests':discovery_requests,'esb_endpoint_override_used':bool(manual and endpoint_override),'esb_discovery_error':discovery_error or '','esb_cooldown_groups':cooled,'esb_cached_groups':cached,'esb_deferred_groups':deferred,'esb_next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}

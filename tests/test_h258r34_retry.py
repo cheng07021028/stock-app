@@ -20,7 +20,10 @@ def test_manual_transient_recheck_only_after_half_hour(source,status):
 @pytest.mark.parametrize('source,status',[('daily','NO_TARGET_QUOTES_CONFIRMED'),('monthly','MONTHLY_FIELDS_UNPROVEN'),('esb','ESB_HTTP_429'),('adjusted','OFFICIAL_RAW_MISMATCH'),('daily','HTTP_403')])
 def test_evidence_and_rate_limit_cooldown_unchanged(source,status):
     assert not retry.eligible(source,status,t.NOW-timedelta(minutes=31),t.NOW,manual=True)
-    assert retry.wait_seconds(source,status,manual=True)==retry.wait_seconds(source,status)
+    if status in ('NO_TARGET_QUOTES_CONFIRMED','MONTHLY_FIELDS_UNPROVEN'):
+        assert retry.wait_seconds(source,status,manual=True)==3600
+    else:
+        assert retry.wait_seconds(source,status,manual=True)==retry.wait_seconds(source,status)
 
 def test_deferred_not_a_real_observation():
     assert retry.eligible('daily','BUDGET_DEFERRED',t.NOW,t.NOW,manual=True)
@@ -32,6 +35,7 @@ def test_daily_manual_rechecks_transport_failure_but_not_negative_quote(tmp_path
         res=gap.recover([item],tmp_path,apply=True,durable=True,archive=a,now=a.cal.now,prior_reviews=prior,manual=True,pause=0)
         assert res['requests']==fget.call_count==1
         prior['TWSE',d,'2330']['daily_status']='NO_TARGET_QUOTES_CONFIRMED'
+        prior['TWSE',d,'2330']['daily_observed_at']=(a.cal.now-timedelta(minutes=59)).isoformat()
         res=gap.recover([item],tmp_path,apply=True,durable=True,archive=a,now=a.cal.now,prior_reviews=prior,manual=True,pause=0)
         assert res['requests']==0 and res['targets'][0]['status']=='COOLDOWN'
         assert res['targets'][0]['next_retry_epoch']>a.cal.now.timestamp()
@@ -43,6 +47,7 @@ def test_monthly_manual_retries_transient_not_schema():
         res=gap.monthly_review([item],a,now=a.cal.now,prior_reviews=prior,manual=True)
         assert res['requests']==fget.call_count==1
         prior['TWSE',d,'2330']['monthly_status']='MONTHLY_FIELDS_UNPROVEN'
+        prior['TWSE',d,'2330']['monthly_observed_at']=(a.cal.now-timedelta(minutes=59)).isoformat()
         res=gap.monthly_review([item],a,now=a.cal.now,prior_reviews=prior,manual=True)
         assert res['requests']==0 and res['cooldown_groups']==1 and res['next_retry_epoch']>a.cal.now.timestamp()
 
