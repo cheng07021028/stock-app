@@ -9,6 +9,7 @@ on:
       - godpick_h193_joint_decision.py
       - godpick_h200_integrated.py
       - godpick_h195_command_center.py
+      - tools/h195_daily_command.py
       - godpick_h199_adaptive_weights.py
       - .github/workflows/h195_daily_command.yml
   schedule:
@@ -34,7 +35,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'pandas==2.3.3' 'numpy>=1.26,<3' 'requests>=2.31,<3' 'openpyxl>=3.1.2,<4'
-      - run: python tools/h195_daily_command.py --out h195_output
+      - run: python tools/h195_daily_command.py --out h195_output --snapshot-only
       - name: Publish read-only research snapshot
         shell: bash
         run: |
@@ -48,6 +49,8 @@ jobs:
             git pull --rebase origin main
             git push origin HEAD:main
           fi
+      - name: Export optional research workbook after publication
+        run: python tools/h195_daily_command.py --out h195_output --export-only
       - uses: actions/upload-artifact@v4
         if: always()
         with:
