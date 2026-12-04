@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H258-R39'
+VERSION = 'H258-R40'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -207,15 +207,85 @@ def render_receipt(st):
             if r.get('gaps'):st.caption('原因：'+'、'.join(f'{k} {v}' for k,v in sorted(r['gaps'].items(),key=lambda x:-x[1])[:5]))
 
 
+
+def source_probe(*, http=None, now=None):
+    """Four fixed official public requests, no authority or evidence writes.
+
+    Preserve the actual JSON table shapes for diagnosis; never promote as evidence.
+    Reject redirects, avoid credentials, and cap the exported payload.
+    """
+    import json
+    from godpick_h258r28_actions import URLS, TPEX_ACTION_API, parse_report
+    from godpick_h258r27_evidence import discover_esb_endpoint, _api_url, parse_esb
+    if http is None:
+        import requests
+        http=requests.Session()
+    now=now or datetime.now(ZoneInfo('Asia/Taipei'))
+    report={'version':VERSION,'observed_at':now.isoformat(),'diagnostic_only':True,'samples':{}}
+    def fetch(key,url,params,validate):
+        item={'source':url,'params':params}
+        try:
+            response=http.get(url,params=params,headers={'Accept':'application/json','User-Agent':'StockApp-H258R40/1.0'},timeout=8,allow_redirects=False)
+            item['http_status']=response.status_code
+            if response.status_code!=200:raise ValueError('HTTP_'+str(response.status_code))
+            raw=response.json()
+            if not isinstance(raw,dict):raise ValueError('JSON_SHAPE_UNPROVEN')
+            if len(json.dumps(raw,ensure_ascii=False).encode('utf-8'))>1_000_000:raise ValueError('JSON_SIZE_LIMIT')
+            # No request/response headers, cookies, session state, exception body or credentials.
+            # Only public table contents and report metadata; exclude unrelated response keys.
+            keys=('title','subtitle','name','code','stockNo','stockCode','股票代號','證券代號','stat','fields','headers','data','date','startDate','endDate','total','totalCount')
+            def table(obj):return {k:obj[k] for k in keys if k in obj}
+            sample=table(raw)
+            if isinstance(raw.get('tables'),list):sample['tables']=[table(t) for t in raw['tables'] if isinstance(t,dict)]
+            item['public_json']=sample
+            try:item['validated_rows']=len(validate(raw));item['parser_status']='VERIFIED_SAMPLE_ONLY'
+            except Exception as exc:
+                msg=str(exc)
+                item['parser_status']=msg if re.fullmatch(r'(?:ACTION|ESB)_[A-Z0-9_]{1,90}',msg) else type(exc).__name__
+        except Exception as exc:
+            msg=str(exc)
+            item['error']=msg if re.fullmatch(r'(?:HTTP_[0-9]{3}|JSON_SHAPE_UNPROVEN|JSON_SIZE_LIMIT)',msg) else type(exc).__name__
+        report['samples'][key]=item
+        return item.get('http_status')!=429
+    for m in ('TWSE','TPEX'):
+        url=URLS[m] if m=='TWSE' else TPEX_ACTION_API
+        params={'startDate':'20260401','endDate':'20260430','response':'json'} if m=='TWSE' else {'startDate':'2026/04/01','endDate':'2026/04/30','response':'json'}
+        fetch(m+'_2026_04',url,params,lambda raw,m=m:parse_report(raw,m,'2026-04-01','2026-04-30',now))
+    try:
+        endpoint=_api_url(discover_esb_endpoint(http))
+    except Exception as exc:
+        msg=str(exc);report['esb_discovery_error']=msg if re.fullmatch(r'ESB_[A-Z0-9_]{1,90}',msg) else type(exc).__name__
+        return report
+    for code,month in (('3585','2026-07'),('7853','2026-09')):
+        if not fetch('ESB_'+code+'_'+month,endpoint,{'code':code,'date':month.replace('-','/')+'/01','response':'json'},lambda raw,c=code,m=month:parse_esb(raw,c,m,now)):
+            break
+    return report
+
+
+def render_source_probe(st):
+    import json
+    st.markdown('**R40 官方原始回應診斷（唯讀、不派工、不保存績效）**')
+    st.caption('針對已失敗的 2026年4月上市／上櫃除權息、3585 2026年7月及7853 2026年9月興櫃報表，各取一次公開 JSON。僅供解析查核，非正式證據，不讀取或輸出 Token。')
+    if st.button('取得官方原始報表診斷',key='h258r40_source_probe'):
+        with st.spinner('讀取指定官方公開報表…'):
+            st.session_state['_h258r40_source_probe']=source_probe()
+    r=st.session_state.get('_h258r40_source_probe')
+    if r:
+        for key,item in r.get('samples',{}).items():
+            st.caption(key+'｜'+str(item.get('parser_status',item.get('error','UNKNOWN'))))
+        if r.get('esb_discovery_error'):st.caption('興櫃接口：'+r['esb_discovery_error'])
+        st.download_button('下載官方原始回應診斷（JSON）',json.dumps(r,ensure_ascii=False,indent=2).encode('utf-8'),file_name='H258R40_SourceProbe.json',mime='application/json',key='h258r40_source_probe_download')
+
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H258-R39｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H258-R40｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
         st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
         st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')
         st.text_input('櫃買中心官方資料路徑（選用）',key='_h258r36_esb_endpoint')
         st.caption('僅接受 https://www.tpex.org.tw/www/zh-tw/ 下的資料路徑。指定接口不代表驗證成功，仍需逐日、代號及欄位核對。')
+        render_source_probe(st)
         if not verified:st.warning('目前僅為待核實快照；以下不能當作正式權威驗收。')
         if not df.empty:
             st.dataframe(diagnostics_table(df),hide_index=True,use_container_width=True)
@@ -225,7 +295,7 @@ def render_center(st,df,verified=False):
                 safe=detail.copy()
                 for c in safe.columns:
                     safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R39_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R40_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
             queue=queue_from_rows(df.to_dict('records'))
             st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
         st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
@@ -238,5 +308,5 @@ def render_center(st,df,verified=False):
             st.caption(r.get('message',''))
             st.json({x:r.get(x,{}) for x in ('failed_phase','error_type','stats','gaps','recovery','public_evidence')})
         if history:
-            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R39_Receipts.json',mime='application/json',key='h258r32_receipts')
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R40_Receipts.json',mime='application/json',key='h258r32_receipts')
         st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')

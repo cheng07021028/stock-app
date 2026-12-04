@@ -17,6 +17,13 @@ TPEX_ACTION_API='https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ'
 ALIASES={'day':('資料日期','除權息日期','除權息交易日','日期'), 'code':('股票代號','證券代號','代號'),
          'before':('除權息前收盤價','除權息前收盤價格'), 'reference':('除權息參考價','除權息參考價格'),
          'kind':('權/息','權息','權息別','除權息別')}
+# Corporate-action reports include separate securities (preferred shares, TDRs, funds).
+# Do not broaden H190 quote identities or strip a suffix to match ordinary shares.
+_ACTION_EXTRA_CODE=re.compile(r'(?:[1-9]\d{3}[A-W]|[1-9]\d{3}Z[1-9]|\d{6})\Z')
+
+def action_code_valid(code):
+    return bool(ar.CODE.fullmatch(code) or _ACTION_EXTRA_CODE.fullmatch(code))
+
 DATE_RE=r'\d{2,4}年\d{1,2}月\d{1,2}日|\d{2,4}[/\-]\d{1,2}[/\-]\d{1,2}'
 
 def parse_report(raw,market,start,end,now):
@@ -41,7 +48,7 @@ def parse_report(raw,market,start,end,now):
         if not isinstance(row,(list,tuple)) or len(row)<=max(i.values()):raise ValueError('ACTION_SHORT_ROW')
         d=ar._day(row[i['day']]);c=str(row[i['code']]).strip();kind=str(row[i['kind']]).strip()
         if not start<=d<=end:raise ValueError('ACTION_ROW_DATE_OUTSIDE_RANGE')
-        if not ar.CODE.fullmatch(c):raise ValueError('ACTION_ROW_CODE_UNSUPPORTED')
+        if not action_code_valid(c):raise ValueError('ACTION_ROW_CODE_UNSUPPORTED')
         if (d,c) in seen:raise ValueError('ACTION_ROW_DUPLICATE_KEY')
         seen.add((d,c));p=ar._num(row[i['before']]);q=ar._num(row[i['reference']])
         # Unrecognized/non-numeric reports stay pending; don't infer a ratio.
