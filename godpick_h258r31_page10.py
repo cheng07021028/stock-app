@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H258-R36'
+VERSION = 'H258-R37'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -55,6 +55,43 @@ def _public_details(value,depth=0):
     return out
 
 
+
+def _auth_summary(auth):
+    # Fixed fields only; never copy the resolver object or token to session state.
+    structure=auth.get('structure') or {}
+    return dict(state=auth.get('state','UNKNOWN'),
+                read_attempts=auth.get('read_attempts',1),
+                secret_location=auth.get('secret_location',''),
+                secrets_present=bool(auth.get('secrets_present')),
+                env_present=bool(auth.get('env_present')),
+                secret_access_error=bool(auth.get('secret_access_error')),
+                structure={k:structure[k] for k in ('root_keys','github_section','github_keys',
+                    'known_config_keys','misplaced_token_keys','spelling_variants',
+                    'structure_error','headless_proxy') if k in structure})
+
+
+def render_auth_check(st):
+    # Read-only, independent of the three business jobs and central dispatch.
+    if st.button('GitHub 權威唯讀診斷（不派工、不寫入）',key='h258r37_auth_probe',use_container_width=True):
+        from godpick_h162_github_auth_diagnostic import run_readonly_probe
+        try:
+            report=run_readonly_probe(st=st)
+            # Existing probe exposes no tokens. Omit repository/config free text.
+            config={k:v for k,v in report.get('config',{}).items() if k not in ('儲存庫','資料分支')}
+            st.session_state['_h258r37_auth_probe']={'ok':bool(report.get('ok')), 'config':config,
+                'steps':report.get('steps',[]),'message':report.get('message','')}
+        except Exception as exc:
+            st.session_state['_h258r37_auth_probe']={'ok':False,'message':'唯讀診斷例外：'+type(exc).__name__}
+    report=st.session_state.get('_h258r37_auth_probe')
+    if report:
+        st.caption('最近一次唯讀診斷（非即時狀態）')
+        (st.success if report.get('ok') else st.warning)(report.get('message',''))
+        st.json(report.get('config',{}))
+        if report.get('steps'):st.json(report['steps'])
+        if st.button('重新載入權威資料',key='h258r37_reload_authority',use_container_width=True):
+            st.session_state['_h258r31_page10_reload']=True
+            st.rerun()
+
 def run(kind, *, st=None, progress=None, task_fn=None, auth_fn=None):
     if kind not in TASK_LABELS: raise ValueError('Unknown Page10 tracking task')
     started=time.monotonic()
@@ -74,7 +111,7 @@ def run(kind, *, st=None, progress=None, task_fn=None, auth_fn=None):
         step(1,'核對本 APP 的 GitHub 權威憑證')
         auth=(auth_fn or resolve_config)(st=st,retry=True)
         if not auth.get('token'):
-            return _receipt(kind,status='BLOCKED',message=diagnostic_message(auth.get('state')),started=started,credential_state=auth.get('state','UNKNOWN'))
+            return _receipt(kind,status='BLOCKED',message=diagnostic_message(auth.get('state')),started=started,credential_state=auth.get('state','UNKNOWN'),failed_phase=last_phase,error_type='CREDENTIAL_PREFLIGHT',credential_diagnostic=_auth_summary(auth))
         if auth.get('branch')!='runtime-data':
             return _receipt(kind,status='BLOCKED',message='資料分支非 runtime-data；未啟動，禁止寫入。',started=started,credential_state=auth.get('state','UNKNOWN'))
         if task_fn is None:
@@ -140,6 +177,9 @@ def render_receipt(st):
         fn(f"{VERSION}｜{label}｜{status}｜{r.get('duration_seconds',0)}秒")
         if status in ('FAILED','BLOCKED','BUSY'):
             st.caption(f"中止階段 {r.get('failed_phase',0)}｜{r.get('error_type','')}｜{r.get('message','')}")
+        if status=='BLOCKED' and r.get('credential_diagnostic'):
+            st.caption('憑證檢查：'+str(r.get('credential_state','UNKNOWN'))+'｜讀取 '+str(r['credential_diagnostic'].get('read_attempts',1))+' 次')
+            st.json(r['credential_diagnostic'])
         if status=='WARNING':
             stats=r.get('stats',{})
             active=['QUOTE_PENDING','CALENDAR_GAP','IDENTITY_PENDING','BASE_PENDING','PLAN_PENDING','ADJUSTED_PENDING','DEFERRED','PUBLIC_EVIDENCE_PENDING']
@@ -165,7 +205,7 @@ def render_receipt(st):
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H258-R36｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H258-R37｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
         st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
         st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')
@@ -180,7 +220,7 @@ def render_center(st,df,verified=False):
                 safe=detail.copy()
                 for c in safe.columns:
                     safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R36_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R37_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
             queue=queue_from_rows(df.to_dict('records'))
             st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
         st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
@@ -193,5 +233,5 @@ def render_center(st,df,verified=False):
             st.caption(r.get('message',''))
             st.json({x:r.get(x,{}) for x in ('failed_phase','error_type','stats','gaps','recovery','public_evidence')})
         if history:
-            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R36_Receipts.json',mime='application/json',key='h258r32_receipts')
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R37_Receipts.json',mime='application/json',key='h258r32_receipts')
         st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')

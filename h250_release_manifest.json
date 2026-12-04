@@ -81,8 +81,8 @@
       "sha256": "f253d2c91b4b320c6b463becb3c6053bcc04e0c8d878edb7de7841fbf2439b0e"
     },
     "godpick_h162_github_auth_diagnostic.py": {
-      "git_blob": "92106258535ad742f7043545f07475452a59cf3b",
-      "sha256": "3330f9348267b451d06dee200ddbabf30a1cb290a2986f8592f27359bf3617bc"
+      "git_blob": "b6f65dcce5a8190e42dd4ed792dc7f2cdb7c861d",
+      "sha256": "63eebf0b4d4025d062d53cb1fc0dee4bf3824bced21a73d22cd259df773d36d4"
     },
     "godpick_h166_operational_readiness.py": {
       "git_blob": "3e3f6bfbcb2ff9d65dc321094a7fa883f18aa9e7",
@@ -245,8 +245,8 @@
       "sha256": "eda21f8093ef5b5cea235d15ca6eb92a33a3a4e5a6a4c399f0e17fe80f47ef75"
     },
     "godpick_h258r31_page10.py": {
-      "git_blob": "ce7335e75b33e249e1917b85d924444502c00a45",
-      "sha256": "a5b2f0158fc61550736589f62514259861a8f62a18d76929680aeecf783c4e71"
+      "git_blob": "e4c5f71c853fe58bad65def103054e0ea49a4431",
+      "sha256": "2a5f4b9e7517a2eca0f6540675a48688d4f40a06de14607465b4a7e1e32eb5a2"
     },
     "godpick_h258r32_archive.py": {
       "git_blob": "d3727d4d1d6df10d34d151a5b6228c28e054cbff",
@@ -257,8 +257,8 @@
       "sha256": "49e05aa6f316c487975be596aca5c87bc7059292de5fb1115d6b36cf3bf13d55"
     },
     "godpick_h258r8_credentials.py": {
-      "git_blob": "6cf0563c35423e09f47933c81748a0a8d15040b8",
-      "sha256": "6c1b1898d8256d5877767f52eae572429cf55bf31893c6890526c9ec74553261"
+      "git_blob": "84bdc4b29c869878a285b827c694622bec3e1e9c",
+      "sha256": "4ba6dda42b842736a6ef72097c7611a71cfec37ce2dc28651cbbd3f0c54ee6dd"
     },
     "godpick_h258r9_execution.py": {
       "git_blob": "4f19d97f4aae5eb376b83480db94ba54b733c8b7",
@@ -317,8 +317,8 @@
       "sha256": "f6ade3d0e8d1f503fdca07b5592433f4ac54a2f2efb27e7c62b0204532711fb7"
     },
     "pages/10_推薦清單.py": {
-      "git_blob": "116411e7d3380a7345c5badc98856e901e69be7e",
-      "sha256": "a9c618de8b16e242ad57d653b51b2601885158419ca254f1a57c7285fc80cb90"
+      "git_blob": "78155685ea67a2a51547dbab773930ea2f763b75",
+      "sha256": "1f5d38866180c5968e884bd2c9798ac6516c2e589ea2ce1605a6f4d5d4ebcfe9"
     },
     "pages/12_股神管理中心.py": {
       "git_blob": "382fd1cfcf8a430728261d4be9209f0ca68da7b4",
@@ -551,6 +551,10 @@
     "tests/test_h258r36_retry.py": {
       "git_blob": "d5a859d07d2de1cf4d05adc87c0b3c98a229d3d6",
       "sha256": "d75737610a0925d7383c37ef81f89c407e4e8b9973095e40534fc9c52ce60bad"
+    },
+    "tests/test_h258r37_credentials.py": {
+      "git_blob": "1cc80dd8e1f06a6687bc9a5f1d1beb22e5d165b4",
+      "sha256": "cee8fa41d845930a2f019fbf7a14b27d57545697206d357c5b6f56aa54b38406"
     },
     "tests/test_h258r3_page08_sync.py": {
       "git_blob": "35a0a4df580a973ab1132b785bdcb553c7b92cfd",

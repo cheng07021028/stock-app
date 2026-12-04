@@ -2916,13 +2916,13 @@ def main():
     if _k("last_sync_msgs") not in st.session_state:
         st.session_state[_k("last_sync_msgs")] = []
 
-    from godpick_h258r31_page10 import render_run, render_receipt, render_center
+    from godpick_h258r31_page10 import render_run, render_receipt, render_center, render_auth_check
     _r31_reload = bool(st.session_state.pop("_h258r31_page10_reload", False))
     with st.sidebar:
         st.subheader("操作區")
         reload_btn = st.button("重新讀取推薦清單", use_container_width=True, type="primary")
         df = _load_records_cached(force=bool(reload_btn or _r31_reload))
-        st.caption("H258-R36：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
+        st.caption("H258-R37：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
         if st.button("🧮 更新推薦後績效", use_container_width=True):
             render_run(st, "recommend_list_performance")
         if st.button("📅 正式N日績效回補", use_container_width=True):
@@ -2930,6 +2930,7 @@ def main():
         if st.button("🎯 更新隔日命中追蹤", use_container_width=True):
             render_run(st, "recommend_list_hits")
         render_receipt(st)
+        render_auth_check(st)
         load_msg = _safe_str(st.session_state.get(_k("load_msg"), ""))
         if load_msg:
             st.caption(load_msg)
@@ -2941,11 +2942,11 @@ def main():
         from godpick_persistence_service import records_authority_verification_h240
         _r31_authority = records_authority_verification_h240()
         if _r31_authority.get("status") != "VERIFIED":
-            st.error("H258-R36｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
+            st.error("H258-R37｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
         else:
-            st.caption(f"H258-R36｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
+            st.caption(f"H258-R37｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
     except Exception:
-        st.warning("H258-R36｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
+        st.warning("H258-R37｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
 
     _r32_history=st.session_state.get(_k("r32_authority_df"),pd.DataFrame())
     render_center(st,_r32_history,verified=_r31_authority.get("status")=="VERIFIED" and len(_r32_history)==_r31_authority.get("count",-1))
@@ -3034,7 +3035,7 @@ def main():
         if st.button("🔁 強制重新檢查正式績效",key=_k("formal_backfill_force_main_v99"),use_container_width=True):
             render_run(st,"recommend_list_n_day")
     with b3:
-        st.caption("H258-R36 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
+        st.caption("H258-R37 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
 
 
     render_pro_section("推薦清單明細")

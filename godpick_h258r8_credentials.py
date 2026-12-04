@@ -10,7 +10,7 @@ import time
 import sys
 from types import ModuleType
 
-VERSION = "V191-H258-R31"
+VERSION = "V191-H258-R37"
 
 _MISSING = object()
 
@@ -34,14 +34,20 @@ def _read(source, key):
 
 def _secrets(st=None):
     try:
-        # A long-lived persistence service may retain a temporary headless
-        # module, or an old Streamlit module after a reload. Prefer the actual
-        # live module only for production module references, never override
-        # explicitly injected mapping/test objects or cache credential values.
+        # Use the canonical singleton for production Streamlit references. A
+        # temporary headless module can occupy sys.modules during another
+        # page load; the runtime Secrets singleton is not replaced by it.
+        # Explicit test/injected objects and mappings remain isolated.
         live = sys.modules.get("streamlit")
-        if (isinstance(live, ModuleType) and not vars(live).get("_stock_app_headless_shim", False)
-                and (st is None or isinstance(st, ModuleType) and st.__name__ == "streamlit")):
-            st = live
+        production = st is None or (isinstance(st, ModuleType) and st.__name__ == "streamlit")
+        if production:
+            runtime = sys.modules.get("streamlit.runtime.secrets")
+            singleton = vars(runtime).get("secrets_singleton") if isinstance(runtime, ModuleType) else None
+            secret_type = vars(runtime).get("Secrets") if isinstance(runtime, ModuleType) else None
+            if isinstance(secret_type, type) and isinstance(singleton, secret_type):
+                return singleton, False
+            if isinstance(live, ModuleType) and not vars(live).get("_stock_app_headless_shim", False):
+                st = live
         if st is None:
             import streamlit as st
         return st.secrets, False
@@ -190,5 +196,5 @@ def diagnostic_message(state):
         'SECRETS_INVALID': 'Secrets 內 GITHUB_TOKEN 已存在但為空白、遮罩或格式不符；請填入完整實際憑證（不使用舊環境憑證）。',
         'SECRETS_UNAVAILABLE': 'H258-R20：Streamlit Secrets 載入異常，並非已證明未設定；請核對 TOML、Secrets 儲存及 APP 部署狀態，再按唯讀檢查。',
         'ENV_INVALID': '環境憑證為空白或遮罩；請檢查部署設定。',
-        'MISSING': 'H258-R20：本次讀取成功，但最上層／[github] 與環境變數均無有效設定；請核對本 APP 的 Secrets 是否已儲存。',
+        'MISSING': 'H258-R37：目前可讀的 Secrets 最上層／[github] 與環境變數均無有效設定；尚未向 GitHub 認證。請先執行唯讀診斷，確認本 APP Secrets 的設定位置。',
     }.get(state, '找不到有效的 GITHUB_TOKEN；請檢查 Secrets。')

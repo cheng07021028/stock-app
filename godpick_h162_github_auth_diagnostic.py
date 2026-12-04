@@ -160,9 +160,9 @@ def _result_item(label: str, status: int | str, detail: str) -> dict[str, str]:
 
 
 def run_readonly_probe(*, secrets: Mapping | None = None, environ: Mapping | None = None,
-                       transport: Any = requests) -> dict[str, Any]:
+                       transport: Any = requests, st=None) -> dict[str, Any]:
     """Read-only proof of the active credential/branch. No records are downloaded."""
-    cfg = resolve_config(secrets=secrets, environ=environ, retry=True)
+    cfg = resolve_config(secrets=secrets, environ=environ, retry=True, st=st)
     return _readonly_with_config(cfg, transport)
 
 
