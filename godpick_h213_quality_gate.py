@@ -25,9 +25,9 @@ def monthly(raw,m,code,month,now):
     for t in raw.get('tables') or [raw]:
         if not isinstance(t,dict):continue
         f=[ar._field(x) for x in t.get('fields',t.get('headers',[]))]
-        aliases={'d':('日期','成交日期'),'o':ar.ALIASES['open'],'h':ar.ALIASES['high'],'l':ar.ALIASES['low'],'c':ar.ALIASES['close'],'v':('成交股數','成交股數(股)','成交量(股)','成交仟股','成交千股','成交股數(仟股)','成交股數(千股)','成交量(仟股)','成交量(千股)','成交量(張)'),'a':('成交金額','成交金額(元)','成交金額(仟元)','成交金額(千元)','成交仟元','成交千元'),'n':ar.ALIASES['trades']+('成交筆數(筆)','成交筆數(次)')}
-        idx={k:next((i for i,x in enumerate(f) if x in names),None) for k,names in aliases.items()}
-        if all(i is not None for i in idx.values()):candidates.append((t,f,idx))
+        aliases={'d':('日期','成交日期'),'o':ar.ALIASES['open'],'h':ar.ALIASES['high'],'l':ar.ALIASES['low'],'c':ar.ALIASES['close'],'v':('成交股數','成交股數(股)','成交量(股)','成交仟股','成交千股','成交股數(仟股)','成交股數(千股)','成交量(仟股)','成交量(千股)','成交量(張)','成交張數','成交張數(張)'),'a':('成交金額','成交金額(元)','成交金額(仟元)','成交金額(千元)','成交仟元','成交千元'),'n':ar.ALIASES['trades']+('成交筆數(筆)','成交筆數(次)')}
+        matches={k:[i for i,x in enumerate(f) if x in names] for k,names in aliases.items()}
+        if all(len(v)==1 for v in matches.values()):candidates.append((t,f,{k:v[0] for k,v in matches.items()}))
     if len(candidates)!=1:raise ValueError('monthly fields absent/ambiguous')
     t,f,i=candidates[0]
     ids=set()

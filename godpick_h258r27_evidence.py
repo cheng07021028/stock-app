@@ -135,17 +135,23 @@ def _api_url(action):
     return url
 
 class _Form(HTMLParser):
-    def __init__(self):super().__init__();self.forms=[];self.current=None
+    def __init__(self):super().__init__();self.forms=[];self.current=None;self.scripts=[];self.script=None
     def handle_starttag(self,tag,attrs):
         attrs=dict(attrs)
+        if tag=='script' and not attrs.get('src'):
+            self.script=[]
         if tag=='form':
             if attrs.get('id')=='tables-form':
                 self.current=[attrs.get('action'),set(),{k:attrs[k] for k in ('data-action','data-url','data-api','data-endpoint') if attrs.get(k)}];self.forms.append(self.current)
             else:self.current=None
         elif self.current is not None and tag in ('input','select') and attrs.get('name'):
             self.current[1].add(attrs['name'])
+    def handle_data(self,data):
+        if self.script is not None:self.script.append(data)
     def handle_endtag(self,tag):
         if tag=='form':self.current=None
+        if tag=='script' and self.script is not None:
+            self.scripts.append(''.join(self.script));self.script=None
 
 def discover_esb_endpoint(http):
     # Do not send credentials or follow redirects. Never guess an API route.
@@ -163,6 +169,15 @@ def discover_esb_endpoint(http):
     for value in [action,*alternates.values()]:
         if not value or value.strip() in ('#','javascript:void(0)','javascript:void(0);'):continue
         candidates.add(_api_url(value))
+    # TPEx pages also declare their data route in a literal tables.init config.
+    # Parse only the bounded prefix, never execute JavaScript or follow a script URL.
+    for script in parser.scripts:
+        for match in re.finditer(r"\btables\s*\.\s*init\s*\(\s*\{([^{}]{0,1500})",script):
+            config=match.group(1)
+            if not re.search(r"(?:^|,)\s*pattern\s*:\s*API_PATTERN\s*(?:,|$)",config):continue
+            actions=re.findall(r"(?:^|,)\s*action\s*:\s*(['\"])([^'\"\r\n]+)\1\s*(?=,|$)",config)
+            if len(actions)!=1:raise ValueError('ESB_FORM_ACTION_UNPROVEN')
+            candidates.add(_api_url(actions[0][1]))
     if len(candidates)!=1:raise ValueError('ESB_FORM_ACTION_UNPROVEN')
     return candidates.pop()
 

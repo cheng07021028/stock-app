@@ -53,6 +53,20 @@ def source_error(exc):
     return 'SOURCE_UNAVAILABLE'
 
 
+def monthly_field_signature(raw):
+    """Small public schema-only diagnostic; never retain row values or response text."""
+    if not isinstance(raw,dict):return []
+    tables=raw.get('tables') or [raw]
+    if not isinstance(tables,list):return []
+    out=[]
+    for table in tables[:4]:
+        if not isinstance(table,dict):continue
+        fields=table.get('fields',table.get('headers',[]))
+        if not isinstance(fields,list):continue
+        out.append([x if re.fullmatch(r'[\u3400-\u9fff0-9()（）/% .,_-]{1,40}',x) else '[UNRECOGNIZED_LABEL]' for x in (ar._field(f) for f in fields[:40])])
+    return out
+
+
 def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_reviews=None,manual=False):
     """Target only missing endpoints, using existing H213 official monthly parser.
     Monthly rows are diagnostic evidence only, NEVER injected into H190 or used
@@ -87,9 +101,9 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
     out=[];count=0;deadline=time.monotonic()+max_seconds;limited=set()
     for _,m,c,month,days in sorted(ready,key=lambda x:(x[0],-len(x[4]),x[1:4])):
         if count>=budget or time.monotonic()>=deadline or m in limited:continue
-        count+=1
+        count+=1;raw=None
         try:
-            params={'date':month.replace('-','')+'01','stockNo':c,'response':'json'} if m=='TWSE' else {'date':month.replace('-','/')+'/01','code':c,'response':'json'}
+            params={'date':month.replace('-','')+'01','stockNo':c,'response':'json'} if m=='TWSE' else {'date':month.replace('-','/')+'/01','code':c,'id':'','response':'json'}
             raw=ar._get(http,URLS[m],params,12)
             _,states=monthly(raw,m,c,month,now)
             for d in sorted(days):
@@ -99,7 +113,7 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
         except Exception as exc:
             code=source_error(exc)
             if code=='HTTP_429':limited.add(m)
-            out.extend(dict(market=m,day=d,code=c,monthly_status=code,monthly_observed_at=now.isoformat()) for d in sorted(days))
+            out.extend(dict(market=m,day=d,code=c,monthly_status=code,monthly_observed_at=now.isoformat(),**({'monthly_field_signature':monthly_field_signature(raw)} if code=='MONTHLY_FIELDS_UNPROVEN' else {})) for d in sorted(days))
     return {'requests':count,'reviews':out,'remaining_groups':len(queue)-count,'cooldown_groups':cooled,'target_groups':len(queue),'eligible_groups':len(ready),'next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}
 
 
@@ -119,7 +133,13 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
     def last(m,d):
         return attempts.get(m+'|'+d,{})
     if durable:
-        queue.sort(key=lambda x:(last(*x[:2]).get('at',''),-len(x[2]),x[0],x[1]))
+        # Remote per-target history survives reboot; the local date ledger may not.
+        # An unattempted target must precede repeatedly queried groups.
+        def order(x):
+            m,d,codes=x
+            stamps=[(prior_reviews or {}).get((m,d,c),{}).get('daily_observed_at','') or '' for c in codes]
+            return (min(stamps) if prior_reviews is not None and stamps else last(m,d).get('at',''),-len(codes),m,d)
+        queue.sort(key=order)
     rate_limited=False
     prior_reviews=prior_reviews if isinstance(prior_reviews,dict) else None
     if apply and http is None:

@@ -12,6 +12,8 @@ VERSION='H258R28_ACTION_RECEIPT_V1'
 _WINDOW_ATTEMPTS={}
 URLS={'TWSE':'https://www.twse.com.tw/rwd/zh/exRight/TWT49U',
       'TPEX':'https://www.tpex.org.tw/www/zh-tw/announce/market/ex/cal'}
+# Published dated API route; retain old receipt provenance for re-verification.
+TPEX_ACTION_API='https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ'
 ALIASES={'day':('資料日期','除權息日期','除權息交易日','日期'), 'code':('股票代號','證券代號','代號'),
          'before':('除權息前收盤價','除權息前收盤價格'), 'reference':('除權息參考價','除權息參考價格'),
          'kind':('權/息','權息','權息別','除權息別')}
@@ -46,13 +48,15 @@ def parse_report(raw,market,start,end,now):
     if not out:raise ValueError('ACTION_NO_POSITIVE_EVENT')
     return sorted(out,key=lambda x:(x['day'],x['code']))
 
-def receipt(raw,market,start,end,now):
-    return ar._seal({'version':VERSION,'market':market,'start':start,'end':end,'source_url':URLS[market],
+def receipt(raw,market,start,end,now,*,source_url=None):
+    source_url=source_url or URLS[market]
+    if source_url not in ({URLS[market],TPEX_ACTION_API} if market=='TPEX' else {URLS[market]}):raise ValueError('ACTION_SOURCE_INVALID')
+    return ar._seal({'version':VERSION,'market':market,'start':start,'end':end,'source_url':source_url,
         'observed_at':now.isoformat(),'raw':raw,'events':parse_report(raw,market,start,end,now)})
 
 def verify_receipt(path,now):
     path=Path(path);v=ar._read(path);obs=datetime.fromisoformat(v['observed_at']);m=v['market']
-    if obs.tzinfo is None or obs>now or v.get('version')!=VERSION or v.get('source_url')!=URLS.get(m):raise ValueError('ACTION_RECEIPT_INVALID')
+    if obs.tzinfo is None or obs>now or v.get('version')!=VERSION or v.get('source_url') not in ({URLS.get(m),TPEX_ACTION_API} if m=='TPEX' else {URLS.get(m)}):raise ValueError('ACTION_RECEIPT_INVALID')
     if v['events']!=parse_report(v['raw'],m,v['start'],v['end'],obs):raise ValueError('ACTION_RECEIPT_INVALID')
     if path.name!=ar._seal(v)['sha256']+'.json.gz' or path.parent.name!=v['start'][:7] or path.parent.parent.name!=m:raise ValueError('ACTION_PATH_MISMATCH')
     return v
@@ -97,7 +101,8 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
                     import requests
                     http=requests.Session()
                 params={'startDate':start.replace('-',''),'endDate':end.replace('-',''),'response':'json'} if m=='TWSE' else {'startDate':start.replace('-','/'),'endDate':end.replace('-','/'),'response':'json'}
-                v=receipt(ar._get(http,URLS[m],params,8),m,start,end,now);path=base/(v['sha256']+'.json.gz')
+                source=TPEX_ACTION_API if m=='TPEX' else URLS[m]
+                v=receipt(ar._get(http,source,params,8),m,start,end,now,source_url=source);path=base/(v['sha256']+'.json.gz')
                 if not path.exists():ar._write(path,v)
                 docs.append(verify_receipt(path,now));covered=True;stats['ACTION_REPORTS_VERIFIED']+=1
             except Exception as exc:

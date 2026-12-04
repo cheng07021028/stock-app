@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H258-R37'
+VERSION = 'H258-R38'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -194,6 +194,9 @@ def render_receipt(st):
             for key in ('error_type','monthly_error','esb_error','esb_discovery_error'):
                 if recovery.get(key):st.caption('補證錯誤：'+key+'／'+str(recovery[key]))
             if stats.get('ADJUSTED_PENDING'):
+                st.caption('除權息事件：報表查詢 '+str(stats.get('ACTION_REPORT_REQUESTS',0))+'／核實報表 '+str(stats.get('ACTION_REPORTS_VERIFIED',0))+'／待證月份 '+str(stats.get('ACTION_WINDOWS_PENDING',0)))
+                action_errors={k:v for k,v in stats.items() if k.startswith('ACTION_ERROR_') and v}
+                if action_errors:st.caption('公司事件來源：'+'、'.join(f'{k} {v}' for k,v in sorted(action_errors.items())))
                 st.caption(f"還原查詢：可查股票 {stats.get('ADJUSTED_SYMBOLS_ELIGIBLE',0)}／實查股票 {stats.get('ADJUSTED_SYMBOLS_ATTEMPTED',0)}／冷卻紀錄 {stats.get('ADJUSTED_COOLDOWN',0)}")
             for key,label,source in (('daily_next_retry_epoch','每日',recovery),('monthly_next_retry_epoch','月報',recovery),('esb_next_retry_epoch','興櫃',recovery),('ADJUSTED_NEXT_RETRY_EPOCH','還原價',stats)):
                 epoch=source.get(key,0)
@@ -205,7 +208,7 @@ def render_receipt(st):
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H258-R37｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H258-R38｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
         st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
         st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')
@@ -220,7 +223,7 @@ def render_center(st,df,verified=False):
                 safe=detail.copy()
                 for c in safe.columns:
                     safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R37_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R38_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
             queue=queue_from_rows(df.to_dict('records'))
             st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
         st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
@@ -233,5 +236,5 @@ def render_center(st,df,verified=False):
             st.caption(r.get('message',''))
             st.json({x:r.get(x,{}) for x in ('failed_phase','error_type','stats','gaps','recovery','public_evidence')})
         if history:
-            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R37_Receipts.json',mime='application/json',key='h258r32_receipts')
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R38_Receipts.json',mime='application/json',key='h258r32_receipts')
         st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')
