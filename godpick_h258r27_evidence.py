@@ -104,7 +104,9 @@ def parse_esb(raw,code,month,now):
         for k in ('code','stockNo','stockCode','股票代號','證券代號'):
             if obj.get(k) is not None:ids.add(str(obj[k]).strip())
         for k in ('title','subtitle','name'):
-            ids.update(re.findall(r'(?<!\d)([1-9]\d{3})(?!\d|年)',str(obj.get(k,''))))
+            # Remove complete calendar dates, not arbitrary four-digit numbers.
+            label=re.sub(r'(?<!\d)\d{2,4}(?:年|[-/])\d{1,2}(?:月|[-/])\d{1,2}日?(?!\d)', ' ', str(obj.get(k,'')))
+            ids.update(re.findall(r'(?<!\d)([1-9]\d{3})(?!\d|年)',label))
     if ids!={code}:raise ValueError('ESB_IDENTITY_UNPROVEN')
     rows={};seen=set();now=now.astimezone(ar.TZ)
     for x in t.get('data',[]):
@@ -208,7 +210,7 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
     from godpick_h258r19_market_scope import scope_review
     from godpick_h258r34_retry import next_due
     queue=defaultdict(set);prior=prior or {};now=a.cal.now;out={};requests=0;found=0;deadline=time.monotonic()+60
-    cooled=0;cached=0;deferred=0;retry_times=[];endpoint=_api_url(endpoint_override) if manual and endpoint_override else None;discovery_error=None;discovery_requests=0;limited=False
+    cooled=0;cached=0;deferred=0;retry_times=[];source_reasons=defaultdict(int);group_results={};endpoint=_api_url(endpoint_override) if manual and endpoint_override else None;discovery_error=None;discovery_requests=0;limited=False
     for x in items:
         m,c,d=x['market'],x['code'],x['day'];s=scope_review(m,c,d,a)
         if s and s.get('scope_status')=='EMERGING_SCOPE_REVIEW':queue[c,d[:7]].add(d)
@@ -254,6 +256,10 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
                 if not re.fullmatch(r'ESB_[A-Z0-9_]{1,70}',failure):failure='ESB_SOURCE_PENDING'
                 if manual and endpoint is None:discovery_error=failure
                 if failure=='ESB_HTTP_429':limited=True
+        if attempted:
+            outcome=failure or ('ESB_TARGET_VERIFIED' if any(len(values[d])==1 for d in eligible_days) else 'ESB_NO_TARGET_LAST_TRADE')
+            source_reasons[outcome]+=1
+            group_results[c+'_'+month.replace('-','_')]=outcome
         for d in sorted(days):
             k=('TPEX',d,c);v={'market':'TPEX','code':c,'day':d}
             if len(values[d])==1:
@@ -263,4 +269,4 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
             elif attempted and not failure:v.update(esb_status='ESB_NO_TARGET_LAST_TRADE',esb_observed_at=now.isoformat())
             else:continue
             out[k]=v
-    return out,{'esb_requests':requests,'esb_verified_targets':found,'esb_target_groups':len(queue),'esb_discovery_requests':discovery_requests,'esb_endpoint_override_used':bool(manual and endpoint_override),'esb_discovery_error':discovery_error or '','esb_cooldown_groups':cooled,'esb_cached_groups':cached,'esb_deferred_groups':deferred,'esb_next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}
+    return out,{'esb_requests':requests,'esb_source_reasons':dict(source_reasons),'esb_group_results':group_results,'esb_verified_targets':found,'esb_target_groups':len(queue),'esb_discovery_requests':discovery_requests,'esb_endpoint_override_used':bool(manual and endpoint_override),'esb_discovery_error':discovery_error or '','esb_cooldown_groups':cooled,'esb_cached_groups':cached,'esb_deferred_groups':deferred,'esb_next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}

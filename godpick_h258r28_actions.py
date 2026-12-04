@@ -32,7 +32,7 @@ def parse_report(raw,market,start,end,now):
     if len(candidates)!=1:raise ValueError('ACTION_FIELDS_UNPROVEN')
     t,i=candidates[0]
     titles=' '.join(str(o.get(k,'')) for o in (raw,t) for k in ('title','subtitle'))
-    if '除權除息' not in titles or '計算結果' not in titles:raise ValueError('ACTION_REPORT_IDENTITY_UNPROVEN')
+    if not (('除權除息' in titles and '計算結果' in titles) or re.search(r'除權息\s*計算結果',titles)):raise ValueError('ACTION_REPORT_IDENTITY_UNPROVEN')
     dates={ar._day(x) for x in re.findall(DATE_RE,titles)}
     if dates!={start,end}:raise ValueError('ACTION_RANGE_UNPROVEN')
     data=t.get('data');seen=set();out=[]
@@ -40,7 +40,9 @@ def parse_report(raw,market,start,end,now):
     for row in data:
         if not isinstance(row,(list,tuple)) or len(row)<=max(i.values()):raise ValueError('ACTION_SHORT_ROW')
         d=ar._day(row[i['day']]);c=str(row[i['code']]).strip();kind=str(row[i['kind']]).strip()
-        if not start<=d<=end or not ar.CODE.fullmatch(c) or (d,c) in seen:raise ValueError('ACTION_ROW_IDENTITY_CONFLICT')
+        if not start<=d<=end:raise ValueError('ACTION_ROW_DATE_OUTSIDE_RANGE')
+        if not ar.CODE.fullmatch(c):raise ValueError('ACTION_ROW_CODE_UNSUPPORTED')
+        if (d,c) in seen:raise ValueError('ACTION_ROW_DUPLICATE_KEY')
         seen.add((d,c));p=ar._num(row[i['before']]);q=ar._num(row[i['reference']])
         # Unrecognized/non-numeric reports stay pending; don't infer a ratio.
         if p is None or q is None or p<=0 or q<=0 or kind not in ('權','息','權息','權、息','除權','除息','除權息'):continue
@@ -109,7 +111,9 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
                 stats['ACTION_SOURCE_PENDING']+=1
                 reason=str(exc).replace('HTTP ','HTTP_')
                 reason=reason if re.fullmatch(r'(?:ACTION_[A-Z_]+|HTTP_[0-9]{3})',reason) else type(exc).__name__.upper()
-                if re.fullmatch(r'[A-Z0-9_]{1,70}',reason):stats['ACTION_ERROR_'+reason]+=1
+                if re.fullmatch(r'[A-Z0-9_]{1,70}',reason):
+                    stats['ACTION_ERROR_'+reason]+=1
+                    stats['ACTION_WINDOW_'+m+'_'+month.replace('-','_')+'_'+reason]+=1
                 _WINDOW_ATTEMPTS[window_key(m,month)]=(now.isoformat(),21600 if reason=='HTTP_429' else 3600)
                 if reason=='HTTP_429':limited.add(m)
         if not covered:stats['ACTION_WINDOWS_PENDING']+=1
