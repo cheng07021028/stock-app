@@ -346,6 +346,8 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 v={**prior.get(k,{}),**reviews.get(k,{})}
                 if 'esb_status' in reviews.get(k,{}) and v.get('esb_status')!='ESB_LAST_TRADE_VERIFIED_SEPARATE_SCOPE':
                     for name in ('esb_last','esb_high','esb_low','esb_volume','esb_receipts'):v.pop(name,None)
+                if 'esb_status' in reviews.get(k,{}) and v.get('esb_status')!='ESB_AVERAGE_VERIFIED_SEPARATE_SCOPE':
+                    for name in ('esb_average_groups','esb_average_receipts'):v.pop(name,None)
                 if scope:v.update(market=k[0],day=k[1],code=k[2],**scope)
                 else:
                     for key in ('scope_status','scope_source','successor','target_market'):v.pop(key,None)

@@ -119,6 +119,43 @@ def parse_esb(raw,code,month,now):
     return rows
 
 
+
+ESB_AVERAGE_API='https://www.tpex.org.tw/www/zh-tw/emerging/historical'
+ESB_AVERAGE_FIELDS=('成交股數','成交金額(元)','成交最高','成交最低','成交均價','筆數')
+
+def parse_esb_average(raw,code,month,now,*,endpoint):
+    """Observed 13-column schema. Keep both groups distinct; no last/close."""
+    if endpoint!=ESB_AVERAGE_API or not isinstance(raw,dict) or now.tzinfo is None or not re.fullmatch(r'[1-9]\d{3}',code) or not re.fullmatch(r'\d{4}-\d{2}',month):raise ValueError('ESB_AVERAGE_SOURCE_UNPROVEN')
+    if str(raw.get('stat','')).lower()!='ok' or raw.get('date')!=month.replace('-','')+'01':raise ValueError('ESB_AVERAGE_RANGE_UNPROVEN')
+    tables=raw.get('tables')
+    if not isinstance(tables,list) or len(tables)!=1 or not isinstance(tables[0],dict):raise ValueError('ESB_FIELDS_UNPROVEN')
+    t=tables[0]; fields=tuple(ar._field(x) for x in t.get('fields',[]))
+    if fields!=('日期',)+ESB_AVERAGE_FIELDS*2 or t.get('title')!='興櫃個股歷史行情':raise ValueError('ESB_FIELDS_UNPROVEN')
+    y,m=map(int,month.split('-')); label=f'{y-1911}年{m:02d}月'
+    if t.get('date')!=label or not re.fullmatch(re.escape(label)+r'\s+'+re.escape(code)+r'\s+\S.*',str(t.get('subtitle',''))):raise ValueError('ESB_IDENTITY_UNPROVEN')
+    for obj in (raw,t):
+        for key in ('code','stockNo','stockCode','股票代號','證券代號'):
+            if key in obj and str(obj[key]).strip()!=code:raise ValueError('ESB_IDENTITY_UNPROVEN')
+    data=t.get('data');now=now.astimezone(ar.TZ);rows={};seen=set()
+    if not isinstance(data,list) or type(t.get('totalCount')) is not int or t['totalCount']!=len(data):raise ValueError('ESB_AVERAGE_COUNT_UNPROVEN')
+    for row in data:
+        if not isinstance(row,(list,tuple)) or len(row)!=13:raise ValueError('ESB_SHORT_ROW')
+        d=ar._day(row[0])
+        if d[:7]!=month or d in seen or d>now.date().isoformat() or (d==now.date().isoformat() and now.time()<clock(18,15)):raise ValueError('ESB_DATE_UNPROVEN')
+        seen.add(d);groups=[]
+        for offset in (1,7):
+            vals=[ar._num(x) for x in row[offset:offset+6]]
+            if any(v is None or v<0 for v in vals):raise ValueError('ESB_AVERAGE_VALUE_UNPROVEN')
+            n,amount,h,l,avg,trades=vals
+            if not all(x.is_integer() for x in (n,amount,trades)):raise ValueError('ESB_AVERAGE_UNIT_UNPROVEN')
+            if n==0 and all(v==0 for v in vals):groups.append([0,0,0,0,0,0]);continue
+            if not (n>0 and amount>0 and trades>0 and 0<l<=avg<=h and abs(amount/n-avg)<=.011):raise ValueError('ESB_AVERAGE_VALUE_UNPROVEN')
+            groups.append([int(n),int(amount),h,l,avg,int(trades)])
+        if any(g[0]>0 for g in groups):rows[d]=groups
+    if not rows:raise ValueError('ESB_NO_POSITIVE_AVERAGE')
+    return rows
+
+
 def _api_url(action):
     """Only the official site's published same-origin data form action."""
     action=str(action or '').strip()
@@ -193,13 +230,20 @@ def fetch_esb_json(http,endpoint,code,month):
     return raw
 
 def receipt(raw,code,month,now,*,endpoint=None):
-    return ar._seal({'version':VERSION,'market':'ESB','code':code,'month':month,'observed_at':now.isoformat(),'source_url':ESB_URL,
-                     'raw':raw,'rows':parse_esb(raw,code,month,now),**({'data_source_url':_api_url(endpoint)} if endpoint else {})})
+    doc={'version':VERSION,'market':'ESB','code':code,'month':month,'observed_at':now.isoformat(),'source_url':ESB_URL,'raw':raw,**({'data_source_url':_api_url(endpoint)} if endpoint else {})}
+    try:doc['rows']=parse_esb(raw,code,month,now)
+    except ValueError as exc:
+        if str(exc)!='ESB_FIELDS_UNPROVEN' or endpoint!=ESB_AVERAGE_API:raise
+        doc['rows']={};doc['average_rows']=parse_esb_average(raw,code,month,now,endpoint=endpoint)
+    return ar._seal(doc)
 
 
 def verify_receipt(path,now):
     v=ar._read(path);obs=datetime.fromisoformat(v['observed_at'])
-    if obs.tzinfo is None or obs>now or v.get('version')!=VERSION or v.get('market')!='ESB' or v.get('source_url')!=ESB_URL or v.get('rows')!=parse_esb(v['raw'],v['code'],v['month'],obs):raise ValueError('ESB_RECEIPT_INVALID')
+    if obs.tzinfo is None or obs>now or v.get('version')!=VERSION or v.get('market')!='ESB' or v.get('source_url')!=ESB_URL:raise ValueError('ESB_RECEIPT_INVALID')
+    if 'average_rows' in v:
+        if v.get('rows')!={} or v['average_rows']!=parse_esb_average(v['raw'],v['code'],v['month'],obs,endpoint=v.get('data_source_url')):raise ValueError('ESB_RECEIPT_INVALID')
+    elif v.get('rows')!=parse_esb(v['raw'],v['code'],v['month'],obs):raise ValueError('ESB_RECEIPT_INVALID')
     if 'data_source_url' in v and _api_url(v['data_source_url'])!=v['data_source_url']:raise ValueError('ESB_RECEIPT_SOURCE_INVALID')
     if path.name!=ar._seal(v)['sha256']+'.json.gz' or path.parent.name!=v['month'] or path.parent.parent.name!=v['code']:raise ValueError('ESB_PATH_MISMATCH')
     return v
@@ -210,16 +254,17 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
     from godpick_h258r19_market_scope import scope_review
     from godpick_h258r34_retry import next_due
     queue=defaultdict(set);prior=prior or {};now=a.cal.now;out={};requests=0;found=0;deadline=time.monotonic()+60
-    cooled=0;cached=0;deferred=0;retry_times=[];source_reasons=defaultdict(int);group_results={};endpoint=_api_url(endpoint_override) if manual and endpoint_override else None;discovery_error=None;discovery_requests=0;limited=False
+    average_found=0;cooled=0;cached=0;deferred=0;retry_times=[];source_reasons=defaultdict(int);group_results={};endpoint=_api_url(endpoint_override) if manual and endpoint_override else None;discovery_error=None;discovery_requests=0;limited=False
     for x in items:
         m,c,d=x['market'],x['code'],x['day'];s=scope_review(m,c,d,a)
         if s and s.get('scope_status')=='EMERGING_SCOPE_REVIEW':queue[c,d[:7]].add(d)
     for (c,month),days in sorted(queue.items(),key=lambda x:(min(prior.get(('TPEX',d,x[0][0]),{}).get('esb_observed_at','') for d in x[1]),x[0])):
-        base=Path(root)/'data/h190/esb_r27'/c/month;values=defaultdict(set);digests=defaultdict(set)
+        base=Path(root)/'data/h190/esb_r27'/c/month;values=defaultdict(set);digests=defaultdict(set);averages=defaultdict(set);average_digests=defaultdict(set)
         for path in sorted(base.glob('*.json.gz')):
             v=verify_receipt(path,now)
             for d,x in v['rows'].items():values[d].add(tuple(x));digests[d].add(path.name.split('.')[0])
-        missing=[d for d in days if not values[d]]
+            for d,x in v.get('average_rows',{}).items():averages[d].add(tuple(map(tuple,x)));average_digests[d].add(path.name.split('.')[0])
+        missing=[d for d in days if not values[d] and not averages[d]]
         def due(d):
             old=prior.get(('TPEX',d,c),{})
             end=next_due('esb',old.get('esb_status'),old.get('esb_observed_at'),now,manual=manual)
@@ -250,6 +295,7 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
                 if not path.exists():ar._write(path,v)
                 verify_receipt(path,now)
                 for d,x in v['rows'].items():values[d].add(tuple(x));digests[d].add(v['sha256'])
+                for d,x in v.get('average_rows',{}).items():averages[d].add(tuple(map(tuple,x)));average_digests[d].add(v['sha256'])
             except Exception as exc:
                 reason=str(exc).replace('HTTP ','HTTP_')
                 failure=reason if re.fullmatch(r'ESB_[A-Z0-9_]+',reason) else 'ESB_'+reason if re.fullmatch(r'HTTP_[0-9]{3}',reason) else 'ESB_SOURCE_'+type(exc).__name__.upper()
@@ -257,16 +303,18 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
                 if manual and endpoint is None:discovery_error=failure
                 if failure=='ESB_HTTP_429':limited=True
         if attempted:
-            outcome=failure or ('ESB_TARGET_VERIFIED' if any(len(values[d])==1 for d in eligible_days) else 'ESB_NO_TARGET_LAST_TRADE')
+            outcome=failure or ('ESB_TARGET_VERIFIED' if any(len(values[d])==1 for d in eligible_days) else 'ESB_AVERAGE_TARGET_VERIFIED' if any(len(averages[d])==1 for d in eligible_days) else 'ESB_NO_TARGET_LAST_TRADE')
             source_reasons[outcome]+=1
             group_results[c+'_'+month.replace('-','_')]=outcome
         for d in sorted(days):
             k=('TPEX',d,c);v={'market':'TPEX','code':c,'day':d}
             if len(values[d])==1:
                 p,h,l,n=next(iter(values[d]));v.update(esb_status='ESB_LAST_TRADE_VERIFIED_SEPARATE_SCOPE',esb_last=p,esb_high=h,esb_low=l,esb_volume=n,esb_receipts=sorted(digests[d]));found+=1
-            elif len(values[d])>1:v['esb_status']='ESB_RECEIPT_CONFLICT'
+            elif len(values[d])>1 or len(averages[d])>1:v['esb_status']='ESB_RECEIPT_CONFLICT'
+            elif len(averages[d])==1:
+                v.update(esb_status='ESB_AVERAGE_VERIFIED_SEPARATE_SCOPE',esb_average_groups=[list(x) for x in next(iter(averages[d]))],esb_average_receipts=sorted(average_digests[d]));average_found+=1
             elif failure and d in eligible_days:v.update(esb_status=failure,esb_observed_at=now.isoformat())
             elif attempted and not failure:v.update(esb_status='ESB_NO_TARGET_LAST_TRADE',esb_observed_at=now.isoformat())
             else:continue
             out[k]=v
-    return out,{'esb_requests':requests,'esb_source_reasons':dict(source_reasons),'esb_group_results':group_results,'esb_verified_targets':found,'esb_target_groups':len(queue),'esb_discovery_requests':discovery_requests,'esb_endpoint_override_used':bool(manual and endpoint_override),'esb_discovery_error':discovery_error or '','esb_cooldown_groups':cooled,'esb_cached_groups':cached,'esb_deferred_groups':deferred,'esb_next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}
+    return out,{'esb_requests':requests,'esb_source_reasons':dict(source_reasons),'esb_group_results':group_results,'esb_verified_targets':found,'esb_average_verified_targets':average_found,'esb_target_groups':len(queue),'esb_discovery_requests':discovery_requests,'esb_endpoint_override_used':bool(manual and endpoint_override),'esb_discovery_error':discovery_error or '','esb_cooldown_groups':cooled,'esb_cached_groups':cached,'esb_deferred_groups':deferred,'esb_next_retry_epoch':int(min(retry_times).timestamp()) if retry_times else 0}

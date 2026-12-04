@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H258-R40'
+VERSION = 'H258-R41'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -185,7 +185,7 @@ def render_receipt(st):
             active=['QUOTE_PENDING','CALENDAR_GAP','IDENTITY_PENDING','BASE_PENDING','PLAN_PENDING','ADJUSTED_PENDING','DEFERRED','PUBLIC_EVIDENCE_PENDING']
             st.caption('剩餘：'+('、'.join(f'{x} {stats[x]}' for x in active if stats.get(x)) or '請查核明細'))
             recovery=r.get('recovery',{})
-            st.caption(f"補證：查詢 {recovery.get('requests',0)}／新增核實 {recovery.get('verified',0)}／月報 {recovery.get('monthly_requests',0)}／興櫃 {recovery.get('esb_requests',0)}／興櫃獨立核實目標 {recovery.get('esb_verified_targets',0)}")
+            st.caption(f"補證：查詢 {recovery.get('requests',0)}／新增核實 {recovery.get('verified',0)}／月報 {recovery.get('monthly_requests',0)}／興櫃 {recovery.get('esb_requests',0)}／興櫃最後成交核實 {recovery.get('esb_verified_targets',0)}／興櫃均價獨立核實 {recovery.get('esb_average_verified_targets',0)}")
             st.caption('行情待證分流：原始基準衝突 '+str(stats.get('QUOTE_REFERENCE_CONFLICT',0))+'／市場範圍 '+str(stats.get('QUOTE_SCOPE_REVIEW',0))+'／其他 '+str(stats.get('QUOTE_OTHER_PENDING',0)))
             st.caption(f"補證狀態：{recovery.get('status','NOT_REPORTED')}｜精確目標 {recovery.get('exact_gap_targets',0)}｜每日冷卻目標 {recovery.get('daily_cooled_quotes',0)}｜月報冷卻組 {recovery.get('monthly_cooldown_groups',0)}｜興櫃冷卻組 {recovery.get('esb_cooldown_groups',0)}｜興櫃已存證組 {recovery.get('esb_cached_groups',0)}｜興櫃接口探索 {recovery.get('esb_discovery_requests',0)}")
             for key,label in (('counts','每日查詢分流'),('source_reasons','每日來源結果'),('monthly_reasons','月報來源結果'),('scope_reasons','市場生命週期'),('esb_source_reasons','興櫃來源結果'),('esb_group_results','興櫃股票月份結果')):
@@ -216,7 +216,7 @@ def source_probe(*, http=None, now=None):
     """
     import json
     from godpick_h258r28_actions import URLS, TPEX_ACTION_API, parse_report
-    from godpick_h258r27_evidence import discover_esb_endpoint, _api_url, parse_esb
+    from godpick_h258r27_evidence import discover_esb_endpoint, _api_url, receipt as esb_receipt
     if http is None:
         import requests
         http=requests.Session()
@@ -225,7 +225,7 @@ def source_probe(*, http=None, now=None):
     def fetch(key,url,params,validate):
         item={'source':url,'params':params}
         try:
-            response=http.get(url,params=params,headers={'Accept':'application/json','User-Agent':'StockApp-H258R40/1.0'},timeout=8,allow_redirects=False)
+            response=http.get(url,params=params,headers={'Accept':'application/json','User-Agent':'StockApp-H258R41/1.0'},timeout=8,allow_redirects=False)
             item['http_status']=response.status_code
             if response.status_code!=200:raise ValueError('HTTP_'+str(response.status_code))
             raw=response.json()
@@ -250,21 +250,24 @@ def source_probe(*, http=None, now=None):
     for m in ('TWSE','TPEX'):
         url=URLS[m] if m=='TWSE' else TPEX_ACTION_API
         params={'startDate':'20260401','endDate':'20260430','response':'json'} if m=='TWSE' else {'startDate':'2026/04/01','endDate':'2026/04/30','response':'json'}
-        fetch(m+'_2026_04',url,params,lambda raw,m=m:parse_report(raw,m,'2026-04-01','2026-04-30',now))
+        fetch(m+'_2026_04',url,params,lambda raw,m=m:parse_report(raw,m,'2026-04-01','2026-04-30',now,source_url=URLS[m] if m=='TWSE' else TPEX_ACTION_API))
     try:
         endpoint=_api_url(discover_esb_endpoint(http))
     except Exception as exc:
         msg=str(exc);report['esb_discovery_error']=msg if re.fullmatch(r'ESB_[A-Z0-9_]{1,90}',msg) else type(exc).__name__
         return report
+    def esb_probe_rows(raw,c,m,now,endpoint):
+        doc=esb_receipt(raw,c,m,now,endpoint=endpoint)
+        return doc.get('average_rows',doc['rows'])
     for code,month in (('3585','2026-07'),('7853','2026-09')):
-        if not fetch('ESB_'+code+'_'+month,endpoint,{'code':code,'date':month.replace('-','/')+'/01','response':'json'},lambda raw,c=code,m=month:parse_esb(raw,c,m,now)):
+        if not fetch('ESB_'+code+'_'+month,endpoint,{'code':code,'date':month.replace('-','/')+'/01','response':'json'},lambda raw,c=code,m=month:esb_probe_rows(raw,c,m,now,endpoint)):
             break
     return report
 
 
 def render_source_probe(st):
     import json
-    st.markdown('**R40 官方原始回應診斷（唯讀、不派工、不保存績效）**')
+    st.markdown('**R41 官方原始回應診斷（唯讀、不派工、不保存績效）**')
     st.caption('針對已失敗的 2026年4月上市／上櫃除權息、3585 2026年7月及7853 2026年9月興櫃報表，各取一次公開 JSON。僅供解析查核，非正式證據，不讀取或輸出 Token。')
     if st.button('取得官方原始報表診斷',key='h258r40_source_probe'):
         with st.spinner('讀取指定官方公開報表…'):
@@ -274,12 +277,12 @@ def render_source_probe(st):
         for key,item in r.get('samples',{}).items():
             st.caption(key+'｜'+str(item.get('parser_status',item.get('error','UNKNOWN'))))
         if r.get('esb_discovery_error'):st.caption('興櫃接口：'+r['esb_discovery_error'])
-        st.download_button('下載官方原始回應診斷（JSON）',json.dumps(r,ensure_ascii=False,indent=2).encode('utf-8'),file_name='H258R40_SourceProbe.json',mime='application/json',key='h258r40_source_probe_download')
+        st.download_button('下載官方原始回應診斷（JSON）',json.dumps(r,ensure_ascii=False,indent=2).encode('utf-8'),file_name='H258R41_SourceProbe.json',mime='application/json',key='h258r40_source_probe_download')
 
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H258-R40｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H258-R41｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
         st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
         st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')
@@ -295,7 +298,7 @@ def render_center(st,df,verified=False):
                 safe=detail.copy()
                 for c in safe.columns:
                     safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R40_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H258R41_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
             queue=queue_from_rows(df.to_dict('records'))
             st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
         st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
@@ -308,5 +311,5 @@ def render_center(st,df,verified=False):
             st.caption(r.get('message',''))
             st.json({x:r.get(x,{}) for x in ('failed_phase','error_type','stats','gaps','recovery','public_evidence')})
         if history:
-            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R40_Receipts.json',mime='application/json',key='h258r32_receipts')
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H258R41_Receipts.json',mime='application/json',key='h258r32_receipts')
         st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')

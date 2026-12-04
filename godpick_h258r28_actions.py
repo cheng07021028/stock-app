@@ -19,14 +19,14 @@ ALIASES={'day':('資料日期','除權息日期','除權息交易日','日期'),
          'kind':('權/息','權息','權息別','除權息別')}
 # Corporate-action reports include separate securities (preferred shares, TDRs, funds).
 # Do not broaden H190 quote identities or strip a suffix to match ordinary shares.
-_ACTION_EXTRA_CODE=re.compile(r'(?:[1-9]\d{3}[A-W]|[1-9]\d{3}Z[1-9]|\d{6})\Z')
+_ACTION_EXTRA_CODE=re.compile(r'(?:[1-9]\d{3}[A-W]|[1-9]\d{3}Z[1-9]|\d{6}|\d{5}[ST])\Z')
 
 def action_code_valid(code):
     return bool(ar.CODE.fullmatch(code) or _ACTION_EXTRA_CODE.fullmatch(code))
 
 DATE_RE=r'\d{2,4}年\d{1,2}月\d{1,2}日|\d{2,4}[/\-]\d{1,2}[/\-]\d{1,2}'
 
-def parse_report(raw,market,start,end,now):
+def parse_report(raw,market,start,end,now,*,source_url=None):
     if market not in URLS or not isinstance(raw,dict) or now.tzinfo is None:raise ValueError('ACTION_BAD_REQUEST')
     if ar._day(start)!=start or ar._day(end)!=end or start>end or start[:7]!=end[:7] or end>now.astimezone(ar.TZ).date().isoformat():raise ValueError('ACTION_RANGE_INVALID')
     if str(raw.get('stat','')).strip().lower() not in ('','ok'):raise ValueError('ACTION_SOURCE_PENDING')
@@ -39,9 +39,17 @@ def parse_report(raw,market,start,end,now):
     if len(candidates)!=1:raise ValueError('ACTION_FIELDS_UNPROVEN')
     t,i=candidates[0]
     titles=' '.join(str(o.get(k,'')) for o in (raw,t) for k in ('title','subtitle'))
-    if not (('除權除息' in titles and '計算結果' in titles) or re.search(r'除權息\s*計算結果',titles)):raise ValueError('ACTION_REPORT_IDENTITY_UNPROVEN')
-    dates={ar._day(x) for x in re.findall(DATE_RE,titles)}
-    if dates!={start,end}:raise ValueError('ACTION_RANGE_UNPROVEN')
+    titled=('除權除息' in titles and '計算結果' in titles) or re.search(r'除權息\s*計算結果',titles)
+    # R41: actual exDailyQ API uses a blank title, explicit compact range and
+    # a distinctive 21-column schema. Only allow this on that exact source.
+    if not titled:
+        signature=('除權息日期','代號','名稱','除權息前收盤價','除權息參考價','權值','息值','權值+息值','權/息','漲停價','跌停價','開始交易基準價','減除股利參考價','現金股利','每仟股無償配股','現金增資股數','現金增資認購價','公開承銷股數','員工認購股數','原股東認購股數','按持股比例仟股認購')
+        if not (market=='TPEX' and source_url==TPEX_ACTION_API and not titles.strip() and str(raw.get('stat','')).lower()=='ok' and tuple(ar._field(x) for x in t.get('fields',[]))==signature):raise ValueError('ACTION_REPORT_IDENTITY_UNPROVEN')
+        if raw.get('date')!=start.replace('-','')+'~'+end.replace('-',''):raise ValueError('ACTION_RANGE_UNPROVEN')
+        if not isinstance(t.get('data'),list) or type(t.get('totalCount')) is not int or t['totalCount']!=len(t['data']):raise ValueError('ACTION_ROWS_MISSING')
+    else:
+        dates={ar._day(x) for x in re.findall(DATE_RE,titles)}
+        if dates!={start,end}:raise ValueError('ACTION_RANGE_UNPROVEN')
     data=t.get('data');seen=set();out=[]
     if not isinstance(data,list):raise ValueError('ACTION_ROWS_MISSING')
     for row in data:
@@ -61,12 +69,12 @@ def receipt(raw,market,start,end,now,*,source_url=None):
     source_url=source_url or URLS[market]
     if source_url not in ({URLS[market],TPEX_ACTION_API} if market=='TPEX' else {URLS[market]}):raise ValueError('ACTION_SOURCE_INVALID')
     return ar._seal({'version':VERSION,'market':market,'start':start,'end':end,'source_url':source_url,
-        'observed_at':now.isoformat(),'raw':raw,'events':parse_report(raw,market,start,end,now)})
+        'observed_at':now.isoformat(),'raw':raw,'events':parse_report(raw,market,start,end,now,source_url=source_url)})
 
 def verify_receipt(path,now):
     path=Path(path);v=ar._read(path);obs=datetime.fromisoformat(v['observed_at']);m=v['market']
     if obs.tzinfo is None or obs>now or v.get('version')!=VERSION or v.get('source_url') not in ({URLS.get(m),TPEX_ACTION_API} if m=='TPEX' else {URLS.get(m)}):raise ValueError('ACTION_RECEIPT_INVALID')
-    if v['events']!=parse_report(v['raw'],m,v['start'],v['end'],obs):raise ValueError('ACTION_RECEIPT_INVALID')
+    if v['events']!=parse_report(v['raw'],m,v['start'],v['end'],obs,source_url=v['source_url']):raise ValueError('ACTION_RECEIPT_INVALID')
     if path.name!=ar._seal(v)['sha256']+'.json.gz' or path.parent.name!=v['start'][:7] or path.parent.parent.name!=m:raise ValueError('ACTION_PATH_MISMATCH')
     return v
 

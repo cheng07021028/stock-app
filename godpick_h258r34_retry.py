@@ -18,7 +18,7 @@ def wait_seconds(source, status, *, manual=False):
     if manual and ((source=='daily' and status=='NO_TARGET_QUOTES_CONFIRMED') or
                    (source=='monthly' and status in ('NOT_LISTED_IN_REPORT','MONTHLY_POSITIVE_SCOPE_REVIEW','MONTHLY_EMPTY_UNPROVEN','MONTHLY_FIELDS_UNPROVEN','MONTHLY_IDENTITY_UNPROVEN','MONTHLY_UNIT_UNPROVEN'))):
         return min(seconds,3600)
-    if manual and source=='esb' and status in ('ESB_FORM_ACTION_UNPROVEN','ESB_FORM_UNPROVEN','ESB_FORM_FIELDS_UNPROVEN'):
+    if manual and source=='esb' and status in ('ESB_FORM_ACTION_UNPROVEN','ESB_FORM_UNPROVEN','ESB_FORM_FIELDS_UNPROVEN','ESB_FIELDS_UNPROVEN'):
         return min(seconds,1800)
     return min(seconds,1800) if manual and transient else seconds
 
