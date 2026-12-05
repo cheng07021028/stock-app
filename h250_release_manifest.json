@@ -249,12 +249,12 @@
       "sha256": "eda21f8093ef5b5cea235d15ca6eb92a33a3a4e5a6a4c399f0e17fe80f47ef75"
     },
     "godpick_h258r31_page10.py": {
-      "git_blob": "ca51792addf62ae1cd819bfd247fb68a5ff94769",
-      "sha256": "f2779b1d5a3ef509e25fdd07c8f0f4ea990fca55b5b33ffd9b235cbfabfaef06"
+      "git_blob": "6eec10fc3756b027a32d0a54f0461104fdd318fa",
+      "sha256": "1edd94899729cf425337fb4c038a28be3ebaabb9275fdd8ba6d8c0f95b6303a2"
     },
     "godpick_h258r32_archive.py": {
-      "git_blob": "d3727d4d1d6df10d34d151a5b6228c28e054cbff",
-      "sha256": "3c4d7f10a5e5fe10d2ce5dacc7e83c8297ccd6f0e5a6af4ea7808bdab29c050e"
+      "git_blob": "b89e23919bdb4926ae94ed3908a390baedfad4c1",
+      "sha256": "7dd50f8048354bb5f748e08f905306b30aab1cf1240379292d419a7dbec7a698"
     },
     "godpick_h258r34_retry.py": {
       "git_blob": "93c3ebdeb27d00994b9b10a73c49d7d9211b1c9d",
@@ -321,8 +321,8 @@
       "sha256": "f6ade3d0e8d1f503fdca07b5592433f4ac54a2f2efb27e7c62b0204532711fb7"
     },
     "pages/10_推薦清單.py": {
-      "git_blob": "234fbe0062c4882c16ac9634a8819364aba1947c",
-      "sha256": "cc265fdab9d8d1aea835c4f34ff80fe7eb4ab62f7e3f33af6764018ea185bf5f"
+      "git_blob": "9433e45100eda1f2831813214f9c1ef399abf482",
+      "sha256": "65491f7e40a60e9a14045ce5428b2c3b3ec9dc2ad86673bb0011fa48c646a300"
     },
     "pages/12_股神管理中心.py": {
       "git_blob": "382fd1cfcf8a430728261d4be9209f0ca68da7b4",
