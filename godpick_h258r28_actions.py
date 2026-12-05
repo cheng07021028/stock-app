@@ -86,7 +86,7 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
     from godpick_h250r9_evidence import resolve
     from godpick_h250r7_tracking import adjusted_proof_valid
     from godpick_h258r19_market_scope import cross_transfer
-    now=a.cal.now; wanted=set(); index=defaultdict(dict); stats=Counter(); ids=Counter(str(x.get('record_id') or '').strip() for x in rows)
+    now=a.cal.now; wanted=set(); priority=Counter(); index=defaultdict(dict); stats=Counter(); ids=Counter(str(x.get('record_id') or '').strip() for x in rows)
     for row in rows:
         rid=str(row.get('record_id') or '').strip()
         if not rid or ids[rid]!=1:continue
@@ -94,11 +94,18 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
         if not ident or state in ('AMBIGUOUS_OFFICIAL_MARKET','CLOSED_REFERENCE_PRICE_UNCORROBORATED','CLOSED_ANCHOR_QUOTE_PENDING','NOT_DUE') or adjusted_proof_valid(eff,a,ident):continue
         _,m,c,d=ident
         if m not in URLS or d>=a.latest or cross_transfer(ident,a.latest):continue
-        wanted.update((m,month) for month in months(d,a.latest))
+        windows={(m,month) for month in months(d,a.latest)}
+        wanted.update(windows)
+        # Prefer windows that can explain existing raw-price conflicts when
+        # they are equally fresh. Preserve oldest-first rotation of attempts.
+        from godpick_h250r10_recovery import prior_attempt
+        previous=prior_attempt(row,ident,now)
+        if previous and previous[1] in ('OFFICIAL_RAW_MISMATCH','ACTION_RECEIPT_UNVERIFIED'):
+            priority.update(windows)
     deadline=time.monotonic()+65
     # A window that failed must not starve untried windows on the next click.
     def window_key(m,month):return (str(Path(root).resolve()),m,month,a.latest if month==a.latest[:7] else '')
-    ordered=sorted(wanted,key=lambda x:(_WINDOW_ATTEMPTS.get(window_key(*x),('',0))[0],x[1],x[0]))
+    ordered=sorted(wanted,key=lambda x:(_WINDOW_ATTEMPTS.get(window_key(*x),('',0))[0],-priority[x],x[1],x[0]))
     limited=set()
     for m,month in ordered:
         start=month+'-01';y,mo=map(int,month.split('-'));end=min(a.latest,f'{month}-{calendar.monthrange(y,mo)[1]:02d}')
@@ -113,6 +120,7 @@ def collect(rows,a,root,*,http=None,budget=12,live=False):
         if not covered and cooled:stats['ACTION_WINDOWS_COOLDOWN']+=1
         if not covered and live and not cooled and m not in limited and stats['ACTION_REPORT_REQUESTS']<max(0,min(16,int(budget))) and time.monotonic()<deadline:
             stats['ACTION_REPORT_REQUESTS']+=1
+            if priority[m,month]:stats['ACTION_CONFLICT_WINDOWS_QUERIED']+=1
             try:
                 if http is None:
                     import requests

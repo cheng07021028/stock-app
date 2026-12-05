@@ -6,7 +6,7 @@ with the existing H241 exact-ID CAS, never to a parallel recommendation store.
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import re, time
+import re, time, hashlib, json
 from bisect import bisect_left
 
 VERSION='H250R10_DIAGNOSTIC_V1'
@@ -84,6 +84,19 @@ def proof_reason(row,a,ident):
     return 'ADJUSTED_INVALID_PROOF'
 
 
+def event_fingerprint(review):
+    """Economic event identity, independent of receipt retrieval timestamp.
+    Only fully corroborated events can trigger a one-time early retry.
+    """
+    if not isinstance(review,dict) or review.get('status')!='ACTION_EVENT_CORROBORATED':return ''
+    events=review.get('events') or []
+    if not events or any(e.get('status')!='ACTION_EVENT_CORROBORATED' for e in events):return ''
+    keys=('day','kind','before','reference','prior_day','prior_official_close','event_official_close')
+    payload=[{k:e[k] for k in keys} for e in events if all(k in e for k in keys)]
+    if len(payload)!=len(events):return ''
+    return hashlib.sha256(json.dumps(sorted(payload,key=lambda e:e['day']),sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+
+
 def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     import godpick_h250r7_tracking as r
     from godpick_h250r9_evidence import resolve, MAP, encode
@@ -103,7 +116,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
     # scheduling and a separate diagnostic record. Do not call provider twice.
     changes,st,g=r.build_extended_plan(rows,a,kind,max(len(rows),limit),dict(cfg,adjusted_max_symbols=0))
     stats=Counter(st);gaps=Counter(g);ids=Counter(r.text(x.get('record_id')) for x in rows)
-    diags={};metadata={};groups=defaultdict(list);eligible_keys=[];mappings={};migration=set()
+    diags={};metadata={};groups=defaultdict(list);eligible_keys=[];mappings={};migration=set();event_retries=set()
     idx=r.TASKS.index(kind);field=GAP_FIELDS[idx];now=a.cal.now
     from godpick_h258r22_reference_audit import cohorts
     stale_cohorts=cohorts(rows,a)
@@ -189,10 +202,12 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         if r27 and prev and prev[1]=='OFFICIAL_RAW_MISMATCH' and prior_doc.get('probe_revision') not in ('R27','R30'):
             migration.add(rid)
         if r30 and prev and prev[1] in ('OFFICIAL_RAW_MISMATCH','ACTION_RECEIPT_UNVERIFIED'):
-            # Reprobe on the new verified session or once when new event proof is available.
-            event_ready=diag.get('corporate_action_review',{}).get('status')=='ACTION_EVENT_CORROBORATED'
-            if (isinstance(prev[2],str) and prev[2]<a.latest) or (event_ready and (prior_doc.get('probe_revision')!='R30' or (cfg.get('_h258r32_persist') and diag.get('corporate_action_review')!=old.get('corporate_action_review')))):
-                migration.add(rid)
+            # Compare against evidence actually used by the last attempt, not
+            # the diagnostic snapshot (which can be persisted while deferred).
+            fingerprint=event_fingerprint(diag.get('corporate_action_review'))
+            if fingerprint and fingerprint!=prior_doc.get('event_fingerprint'):
+                migration.add(rid);event_retries.add(rid)
+            if isinstance(prev[2],str) and prev[2]<a.latest:migration.add(rid)
         groups[('TWSE',eid[2]) if r27 and cross_transfer(eid,a.latest) else eid[1:3]].append((rid,row,eff,eid,prev))
     # Fair across runs: unattempted first, then oldest eligible. A symbol with
     # any unattempted endpoint is eligible; do not requery solely because a
@@ -205,7 +220,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         # Failed queries retain their existing cooldown, including across dates.
         due=[x for x in items if x[0] in migration or x[4] is None or eligible('adjusted',x[4][1],x[4][0],now,manual=local_manual) or (x[4][1]=='ADJUSTED_CORROBORATED' and isinstance(x[4][2],str) and x[4][2]<a.latest)]
         if due:
-            rank=min((x[4][0].isoformat() if x[4] else '') for x in due)
+            rank=(0 if any(x[0] in event_retries for x in due) else 1,min((x[4][0].isoformat() if x[4] else '') for x in due))
             eligible_keys.append((rank,key,due))
         due_ids={x[0] for x in due}
         for x in items:
@@ -219,6 +234,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         stats['ADJUSTED_SYMBOL_CAP']=cap
         stats['ADJUSTED_NEXT_RETRY_EPOCH']=int(min(retry_times).timestamp()) if retry_times else 0
         stats['ADJUSTED_SYMBOLS_ELIGIBLE']=len(eligible_keys)
+        stats['ADJUSTED_EVENT_RETRY_ELIGIBLE']=len(event_retries)
     query_seconds=max(1,min(int(cfg.get('adjusted_query_seconds',360 if full else 90)),360 if full else 180))
     eligible_keys.sort(key=lambda x:(x[0],x[1]));chosen=[];results={};reserved=set()
     # Reserve at most limit unique record slots BEFORE network I/O. Raw
@@ -230,7 +246,7 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
         # A selected symbol can also corroborate other pending endpoints for that
         # same symbol without another network request. Never bypass cooldown
         # merely to select a symbol. Prioritize due records before reuse.
-        due=sorted(due,key=lambda x:(x[4][0] if x[4] else datetime.min.replace(tzinfo=now.tzinfo),x[0]))
+        due=sorted(due,key=lambda x:(x[0] not in event_retries,x[4][0] if x[4] else datetime.min.replace(tzinfo=now.tzinfo),x[0]))
         if full:
             due_ids={x[0] for x in due}
             due += sorted((x for x in groups[key] if x[0] not in due_ids),key=lambda x:x[0])
@@ -316,7 +332,9 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 if not delta:continue
                 stats['ADJUSTED_SHARED_REUSED']+=1
                 stats['ADJUSTED_COOLDOWN']-=1
-            attempt=r.compact({'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R30' if r30 else 'R27' if r27 else 'R22'} if r22 or r27 else {})})
+            fingerprint=event_fingerprint(diag.get('corporate_action_review')) if r30 else ''
+            if rid in event_retries:stats['ADJUSTED_EVENT_RETRY_ATTEMPTED']+=1
+            attempt=r.compact({'event_fingerprint':fingerprint,'version':VERSION,'identity':eid,'day':a.latest,'at':now.isoformat(),'status':reason,**({'probe_revision':'R30' if r30 else 'R27' if r27 else 'R22'} if r22 or r27 else {})})
             if rid in migration:stats['ADJUSTED_LEGACY_REPROBED']+=1
             metadata.setdefault(rid,{})[ATTEMPT]=attempt
             if delta:
