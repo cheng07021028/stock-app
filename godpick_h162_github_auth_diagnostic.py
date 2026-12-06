@@ -65,6 +65,7 @@ def public_config(config: Mapping) -> dict[str, Any]:
             "大小寫或空白差異鍵數": structure.get("spelling_variants", 0),
             "Secrets結構檢查異常": structure.get("structure_error", False),
             "背景Secrets代理": structure.get("headless_proxy", False),
+            "僅有postgres區段": structure.get("postgres_only", False),
         })
     return result
 
@@ -73,7 +74,7 @@ def _valid(config: Mapping) -> tuple[bool, str]:
     token = str(config.get("token") or "")
     if not token or token in {"*", "****", "*****"}:
         from godpick_h258r8_credentials import diagnostic_message
-        return False, diagnostic_message(config.get("state"))
+        return False, diagnostic_message(config.get("state"), config.get("structure"))
     if (not re.fullmatch(r"[a-zA-Z0-9_.-]+", str(config.get("owner") or "")) or
             not re.fullmatch(r"[a-zA-Z0-9_.-]+", str(config.get("repo") or ""))):
         return False, "儲存庫名稱格式錯誤，已停止請求。"
