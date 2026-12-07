@@ -1,5 +1,5 @@
-"""H259-R1: opt-in, immutable reporting-period policy on runtime-data.
-Never deletes, replaces or migrates recommendation records. Only Page10 opts in.
+"""H259-R2: opt-in, immutable reporting-period policy on runtime-data.
+Never deletes, replaces or migrates recommendation records. Page10 and central tracking use the same opt-in policy.
 A policy points to an already verified immutable H127 full snapshot.
 """
 import base64, hashlib, json, re, time
@@ -91,7 +91,7 @@ def render_selector(st,verified):
     import godpick_persistence_service as p
     if not verified:
         st.session_state.pop('_h259_task_scope',None)
-        st.warning('H259-R1：權威尚未核實，暫停週期統計／啟用。')
+        st.warning('H259-R2：權威尚未核實，暫停週期統計／啟用。')
         return None,'all',False
     try:
         doc=read_policy(p)
@@ -99,13 +99,13 @@ def render_selector(st,verified):
         if prior is not None and prior!=doc:raise ValueError('H259_POLICY_CHANGED')
         if doc is not None:st.session_state['_h259_seen_policy']=doc
     except Exception as exc:
-        st.error('H259-R1：週期設定未核實；不以全部歷史代替新統計。'+type(exc).__name__)
+        st.error('H259-R2：週期設定未核實；不以全部歷史代替新統計。'+type(exc).__name__)
         return None,'all',False
     if doc is None:
-        st.caption('H259-R1｜尚未啟用新週期，保留原統計。')
+        st.caption('H259-R2｜尚未啟用新週期，保留原統計。')
         scope='all'
     else:
-        st.caption('H259-R1｜新週期自 '+doc['start_date']+'（台灣日期）')
+        st.caption('H259-R2｜新週期自 '+doc['start_date']+'（台灣日期）')
         scope=st.selectbox('第10頁統計及手動工作範圍',SCOPES,format_func=lambda x:LABELS[x],key='_h259_scope_widget')
     st.session_state['_h259_task_scope']=scope
     st.session_state['_h259_expected_policy']=doc
@@ -114,8 +114,8 @@ def render_selector(st,verified):
 def render_admin(st,doc,scope,rows):
     import godpick_persistence_service as p
     import godpick_h241_github_records as h
-    with st.expander('H259-R1｜歷史完整封存與新統計週期',expanded=True):
-        st.caption('只改第10頁統計與三項手動工作的範圍；08原始權威、中央排程、AI學習及舊證據仍保留。不會刪除紀錄。')
+    with st.expander('H259-R2｜歷史完整封存與新統計週期',expanded=True):
+        st.caption('第10頁可切換範圍；中央三項績效追蹤預設新週期（未啟用則原口徑）。08完整權威、其他模組及AI學習尚未切換，舊證據仍保留。不會刪除紀錄。')
         if doc is None:
             st.info('尚未啟用。先確認起始日與完整歷史備份。啟用後日期不可在本頁覆寫。')
             d=st.date_input('新統計起始日（含當日）',value=datetime.now(TZ).date()+timedelta(days=1),key='_h259_start')

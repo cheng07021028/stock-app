@@ -2957,11 +2957,13 @@ def main():
     _r32_history=st.session_state.get(_k("r32_authority_df"),pd.DataFrame())
     if _h259_ok and _r31_authority.get("status")=="VERIFIED" and len(_r32_history)==_r31_authority.get("count",-1):
         render_admin(st,_h259_doc,_h259_scope,_r32_history.to_dict('records'))
+        from godpick_h259_evidence_audit import render_audit
+        render_audit(st,_h259_doc,_h259_scope)
         if _h259_doc is not None and _h259_scope!='all':
             _h259_selected,_h259_counts=split(_r32_history.to_dict('records'),_h259_doc,_h259_scope)
             _r32_history=pd.DataFrame(_h259_selected,columns=_r32_history.columns)
             df=_ensure_record_columns(_r32_history.assign(資料來源='股神推薦紀錄'))
-            st.caption(f"H259-R1｜本範圍 {len(df)} 筆／全權威 {_h259_counts['PERIOD_TOTAL']} 筆；快照不計入新統計。")
+            st.caption(f"H259-R2｜本範圍 {len(df)} 筆／全權威 {_h259_counts['PERIOD_TOTAL']} 筆；快照不計入新統計。")
     else:
         render_center(st,_r32_history,verified=False)
         st.info('權威或週期設定未確認；先執行唯讀診斷並重新載入，不顯示可能混用的統計。')

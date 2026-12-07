@@ -552,15 +552,20 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
         full_rows=rows
         period_stats={};period_details={}
-        if local_manual and '_h259_scope' in cfg:
+        # Central workers use the same immutable period policy as Page10.
+        # Explicit history/all repair remains available on Page10; never filter
+        # the authority base used for CAS. Failure to read is not 'all'.
+        central_period = r10 and not local_manual and cfg.get('_h259_central_period') is True
+        if (local_manual and '_h259_scope' in cfg) or central_period:
             from godpick_h259_period import read_policy,split
             try:
                 policy=read_policy(p)
-                if policy!=cfg.get('_h259_expected_policy'):raise ValueError('H259_POLICY_CHANGED')
-                rows,period_stats=split(full_rows,policy,cfg['_h259_scope'])
+                if local_manual and policy!=cfg.get('_h259_expected_policy'):raise ValueError('H259_POLICY_CHANGED')
+                scope=('current' if policy is not None else 'all') if central_period else cfg['_h259_scope']
+                rows,period_stats=split(full_rows,policy,scope)
             except Exception:
                 return _report(False,title+'｜H259 週期設定未核實；禁止執行',details={'outcome':'AUTHORITY_PENDING','confirmed':0},started=t)
-            period_details={'scope':cfg['_h259_scope'],'start_date':policy['start_date'] if policy else '', 'counts':period_stats}
+            period_details={'scope':scope,'start_date':policy['start_date'] if policy else '', 'counts':period_stats}
             if not rows:
                 return _report(True,title+'｜H259 本範圍尚無推薦樣本；舊資料保留，非歷史已修復',details={'outcome':'NO_NEW_DUE','authority_count':len(full_rows),'confirmed':0,'diagnostics':{**period_stats,'WORK_VERIFIED':1},'period':period_details},started=t,warning=False)
         recovery=None
@@ -711,7 +716,7 @@ def install_handlers(module):
     if not all(callable(mapping.get(k)) for k in TASKS):raise RuntimeError('R7 central task contract mismatch')
     def bind(k):
         def call(cfg=None):
-            opts=dict(cfg or {},h258r27_evidence=True,h258r28_actions=True,h258r30_reconcile=True)
+            opts=dict(cfg or {},h258r27_evidence=True,h258r28_actions=True,h258r30_reconcile=True,_h259_central_period=True)
             opts.setdefault('h258r17_gap_review',True)
             return task(k,opts,r10=True)
         call.__name__='h250r7_'+k

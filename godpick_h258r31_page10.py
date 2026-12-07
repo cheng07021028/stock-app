@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R1'
+VERSION = 'H259-R2'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -248,7 +248,7 @@ def source_probe(*, http=None, now=None):
     def fetch(key,url,params,validate):
         item={'source':url,'params':params}
         try:
-            response=http.get(url,params=params,headers={'Accept':'application/json','User-Agent':'StockApp-H259R1/1.0'},timeout=8,allow_redirects=False)
+            response=http.get(url,params=params,headers={'Accept':'application/json','User-Agent':'StockApp-H259R2/1.0'},timeout=8,allow_redirects=False)
             item['http_status']=response.status_code
             if response.status_code!=200:raise ValueError('HTTP_'+str(response.status_code))
             raw=response.json()
@@ -290,7 +290,7 @@ def source_probe(*, http=None, now=None):
 
 def render_source_probe(st):
     import json
-    st.markdown('**H259-R1 官方原始回應診斷（唯讀、不派工、不保存績效）**')
+    st.markdown('**H259-R2 官方原始回應診斷（唯讀、不派工、不保存績效）**')
     st.caption('針對已失敗的 2026年4月上市／上櫃除權息、3585 2026年7月及7853 2026年9月興櫃報表，各取一次公開 JSON。僅供解析查核，非正式證據，不讀取或輸出 Token。')
     if st.button('取得官方原始報表診斷',key='h258r40_source_probe'):
         with st.spinner('讀取指定官方公開報表…'):
@@ -300,12 +300,12 @@ def render_source_probe(st):
         for key,item in r.get('samples',{}).items():
             st.caption(key+'｜'+str(item.get('parser_status',item.get('error','UNKNOWN'))))
         if r.get('esb_discovery_error'):st.caption('興櫃接口：'+r['esb_discovery_error'])
-        st.download_button('下載官方原始回應診斷（JSON）',json.dumps(r,ensure_ascii=False,indent=2).encode('utf-8'),file_name='H259R1_SourceProbe.json',mime='application/json',key='h258r40_source_probe_download')
+        st.download_button('下載官方原始回應診斷（JSON）',json.dumps(r,ensure_ascii=False,indent=2).encode('utf-8'),file_name='H259R2_SourceProbe.json',mime='application/json',key='h258r40_source_probe_download')
 
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H259-R1｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H259-R2｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
         st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
         st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')
@@ -321,7 +321,7 @@ def render_center(st,df,verified=False):
                 safe=detail.copy()
                 for c in safe.columns:
                     safe[c]=safe[c].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r')) else v)
-                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H259R1_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
+                st.download_button('下載逐筆 WARNING 明細（CSV）',safe.to_csv(index=False).encode('utf-8-sig'),file_name='H259R2_Warnings.csv',mime='text/csv',key='h258r32_warning_csv')
             queue=queue_from_rows(df.to_dict('records'))
             st.caption(f'精確行情缺口（去重市場／日期／股票／原因） {len(queue)}；非異常推薦筆數。')
         st.caption('處理指引：QUOTE_PENDING＝核對交易日原價；OFFICIAL_RAW_MISMATCH＝原價與還原來源不一致；COOLDOWN＝等待該來源重查條件；CLOSED_REFERENCE_PRICE_UNCORROBORATED＝須查核原始休市基準；PUBLIC_EVIDENCE_PENDING＝公開證據遠端保存或還原尚未確認。')
@@ -335,5 +335,5 @@ def render_center(st,df,verified=False):
             if r.get('period'):st.caption("本回執範圍："+str(r['period'].get('scope',''))+"；非其他週期的驗收")
             st.json({x:r.get(x,{}) for x in ('failed_phase','error_type','stats','gaps','recovery','public_evidence','period')})
         if history:
-            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H259R1_Receipts.json',mime='application/json',key='h258r32_receipts')
+            st.download_button('下載本 session 三項完整診斷（JSON）',json.dumps(history,ensure_ascii=False,indent=2).encode(),file_name='H259R2_Receipts.json',mime='application/json',key='h258r32_receipts')
         st.caption('逐筆證據及核實績效依原 H241 權威保存；按鈕回執僅保留於本 session，請下載留存。')

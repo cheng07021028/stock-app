@@ -290,7 +290,10 @@ def collect_esb(items,a,root,*,prior=None,http=None,budget=8,manual=False,endpoi
                             raise
                     requests+=1;raw=fetch_esb_json(http,endpoint,c,month)
                 else:
-                    requests+=1;raw=ar._get(http,ESB_URL,{'code':c,'date':month.replace('-','/')+'/01','type':'Monthly','response':'json'},8)
+                    # H259: central workers previously queried the HTML landing page.
+                    # The actual R40/R41 source probe proved this exact JSON endpoint.
+                    endpoint=ESB_AVERAGE_API
+                    requests+=1;raw=fetch_esb_json(http,endpoint,c,month)
                 v=receipt(raw,c,month,now,endpoint=endpoint); path=base/(v['sha256']+'.json.gz')
                 if not path.exists():ar._write(path,v)
                 verify_receipt(path,now)
