@@ -550,6 +550,19 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 if diagnosis['affected_rows']:safe+='｜H258R28 本機參考ID衝突組 '+str(diagnosis['duplicate_groups'])+'／涉及 '+str(diagnosis['affected_rows'])+'／人工核對 '+str(diagnosis['manual_review'])
             return _report(False,('R10 ' if r10 else 'R9 ')+title+'：08歷史權威未核實或無歷史；禁止回寫'+('｜'+safe if safe else ''),details={'outcome':'AUTHORITY_PENDING','sync_messages':msgs,'confirmed':0,'local_id_review':diagnosis},started=t)
         rows=copy.deepcopy(rows);sig=p.records_authority_signature()
+        full_rows=rows
+        period_stats={};period_details={}
+        if local_manual and '_h259_scope' in cfg:
+            from godpick_h259_period import read_policy,split
+            try:
+                policy=read_policy(p)
+                if policy!=cfg.get('_h259_expected_policy'):raise ValueError('H259_POLICY_CHANGED')
+                rows,period_stats=split(full_rows,policy,cfg['_h259_scope'])
+            except Exception:
+                return _report(False,title+'｜H259 週期設定未核實；禁止執行',details={'outcome':'AUTHORITY_PENDING','confirmed':0},started=t)
+            period_details={'scope':cfg['_h259_scope'],'start_date':policy['start_date'] if policy else '', 'counts':period_stats}
+            if not rows:
+                return _report(True,title+'｜H259 本範圍尚無推薦樣本；舊資料保留，非歷史已修復',details={'outcome':'NO_NEW_DUE','authority_count':len(full_rows),'confirmed':0,'diagnostics':{**period_stats,'WORK_VERIFIED':1},'period':period_details},started=t,warning=False)
         recovery=None
         public={};remote=None;before=None
         if local_manual and cfg.get('_h258r32_persist'):
@@ -622,12 +635,16 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             patches,stats,gaps=plan_r10(rows,a,kind,limit,cfg)
         else:
             patches,stats,gaps=build_extended_plan(rows,a,kind,limit,cfg)
+        stats.update(period_stats)
         pending=sum(stats.get(k,0) for k in ('IDENTITY_PENDING','CALENDAR_GAP','QUOTE_PENDING','BASE_PENDING','PLAN_PENDING','ADJUSTED_PENDING','DEFERRED'))
         if public:
             stats['PUBLIC_EVIDENCE_PENDING']=sum(v.get('status')!='VERIFIED' for v in public.values())
             pending+=stats['PUBLIC_EVIDENCE_PENDING']
         phase(82, '核對權威版本、精確 ID 與 GitHub 永久保存')
-        report=exact_commit(rows,patches,sig,h,p)
+        if period_details:
+            if not set(patches)<=set(text(r.get('record_id')) for r in rows):raise ValueError('H259_SCOPE_PATCH_VIOLATION')
+            if read_policy(p)!=policy:raise ValueError('H259_POLICY_CHANGED')
+        report=exact_commit(full_rows,patches,sig,h,p)
         ok=not patches or bool(report and report.local_ok and report.github_ok and report.permanent_ok)
         confirmed=(stats.get('METRICS_PLANNED',0) if r10 else len(patches)) if ok else 0
         if r10:
@@ -637,8 +654,9 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             stats['WORK_VERIFIED']=int(ok)
         if kind==TASKS[0]:stats['ADJUSTED_NEW_CONFIRMED']=sum(ADJ_PROOF in d for d in patches.values()) if ok else 0
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
-        details={'outcome':outcome,'authority_count':len(rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
+        details={'outcome':outcome,'authority_count':len(full_rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
         if public:details['public_evidence']=public
+        if period_details:details['period']=period_details
         if r10:
             details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R22' if cfg.get('h258r22_reprobe') else 'H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
@@ -674,6 +692,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             details['calendar_recovery']=recovery
             msg+='｜H258 日曆重新核實；'+('行情仍有待證' if recovery.get('errors') else '官方查詢完成')
         if gaps:msg+='｜缺口明細：'+ '、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
+        if period_details:msg+=f"｜H259 範圍 {period_details['scope']}／本輪 {len(rows)}／全權威 {len(full_rows)}；範圍外保留"
         result=_report(ok,msg,details=details,changed_files=['godpick_records.json'] if ok and patches else [],started=t,warning=bool(ok and pending))
         # Continue only when a successful adjusted repair made measurable progress
         # and more symbols remain. Source failures alone do not trigger a loop.

@@ -2917,17 +2917,22 @@ def main():
         st.session_state[_k("last_sync_msgs")] = []
 
     from godpick_h258r31_page10 import render_run, render_receipt, render_center, render_auth_check, render_deployment_hint
+    from godpick_h259_period import render_selector, render_admin, split
     _r31_reload = bool(st.session_state.pop("_h258r31_page10_reload", False))
     with st.sidebar:
         st.subheader("操作區")
         reload_btn = st.button("重新讀取推薦清單", use_container_width=True, type="primary")
         df = _load_records_cached(force=bool(reload_btn or _r31_reload))
-        st.caption("H258-R44：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
-        if st.button("🧮 更新推薦後績效", use_container_width=True):
+        from godpick_persistence_service import records_authority_verification_h240
+        _h259_auth=records_authority_verification_h240()
+        _h259_raw=st.session_state.get(_k("r32_authority_df"),pd.DataFrame())
+        _h259_doc,_h259_scope,_h259_ok=render_selector(st,_h259_auth.get("status")=="VERIFIED" and len(_h259_raw)==_h259_auth.get("count",-1))
+        st.caption("H259-R1：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
+        if st.button("🧮 更新推薦後績效", use_container_width=True,disabled=not _h259_ok):
             render_run(st, "recommend_list_performance")
-        if st.button("📅 正式N日績效回補", use_container_width=True):
+        if st.button("📅 正式N日績效回補", use_container_width=True,disabled=not _h259_ok):
             render_run(st, "recommend_list_n_day")
-        if st.button("🎯 更新隔日命中追蹤", use_container_width=True):
+        if st.button("🎯 更新隔日命中追蹤", use_container_width=True,disabled=not _h259_ok):
             render_run(st, "recommend_list_hits")
         render_receipt(st)
         render_auth_check(st)
@@ -2942,18 +2947,32 @@ def main():
         from godpick_persistence_service import records_authority_verification_h240
         _r31_authority = records_authority_verification_h240()
         if _r31_authority.get("status") != "VERIFIED":
-            st.error("H258-R44｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
+            st.error("H259-R1｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
             render_deployment_hint(st)
         else:
-            st.caption(f"H258-R44｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
+            st.caption(f"H259-R1｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
     except Exception:
-        st.warning("H258-R44｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
+        st.warning("H259-R1｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
 
     _r32_history=st.session_state.get(_k("r32_authority_df"),pd.DataFrame())
-    render_center(st,_r32_history,verified=_r31_authority.get("status")=="VERIFIED" and len(_r32_history)==_r31_authority.get("count",-1))
+    if _h259_ok and _r31_authority.get("status")=="VERIFIED" and len(_r32_history)==_r31_authority.get("count",-1):
+        render_admin(st,_h259_doc,_h259_scope,_r32_history.to_dict('records'))
+        if _h259_doc is not None and _h259_scope!='all':
+            _h259_selected,_h259_counts=split(_r32_history.to_dict('records'),_h259_doc,_h259_scope)
+            _r32_history=pd.DataFrame(_h259_selected,columns=_r32_history.columns)
+            df=_ensure_record_columns(_r32_history.assign(資料來源='股神推薦紀錄'))
+            st.caption(f"H259-R1｜本範圍 {len(df)} 筆／全權威 {_h259_counts['PERIOD_TOTAL']} 筆；快照不計入新統計。")
+    else:
+        render_center(st,_r32_history,verified=False)
+        st.info('權威或週期設定未確認；先執行唯讀診斷並重新載入，不顯示可能混用的統計。')
+        return
+    render_center(st,_r32_history,verified=_r31_authority.get("status")=="VERIFIED" and _h259_ok)
 
     if df.empty:
         render_pro_section("推薦清單資料")
+        if _h259_doc is not None and _h259_scope!='all':
+            st.info("本統計範圍尚無推薦紀錄，非歷史績效已全部修復；可切換歷史／全部。")
+            return
         st.warning("目前沒有推薦資料。已嘗試讀取 godpick_recommend_list.json、godpick_latest_recommendations.json、godpick_records.json；若仍空白，請先到 7_股神推薦重新推薦並寫入推薦清單。")
         return
 
@@ -2965,6 +2984,11 @@ def main():
     max_d = rec_dates.max().date() if not rec_dates.empty else date.today()
 
     # A refresh after a stale fallback must not keep the obsolete default end date.
+    _period_view=(_h259_doc['start_date'] if _h259_doc else '',_h259_scope)
+    if st.session_state.get(_k('h259_view'))!=_period_view:
+        st.session_state.pop(_k('start_date'),None)
+        st.session_state.pop(_k('end_date'),None)
+        st.session_state[_k('h259_view')]=_period_view
     old_bounds = st.session_state.get(_k("r31_date_bounds"))
     if old_bounds and isinstance(old_bounds, (tuple, list)) and len(old_bounds)==2:
         for key, previous, current in ((_k("start_date"),old_bounds[0],min_d),(_k("end_date"),old_bounds[1],max_d)):
@@ -2996,13 +3020,17 @@ def main():
         st.metric("達停損筆數", int(filtered_df["是否達停損"].fillna(False).sum()) if not filtered_df.empty else 0)
     with k5:
         avg20 = verified_frame(filtered_df)["推薦後20日%"].mean() if not filtered_df.empty else None
-        if avg20 is None or pd.isna(avg20):
+        if (avg20 is None or pd.isna(avg20)) and _h259_doc is not None and _h259_scope!='all':
+            st.metric("官方原價平均20日%", "— 尚無核實樣本")
+        elif avg20 is None or pd.isna(avg20):
             fb_col = next((c for c in ["目前損益幅%", "損益幅%", "即時追蹤報酬%", "目前追蹤報酬%"] if c in filtered_df.columns and pd.to_numeric(filtered_df[c], errors="coerce").notna().sum() > 0), None)
             avg_fb = pd.to_numeric(filtered_df.get(fb_col), errors="coerce").dropna().mean() if fb_col else None
             st.metric("平均目前績效%", format_number(avg_fb, 2) if avg_fb is not None and pd.notna(avg_fb) else "—")
         else:
             st.metric("官方原價平均20日%", format_number(avg20, 2))
 
+    if _h259_doc is not None and _h259_scope!='all':
+        st.caption("以下既有追蹤視圖僅限本範圍；舊式績效欄位仍屬參考，正式原價核實以官方證據統計為準。")
     _render_night_battle_tracker(filtered_df)
 
     _render_night_hit_tracker_v101(filtered_df)
@@ -3036,7 +3064,7 @@ def main():
         if st.button("🔁 強制重新檢查正式績效",key=_k("formal_backfill_force_main_v99"),use_container_width=True):
             render_run(st,"recommend_list_n_day")
     with b3:
-        st.caption("H258-R44 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
+        st.caption("H259-R1 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
 
 
     render_pro_section("推薦清單明細")
@@ -3088,6 +3116,7 @@ def main():
         )
 
     render_pro_section("批次刪除")
+    if _h259_doc is not None and _h259_scope!='all':st.caption("H259：分期投影下暫停批次刪除，切換全部歷史可使用原功能；建議保留原始紀錄。")
     st.caption("這裡會依你上面目前的篩選條件，一次刪除符合條件的紀錄，不需要一筆一筆點。")
     d1, d2 = st.columns([1.4, 1])
     with d1:
@@ -3095,7 +3124,7 @@ def main():
     with d2:
         confirm_delete = st.checkbox("我確認要刪除目前篩選結果", key=_k("confirm_delete"))
 
-    if st.button("批次刪除目前篩選結果", use_container_width=True, type="primary"):
+    if st.button("批次刪除目前篩選結果", use_container_width=True, type="primary",disabled=_h259_doc is not None and _h259_scope!='all'):
         if filtered_df.empty:
             st.warning("目前沒有符合篩選條件的資料可刪除。")
         elif not confirm_delete:

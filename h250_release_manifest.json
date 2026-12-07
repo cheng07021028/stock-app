@@ -165,8 +165,8 @@
       "sha256": "4dbad51299ca82d69438a61ba3042d27e1708ca937d246bbb97381ccab4fab91"
     },
     "godpick_h250r7_tracking.py": {
-      "git_blob": "e7f28fef2e6d4bd35d2218c26e89b22eb3d6ad3d",
-      "sha256": "17bf8aef727978d886b844023c7efc0d7cf13d7b1b34da197dbf0fa4e5d77118"
+      "git_blob": "d395b8c72f7c95389d16cea503edbcd15277ea32",
+      "sha256": "b5e2740bfad3deadf42b087d587e2e3b52be2eb72b447207270c7ebed2be43d9"
     },
     "godpick_h250r9_evidence.py": {
       "git_blob": "c684542cc344e76f522c3c9c9dc7f92983bd2762",
@@ -221,8 +221,8 @@
       "sha256": "98c1cce9e40ad23b699748b0393f7d784941d36f230975c75740f3fdefe8b98d"
     },
     "godpick_h258r23_deploy_guard.py": {
-      "git_blob": "ca68baa4e3945f2d1fc43ecd5b62de3f89ea01f5",
-      "sha256": "898bfdbeddde6fd9aa8939979b91f3d8197c0012d85005650524bc3a84747af9"
+      "git_blob": "e9c951d1b27bcd088cbf642bf1845fd002c077c6",
+      "sha256": "bfa6f1461ec03f16b47a7b1a3d565b4ba910de3f04d8490c1a983ea376e701ed"
     },
     "godpick_h258r24_activity.py": {
       "git_blob": "fb21f351372fabaf86d712cbaaa5d5084c916537",
@@ -249,8 +249,8 @@
       "sha256": "eda21f8093ef5b5cea235d15ca6eb92a33a3a4e5a6a4c399f0e17fe80f47ef75"
     },
     "godpick_h258r31_page10.py": {
-      "git_blob": "e9556c36a166fbc65959a82091fa152e6388723d",
-      "sha256": "85b99b722be016149bf084de86f085b012c57c8317cbac8df36271600696a6ee"
+      "git_blob": "fe06325d414c385d19f0e550c3cc82fb33491bc3",
+      "sha256": "ef0838ae094a8c7bdeee580559e6358982cba0f96d0809e8d24a9b606a9a6a52"
     },
     "godpick_h258r32_archive.py": {
       "git_blob": "b89e23919bdb4926ae94ed3908a390baedfad4c1",
@@ -267,6 +267,10 @@
     "godpick_h258r9_execution.py": {
       "git_blob": "4f19d97f4aae5eb376b83480db94ba54b733c8b7",
       "sha256": "8940b06e588aa0e8a87e39db94da39cceb1b309eebb12aa65a9fd1e49b98014f"
+    },
+    "godpick_h259_period.py": {
+      "git_blob": "089c40246a5b40fc4282846ef74cdeb588b75d75",
+      "sha256": "51921d10ab19e66fdc5bbbf9391b6f4e81511a7c9393e61f48c2cf7ec1564309"
     },
     "godpick_h82_adaptive_learning.py": {
       "git_blob": "b1b97ba5504b7e5c02d0d059103f5e556a409480",
@@ -321,8 +325,8 @@
       "sha256": "f6ade3d0e8d1f503fdca07b5592433f4ac54a2f2efb27e7c62b0204532711fb7"
     },
     "pages/10_推薦清單.py": {
-      "git_blob": "0e905bc3f7c616eb00b85a67df17330ac982f436",
-      "sha256": "6ecbb7c17cbd0aa6af179349ceaf655cf13fd7c845ea6ce134be89a5c4fe25fa"
+      "git_blob": "2d64c8e3250008a60c19e663b29e1bcbb8bc9922",
+      "sha256": "a23fa15b5e8596b5e7b9e611f6965158b505499197396897b4a2a6c554ab156b"
     },
     "pages/12_股神管理中心.py": {
       "git_blob": "382fd1cfcf8a430728261d4be9209f0ca68da7b4",
