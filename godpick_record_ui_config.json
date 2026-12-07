@@ -1,6 +1,6 @@
 {
   "fast_mode": true,
-  "visible_limit": 3000,
+  "visible_limit": 100,
   "profiles": {
     "標準": [
       "v21操作優先順序",
@@ -751,5 +751,5 @@
       "績效行情來源"
     ]
   },
-  "updated_at": "2026-12-07 19:52:23"
+  "updated_at": "2026-12-07 19:55:06"
 }
