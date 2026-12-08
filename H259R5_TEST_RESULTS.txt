@@ -1,0 +1,1 @@
+307 local regression tests passed in 4.22s, including six R5 tests. Targeted 162 passed in 3.42s. 175/175 manifest SHA256 verified. Changed Python syntax, workflow YAML and bash syntax verified. V191-H258-R30 manual release PASS. No live cloud deployment or live official API fetch.

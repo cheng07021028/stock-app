@@ -47,6 +47,12 @@ if st.button('重新檢查 GitHub runtime-data 研究資料', type='primary', ke
         st.session_state.pop(receipt_key, None)
 frames, meta = _data()
 st.write('**遠端狀態：**', meta.get('status', 'UNKNOWN'))
+_now = datetime.now(ZoneInfo('Asia/Taipei'))
+st.caption('本頁查核時間（台灣）：' + _now.isoformat(timespec='seconds') +
+           '｜H136 最近實際回執：' + str(meta.get('last_run_at') or '未知'))
+if _now.weekday() < 5 and _now.hour < 23:
+    st.info('夜間稽核預定23:00；目前顯示最近回執，當日較早的失敗不等於今晚已執行失敗。仍保留原缺口，不視為已完成。')
+st.markdown('[H136 官方盤後採集／研究橋接](https://github.com/cheng07021028/stock-app/actions/workflows/h136_research_data_hub.yml) ｜ [H137～H140 連鎖補證及稽核](https://github.com/cheng07021028/stock-app/actions/workflows/h137_post_sync_audit.yml)')
 if not frames:
     if meta.get('status') == 'LAST_SYNC_NOT_READY':
         st.warning('遠端健康回執已讀取；最新一次研究資料重建未就緒，未採用舊資料。')
@@ -55,7 +61,7 @@ if not frames:
     else:
         st.error('未取得經 SHA-256 核對且最新一次排程有效的研究資料集。')
     st.caption('請先檢查 GitHub Actions → H136 nightly read-only research data bridge，確認 runtime-data 分支存在 H134封存與 H117盤後CSV。')
-    st.json({k: v for k, v in meta.items() if k in ('status', 'missing_file', 'last_run_day', 'reason', 'file', 'phase')})
+    st.json({k: v for k, v in meta.items() if k in ('status', 'missing_file', 'last_run_day', 'last_run_at', 'reason', 'file', 'phase')})
 else:
     columns = st.columns(4)
     for col, label, key in zip(columns, ['歷史研究交易日', 'A／B 研究訊號', '個股日 K', '大盤日 K'],
@@ -90,6 +96,7 @@ elif audit.get('status') == 'BLOCKED_REQUIRES_ATTENTION':
 else:
     st.warning('H137 稽核尚未取得最新有效資訊：' + str(audit.get('status')))
 st.caption('稽核資料日：' + str(audit.get('asof_tw', audit.get('last_day', 'UNKNOWN')))
+           + '｜實際稽核時間：' + str(audit.get('audit_time_tw', '未知'))
            + '｜當日有效主管決策封存：' + str(audit.get('same_day_live_h126_archives', 'UNKNOWN')))
 if audit.get('findings'):
     st.write('需處理：' + '；'.join(audit['findings']))
@@ -112,7 +119,7 @@ elif brief.get('status') == 'REVIEW_REQUIRED':
 else:
     st.error('H138晨報尚未驗證：' + str(brief.get('status', 'UNKNOWN')))
 st.caption('晨報資料日：' + str(brief.get('asof_tw', brief.get('last_day', '尚無'))) +
-           '｜背景封存數：' + str(brief.get('today_confirmed_archives', '未知')))
+           '｜實際生成時間：' + str(brief.get('prepared_at_tw', '未知')) + '｜背景封存數：' + str(brief.get('today_confirmed_archives', '未知')))
 if brief.get('decision_summary'):
     st.json(brief['decision_summary'])
 if brief.get('findings'):
@@ -151,6 +158,11 @@ else:
     st.warning('H139 重試狀態：' + str(repair.get('status','尚無資料')))
 st.caption('重試次數：' + str(repair.get('attempts', '未知')) +
            '｜未完成原因：' + str(repair.get('remaining_blocker', repair.get('initial_blocker','無'))))
+if repair.get('official_collection') or repair.get('rebuild_quality'):
+    with st.expander('H259-R5｜本輪官方補證與重建實際缺口', expanded=True):
+        st.json({'官方補證': repair.get('official_collection', {}),
+                 '研究重建': repair.get('rebuild_quality', {})})
+st.caption('重試回執時間：' + str(repair.get('checked_at_tw', '未知')))
 st.caption('研究結算日：' + str(settled.get('asof_tw', settled.get('last_day', '尚無'))) +
            '｜狀態說明：' + str(settled.get('reason', '尚無資料')))
 for tag, policy in settled.get('strategies', {}).items():
@@ -184,6 +196,7 @@ elif h140.get('status') == 'MARKET_CLOSED_MANUAL_OVERRIDE_NOT_ATTESTED':
 else:
     st.error('H140：未達當日驗收條件：' + str(h140.get('status', 'UNKNOWN')))
 st.caption('稽核資料日：' + str(h140.get('asof_tw', h140.get('last_day','未知'))) +
+           '｜實際生成時間：' + str(h140.get('generated_at_tw', '未知')) +
            '｜完成階段：' + str(h140.get('pipeline_stages_ok','?')) + '/' +
            str(h140.get('pipeline_stages_total','5')))
 for stage, obj in h140.get('stages',{}).items():

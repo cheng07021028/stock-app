@@ -23,7 +23,7 @@ import requests
 from godpick_h134_decision_vault import _json_bytes, REMOTE_DIRECTORY
 from godpick_h135_signal_governance import _archive_integrity, lifecycle_report
 
-VERSION = 'V191-H259-R4 / H136'
+VERSION = 'V191-H259-R5 / H136'
 SCHEMA = 'H136-1'
 HUB_PATH = 'data/h136'
 FILE_NAMES = {'signals': 'H136_signals.csv', 'stock': 'H136_stock.csv',
@@ -256,7 +256,7 @@ def remote_cache(*, config: dict | None = None, transport: Any = requests,
                 if not isinstance(health, dict) or health.get('schema') != 'H136-health-1':
                     return {}, {'status': 'REMOTE_HEALTH_SCHEMA_INVALID'}
                 if health.get('status') != 'UPDATED_VERIFIED_INTERNAL_SHA_RESEARCH_ONLY':
-                    return {}, {'status': 'LAST_SYNC_NOT_READY', 'last_run_day': health.get('run_day_tw'), 'reason': health.get('reason')}
+                    return {}, {'status': 'LAST_SYNC_NOT_READY', 'last_run_day': health.get('run_day_tw'), 'last_run_at': health.get('run_at_tw'), 'reason': health.get('reason')}
         phase = 'VALIDATE'
         frames, manifest = validate_artifacts(blobs, asof=asof or _today())
         if manifest.get('status') != 'RESEARCH_DATA_AVAILABLE':
@@ -266,7 +266,7 @@ def remote_cache(*, config: dict | None = None, transport: Any = requests,
         last = date.fromisoformat(manifest['asof'])
         if (asof or _today()) - last > timedelta(days=14):
             return {}, {'status': 'CACHE_STALE_MORE_THAN_14_DAYS', 'last_run_day': str(last)}
-        return frames, {**manifest, 'status': manifest['status'], 'remote_readback': 'SHA256_VERIFIED_NOT_PIT'}
+        return frames, {**manifest, 'status': manifest['status'], 'remote_readback': 'SHA256_VERIFIED_NOT_PIT', 'last_run_at': health.get('run_at_tw')}
     except requests.RequestException:
         return {}, {'status': 'REMOTE_NETWORK_FAILED', 'file': filename, 'phase': phase}
     except (ValueError, KeyError, TypeError, UnicodeError, base64.binascii.Error):

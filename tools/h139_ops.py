@@ -74,7 +74,15 @@ def recovery_once(*, source_root: Path, runtime_root: Path, asof: date,
                                output_root=stage_root, asof=asof)
                 if sync_fn is sync:
                     options['alternate_market_root'] = (runtime_root if market_root == source_root else source_root)
-                sync_fn(**options)
+                rebuilt = sync_fn(**options)
+                # Preserve diagnostic facts from the latest attempt even if the staged
+                # cache is rejected. Never overwrite the previous verified cache here.
+                if isinstance(rebuilt, dict) and isinstance(rebuilt.get('reason'), dict):
+                    quality = rebuilt['reason']
+                    report['rebuild_quality'] = {k: quality[k] for k in (
+                        'status', 'actual_market_source_status', 'signal_rows', 'signal_days',
+                        'aligned_signal_days', 'stock_rows', 'benchmark_rows', 'archive_valid_dates',
+                        'latest_stock_date', 'latest_benchmark_date', 'latest_signal_date') if k in quality}
                 load_verified_h136(stage_root, asof=asof)
                 names = ('H136_signals.csv', 'H136_stock.csv', 'H136_benchmark.csv',
                          'H136_manifest.json', 'H136_health.json')
@@ -89,6 +97,17 @@ def recovery_once(*, source_root: Path, runtime_root: Path, asof: date,
             # No retry loop and no fabricated SUCCESS. A missing source is not reparable here.
             report['status'] = 'RETRY_FAILED_STILL_NOT_READY'
             report['remaining_blocker'] = f'{type(exc).__name__}:{str(exc)[:120]}'
+    collection = runtime_root / 'data' / 'h136' / 'H117_collection_receipt.json'
+    try:
+        if collection.is_file() and not collection.is_symlink() and collection.stat().st_size <= 20000:
+            receipt = json.loads(collection.read_bytes())
+            if (isinstance(receipt, dict) and receipt.get('schema') == 'H259-R4-H117-RESEARCH-1'
+                    and receipt.get('day') == asof.isoformat()):
+                report['official_collection'] = {k: receipt[k] for k in (
+                    'status', 'checked_at_tw', 'workflow_run_id', 'sources', 'failed_sources',
+                    'reused_existing', 'error_type') if k in receipt}
+    except (OSError, ValueError, TypeError):
+        pass
     _atomic(runtime_root / 'data' / 'h139' / 'H139_recovery.json', _json_bytes(report))
     return report
 

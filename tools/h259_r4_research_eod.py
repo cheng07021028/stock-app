@@ -10,6 +10,7 @@ import json
 import gzip
 import os
 import sys
+import tempfile
 from datetime import datetime, time
 from pathlib import Path
 
@@ -17,11 +18,41 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from godpick_h117_official_market_closure import (
     TZ, MARKET_URLS, fetch_sources, resolve_freshness, persist_official_daily,
-    verify_manifest, MIN_COUNTS,
+    verify_manifest, MIN_COUNTS, VERSION,
 )
 
 
-def collect(root: Path, *, clock=None, fetch=fetch_sources) -> dict:
+def verified_existing(root: Path, day: str) -> dict:
+    """Reuse only a complete, exact-day, internally verified immutable cohort."""
+    result = {}
+    for name in MARKET_URLS:
+        path = root / 'data' / 'h117' / 'daily' / name / (day + '.json.gz')
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 20_000_000:
+                return {}
+            with gzip.open(path, 'rt', encoding='utf-8') as stream:
+                item = json.load(stream)
+            when = datetime.fromisoformat(str(item.get('collected_at', '')).replace('Z', '+00:00'))
+            rows = item.get('rows')
+            if (not verify_manifest(item) or item.get('schema') != VERSION or
+                    item.get('status') != 'OFFICIAL_EOD_OBSERVED_NOT_ADJUSTED' or
+                    when.tzinfo is None or when.astimezone(TZ).date().isoformat() != day or
+                    when.astimezone(TZ).time() < time(15) or item.get('source') != name or
+                    item.get('date') != day or item.get('source_url') != MARKET_URLS[name] or
+                    not isinstance(rows, list) or len(rows) < MIN_COUNTS[name] or
+                    item.get('row_count') != len(rows) or
+                    (name == 'TAIEX' and (len(rows) != 1 or rows[0].get('code') != 'BENCHMARK')) or
+                    any(not isinstance(row, dict) or row.get('date') != day or
+                        row.get('exchange') != name or not row.get('code') for row in rows) or
+                    len({row['code'] for row in rows}) != len(rows)):
+                return {}
+            result[name] = {'day': day, 'rows': len(rows)}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError):
+            return {}
+    return result
+
+
+def collect(root: Path, *, clock=None, fetch=fetch_sources, reuse_existing=False) -> dict:
     clock = clock or (lambda: datetime.now(TZ))
     now = clock().astimezone(TZ)
     day = now.date().isoformat()
@@ -29,6 +60,13 @@ def collect(root: Path, *, clock=None, fetch=fetch_sources) -> dict:
               'status': 'NOT_EOD_YET', 'publish_files': [], 'sources': {}}
     if now.time() < time(18, 15):
         return result
+    if reuse_existing:
+        existing = verified_existing(root, day)
+        if existing:
+            result.update(status='H117_LOCAL_VERIFIED_READY_TO_PUBLISH',
+                          sources=existing, new_files=0, reused_existing=True,
+                          publish_files=[f'data/h117/daily/{name}/{day}.json.gz' for name in MARKET_URLS])
+            return result
     try:
         batch = fetch(timeout=20, attempts=2)
         observed = clock().astimezone(TZ)
@@ -81,8 +119,21 @@ def collect(root: Path, *, clock=None, fetch=fetch_sources) -> dict:
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime-root', type=Path, required=True)
+    parser.add_argument('--reuse-existing', action='store_true', help='Use exact-day verified local cohort before network retry')
     args = parser.parse_args(argv)
-    result = collect(args.runtime_root)
+    result = collect(args.runtime_root, reuse_existing=args.reuse_existing)
+    result['checked_at_tw'] = datetime.now(TZ).isoformat(timespec='seconds')
+    result['workflow_run_id'] = str(os.environ.get('GITHUB_RUN_ID', ''))[:40]
+    path = args.runtime_root / 'data' / 'h136' / 'H117_collection_receipt.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.h117_receipt_', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(result, f, ensure_ascii=False, sort_keys=True)
+            f.write('\n'); f.flush(); os.fsync(f.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name): os.unlink(name)
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     output = os.environ.get('GITHUB_OUTPUT')
     if result['status'] == 'H117_LOCAL_VERIFIED_READY_TO_PUBLISH':
