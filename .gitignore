@@ -1,1 +1,2 @@
+# Deployment credentials belong in Streamlit Cloud Secrets, not Git history.
 .streamlit/secrets.toml
