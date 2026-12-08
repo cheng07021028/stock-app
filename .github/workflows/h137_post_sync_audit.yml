@@ -16,7 +16,7 @@ concurrency:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +31,40 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install 'pandas==2.3.3' 'numpy>=1.26,<3' 'requests>=2.31,<3'
+      - name: H259-R5 recover missing current official EOD before H139
+        id: official_eod
+        continue-on-error: true
+        if: ${{ inputs.market_closed != true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python source/tools/h259_r4_research_eod.py --runtime-root "$PWD/runtime" --reuse-existing
+      - name: Publish only the exact verified H117 three-source day
+        if: steps.official_eod.outcome == 'success'
+        shell: bash
+        working-directory: runtime
+        env:
+          VERIFIED_DAY: ${{ steps.official_eod.outputs.verified_day }}
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_DAY" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]]
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f "data/h117/daily/TWSE/$VERIFIED_DAY.json.gz" "data/h117/daily/TPEX/$VERIFIED_DAY.json.gz" "data/h117/daily/TAIEX/$VERIFIED_DAY.json.gz"
+          if ! git diff --cached --quiet; then
+            git commit -m 'H259-R4: independently verified same-day public H117 inputs'
+            git pull --rebase origin runtime-data
+            git push origin HEAD:runtime-data
+          fi
+          # Confirm the exact source bytes on the remote branch, even if a
+          # separate worker subsequently added a different commit.
+          git fetch origin refs/heads/runtime-data
+          for market in TWSE TPEX TAIEX; do
+            file="data/h117/daily/$market/$VERIFIED_DAY.json.gz"
+            local_hash="$(sha256sum "$file" | cut -d' ' -f1)"
+            remote_hash="$(git show "FETCH_HEAD:$file" | sha256sum | cut -d' ' -f1)"
+            [[ "$local_hash" == "$remote_hash" ]]
+          done
       - name: H139 one-shot repair for missing or stale research cache
         shell: bash
         run: |
@@ -89,6 +123,7 @@ jobs:
           if [[ -f data/h140/H140_monitor.json ]]; then
             git add -f data/h140/H140_monitor.json
           fi
+          if [[ -f data/h136/H117_collection_receipt.json ]]; then git add -f data/h136/H117_collection_receipt.json; fi
           if [[ -f data/h136/H136_health.json ]]; then
             git add -f data/h136/H136_health.json
           fi

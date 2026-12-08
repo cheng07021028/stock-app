@@ -77,6 +77,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f data/h136/H136_health.json
+          if [[ -f data/h136/H117_collection_receipt.json ]]; then git add -f data/h136/H117_collection_receipt.json; fi
           if [[ -e data/h136/H136_manifest.json ]]; then
             git add -f data/h136/H136_manifest.json data/h136/H136_signals.csv \
               data/h136/H136_stock.csv data/h136/H136_benchmark.csv
