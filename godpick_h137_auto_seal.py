@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
+from godpick_h136_auto_hub import decode_github_content
 
 from godpick_h134_decision_vault import build_snapshot, archive_once
 
@@ -82,8 +83,8 @@ def read_remote_audit(*, config: dict | None = None, transport: Any = requests,
     import re
     from godpick_h134_decision_vault import API_ROOT
     if config is None:
-        from godpick_persistence_service import github_config
-        config = github_config()
+        from godpick_h136_auto_hub import research_github_config
+        config = research_github_config()
     if not isinstance(config, dict) or not config.get('token') or not all(
         re.fullmatch(r'[\w.-]{1,100}', str(config.get(key, ''))) for key in ('owner','repo','branch')
     ):
@@ -95,11 +96,11 @@ def read_remote_audit(*, config: dict | None = None, transport: Any = requests,
         res = transport.get(url, params={'ref': config['branch']}, headers=headers,
                             timeout=(5, 12), allow_redirects=False)
         if res.status_code != 200:
-            return _result('H137_REMOTE_UNAVAILABLE')
+            return _result('H137_REMOTE_UNAVAILABLE', http_status=res.status_code)
         meta = res.json()
         if not isinstance(meta, dict) or meta.get('encoding') != 'base64':
             return _result('H137_REMOTE_ENCODING_INVALID')
-        blob = base64.b64decode(meta.get('content') or '', validate=True)
+        blob = decode_github_content(meta.get('content', ''))
         if len(blob) > 25000:
             return _result('H137_REMOTE_OVERSIZED')
         data = json.loads(blob)
@@ -120,6 +121,7 @@ def read_remote_audit(*, config: dict | None = None, transport: Any = requests,
         return {'status': data['status'], 'asof_tw': data['asof_tw'],
                 'same_day_live_h126_archives': int(data.get('same_day_live_h126_archives', 0)),
                 'findings': findings, 'verification': 'REMOTE_CONTENT_ONLY_NOT_INDEPENDENT_SHA'}
-    except (ValueError, TypeError, KeyError, requests.RequestException,
-            json.JSONDecodeError, base64.binascii.Error):
-        return _result('H137_REMOTE_READ_FAILED')
+    except requests.RequestException:
+        return _result('H137_REMOTE_NETWORK_FAILED')
+    except (ValueError, TypeError, KeyError, UnicodeError, base64.binascii.Error):
+        return _result('H137_REMOTE_READ_FAILED', reason='ENCODING_JSON_OR_SCHEMA_INVALID')

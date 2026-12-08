@@ -23,7 +23,7 @@ import requests
 from godpick_h134_decision_vault import _json_bytes, REMOTE_DIRECTORY
 from godpick_h135_signal_governance import _archive_integrity, lifecycle_report
 
-VERSION = 'V191-H136.0'
+VERSION = 'V191-H259-R4 / H136'
 SCHEMA = 'H136-1'
 HUB_PATH = 'data/h136'
 FILE_NAMES = {'signals': 'H136_signals.csv', 'stock': 'H136_stock.csv',
@@ -191,30 +191,50 @@ def validate_artifacts(blobs: dict[str, bytes], *, asof: date | None = None) -> 
         raise ValueError(f'H136_CACHE_REJECTED:{type(exc).__name__}') from exc
 
 
+def research_github_config() -> dict:
+    """Use the same supported root/[github]/environment resolver as Page10."""
+    from godpick_h258r8_credentials import setting
+    branch = setting('GITHUB_RUNTIME_DATA_BRANCH')
+    legacy = setting('GITHUB_REPO_BRANCH', 'runtime-data')
+    return {'owner': setting('GITHUB_REPO_OWNER', 'cheng07021028'),
+            'repo': setting('GITHUB_REPO_NAME', 'stock-app'),
+            'branch': branch or (legacy if legacy not in ('', 'main', 'master') else 'runtime-data'),
+            'token': setting('GITHUB_TOKEN')}
+
+
+def decode_github_content(encoded: str) -> bytes:
+    # Contents API wraps Base64 at line boundaries. Only CR/LF are removed;
+    # malformed alphabet/padding and unexpected types still fail closed.
+    if not isinstance(encoded, str):
+        raise ValueError('REMOTE_ENCODING_INVALID')
+    return base64.b64decode(encoded.replace('\r', '').replace('\n', ''), validate=True)
+
+
 def remote_cache(*, config: dict | None = None, transport: Any = requests,
                  asof: date | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
     """GitHub runtime-data read-only; never fall back to an unverified old ranking."""
     if config is None:
-        from godpick_persistence_service import github_config
-        cfg = github_config()
+        cfg = research_github_config()
     else:
         cfg = config
-    if not all(re.fullmatch(r'[\w.-]{1,100}', str(cfg.get(k, ''))) for k in ('owner', 'repo', 'branch')) or not cfg.get('token'):
+    if not isinstance(cfg, dict) or not all(re.fullmatch(r'[\w.-]{1,100}', str(cfg.get(k, ''))) for k in ('owner', 'repo', 'branch')) or not cfg.get('token'):
         return {}, {'status': 'GITHUB_AUTH_NOT_CONFIGURED'}
     base = f"{GITHUB_API}/{cfg['owner']}/{cfg['repo']}/contents/{HUB_PATH}"
     headers = {'Authorization': 'Bearer ' + cfg['token'], 'Accept': 'application/vnd.github+json',
                'X-GitHub-Api-Version': '2022-11-28'}
     blobs = {}
+    filename = 'H136_health.json'
+    phase = 'READ'
     try:
         for filename in ('H136_health.json', 'H136_manifest.json', *FILE_NAMES.values()):
-            res = transport.get(f'{base}/{filename}', headers=headers, params={'ref': cfg['branch']}, timeout=(5, 12))
+            res = transport.get(f'{base}/{filename}', headers=headers, params={'ref': cfg['branch']}, timeout=(5, 12), allow_redirects=False)
             if res.status_code != 200:
                 return {}, {'status': f'REMOTE_FILE_UNAVAILABLE_{res.status_code}', 'missing_file': filename}
             obj = res.json()
             if not isinstance(obj, dict):
                 return {}, {'status': 'REMOTE_METADATA_INVALID'}
             if obj.get('encoding') == 'base64' and isinstance(obj.get('content'), str):
-                data = base64.b64decode(obj['content'], validate=True)
+                data = decode_github_content(obj['content'])
             elif obj.get('encoding') == 'none' and not obj.get('content'):
                 # GitHub Contents API strips inline base64 for files >1MB.
                 # Ask for authenticated raw bytes; never follow redirects with token.
@@ -231,15 +251,24 @@ def remote_cache(*, config: dict | None = None, transport: Any = requests,
             if len(data) > MAX_BYTES:
                 return {}, {'status': 'REMOTE_OVERSIZE'}
             blobs[filename] = data
-        health = json.loads(blobs['H136_health.json'])
-        if health.get('schema') != 'H136-health-1' or health.get('status') != 'UPDATED_VERIFIED_INTERNAL_SHA_RESEARCH_ONLY':
-            return {}, {'status': 'LAST_SYNC_NOT_READY', 'last_run_day': health.get('run_day_tw'), 'reason': health.get('reason')}
+            if filename == 'H136_health.json':
+                health = json.loads(data)
+                if not isinstance(health, dict) or health.get('schema') != 'H136-health-1':
+                    return {}, {'status': 'REMOTE_HEALTH_SCHEMA_INVALID'}
+                if health.get('status') != 'UPDATED_VERIFIED_INTERNAL_SHA_RESEARCH_ONLY':
+                    return {}, {'status': 'LAST_SYNC_NOT_READY', 'last_run_day': health.get('run_day_tw'), 'reason': health.get('reason')}
+        phase = 'VALIDATE'
         frames, manifest = validate_artifacts(blobs, asof=asof or _today())
+        if manifest.get('status') != 'RESEARCH_DATA_AVAILABLE':
+            return {}, {'status': 'REMOTE_MANIFEST_NOT_READY'}
         if health.get('run_day_tw') != manifest.get('asof'):
             return {}, {'status': 'LATEST_RUN_AND_CACHE_DATE_MISMATCH'}
         last = date.fromisoformat(manifest['asof'])
         if (asof or _today()) - last > timedelta(days=14):
             return {}, {'status': 'CACHE_STALE_MORE_THAN_14_DAYS', 'last_run_day': str(last)}
         return frames, {**manifest, 'status': manifest['status'], 'remote_readback': 'SHA256_VERIFIED_NOT_PIT'}
-    except (requests.RequestException, ValueError, KeyError, TypeError, json.JSONDecodeError, base64.binascii.Error):
-        return {}, {'status': 'REMOTE_CACHE_REJECTED_OR_OFFLINE'}
+    except requests.RequestException:
+        return {}, {'status': 'REMOTE_NETWORK_FAILED', 'file': filename, 'phase': phase}
+    except (ValueError, KeyError, TypeError, UnicodeError, base64.binascii.Error):
+        return {}, {'status': 'REMOTE_CACHE_REJECTED_OR_OFFLINE', 'file': filename, 'phase': phase,
+                    'reason': 'SHA_SCHEMA_OR_CONTENT_INVALID'}

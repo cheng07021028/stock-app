@@ -17,6 +17,7 @@ import json
 import re
 
 import requests
+from godpick_h136_auto_hub import decode_github_content
 from godpick_h134_decision_vault import API_ROOT, _json_bytes
 
 VERSION = 'V191-H140.0'
@@ -112,8 +113,8 @@ def read_remote_monitor(*, asof: date | None = None, config: dict | None = None,
                         transport: Any = requests) -> dict:
     """Strict read-only GitHub lookup; no cached stale-success fallback."""
     if config is None:
-        from godpick_persistence_service import github_config
-        config = github_config()
+        from godpick_h136_auto_hub import research_github_config
+        config = research_github_config()
     cfg = config or {}
     if (not cfg.get('token') or not all(re.fullmatch(r'[\w.-]{1,100}', str(cfg.get(k, '')))
             for k in ('owner', 'repo', 'branch'))):
@@ -130,7 +131,7 @@ def read_remote_monitor(*, asof: date | None = None, config: dict | None = None,
         payload = response.json()
         if not isinstance(payload, dict) or payload.get('encoding') != 'base64':
             return {'status': 'REMOTE_INVALID_ENCODING'}
-        blob = base64.b64decode(payload.get('content', ''), validate=True)
+        blob = decode_github_content(payload.get('content', ''))
         if len(blob) > MAX_RECEIPT:
             return {'status': 'REMOTE_OVERSIZED'}
         obj = json.loads(blob)

@@ -16,18 +16,46 @@ st.warning('只整合已有 H134 H126 決策封存及 H117 實際盤後資料。
 st.page_link('pages/26_訊號生命週期與策略審查.py', label='前往 H135｜自動策略審查', icon='📈')
 st.page_link('pages/25_主管智慧決策戰情.py', label='前往 H134｜建立研究封存', icon='📊')
 
-@st.cache_data(ttl=1800, show_spinner=False)
+# Per-session short cache; never share an authenticated read across users or
+# retain a failure for 30 minutes. Recheck explicit credentials each rerun.
+from godpick_h136_auto_hub import research_github_config
+import time
+import hashlib
+
+_research_receipt_keys = ('h137_latest_audit','h138_latest_brief','h139_latest_settlement',
+                          'h139_latest_recovery','h140_latest_monitor')
+
 def _data():
-    return remote_cache(asof=datetime.now(ZoneInfo('Asia/Taipei')).date())
+    cfg = research_github_config()
+    day = datetime.now(ZoneInfo('Asia/Taipei')).date()
+    # No token or fingerprint is displayed or persisted remotely.
+    key = hashlib.sha256(repr((cfg['owner'], cfg['repo'], cfg['branch'], cfg['token'], day)).encode()).hexdigest()
+    if st.session_state.get('h259r4_research_identity') != key:
+        for receipt_key in _research_receipt_keys:
+            st.session_state.pop(receipt_key, None)
+        st.session_state['h259r4_research_identity'] = key
+    previous = st.session_state.get('h259r4_h136_cache')
+    if previous and previous[0] == key and time.monotonic() - previous[1] < (60 if previous[2] else 5):
+        return previous[2], previous[3]
+    frames, meta = remote_cache(config=cfg, asof=day)
+    st.session_state['h259r4_h136_cache'] = (key, time.monotonic(), frames, meta)
+    return frames, meta
 
 if st.button('重新檢查 GitHub runtime-data 研究資料', type='primary', key='h136_refresh'):
-    _data.clear()
+    st.session_state.pop('h259r4_h136_cache', None)
+    for receipt_key in _research_receipt_keys:
+        st.session_state.pop(receipt_key, None)
 frames, meta = _data()
 st.write('**遠端狀態：**', meta.get('status', 'UNKNOWN'))
 if not frames:
-    st.error('未取得經 SHA-256 核對且最新一次排程有效的研究資料集。')
+    if meta.get('status') == 'LAST_SYNC_NOT_READY':
+        st.warning('遠端健康回執已讀取；最新一次研究資料重建未就緒，未採用舊資料。')
+    elif meta.get('status') == 'GITHUB_AUTH_NOT_CONFIGURED':
+        st.error('GitHub 憑證未取得；請依第10頁 R44 憑證診斷處理。')
+    else:
+        st.error('未取得經 SHA-256 核對且最新一次排程有效的研究資料集。')
     st.caption('請先檢查 GitHub Actions → H136 nightly read-only research data bridge，確認 runtime-data 分支存在 H134封存與 H117盤後CSV。')
-    st.json({k: v for k, v in meta.items() if k in ('status', 'missing_file', 'last_run_day', 'reason')})
+    st.json({k: v for k, v in meta.items() if k in ('status', 'missing_file', 'last_run_day', 'reason', 'file', 'phase')})
 else:
     columns = st.columns(4)
     for col, label, key in zip(columns, ['歷史研究交易日', 'A／B 研究訊號', '個股日 K', '大盤日 K'],

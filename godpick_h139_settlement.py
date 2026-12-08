@@ -20,6 +20,7 @@ import re
 
 import pandas as pd
 import requests
+from godpick_h136_auto_hub import decode_github_content
 
 from godpick_h134_decision_vault import API_ROOT, _json_bytes
 from godpick_h136_auto_hub import FILE_NAMES, validate_artifacts
@@ -196,8 +197,8 @@ def read_remote_settlement(*, config: dict | None = None, transport: Any = reque
                            asof: date | None = None) -> dict[str, Any]:
     """Read-only H139 GitHub receipt; reject missing/stale/noncanonical data."""
     if config is None:
-        from godpick_persistence_service import github_config
-        config = github_config()
+        from godpick_h136_auto_hub import research_github_config
+        config = research_github_config()
     cfg = config or {}
     if not cfg.get('token') or not all(re.fullmatch(r'[\w.-]{1,100}', str(cfg.get(k, '')))
                                            for k in ('owner', 'repo', 'branch')):
@@ -213,7 +214,7 @@ def read_remote_settlement(*, config: dict | None = None, transport: Any = reque
         meta = res.json()
         if not isinstance(meta, dict) or meta.get('encoding') != 'base64':
             return {'status': 'REMOTE_INVALID_ENCODING'}
-        data = base64.b64decode(meta.get('content', ''), validate=True)
+        data = decode_github_content(meta.get('content', ''))
         if len(data) > MAX_REMOTE:
             return {'status': 'REMOTE_TOO_LARGE'}
         obj = json.loads(data)
@@ -237,8 +238,8 @@ def read_remote_recovery(*, config: dict | None = None, transport: Any = request
                          asof: date | None = None) -> dict[str, Any]:
     """Read-only H139 one-shot recovery receipt; absence is not success."""
     if config is None:
-        from godpick_persistence_service import github_config
-        config = github_config()
+        from godpick_h136_auto_hub import research_github_config
+        config = research_github_config()
     cfg = config or {}
     if not cfg.get('token') or not all(re.fullmatch(r'[\w.-]{1,100}', str(cfg.get(k, '')))
                                           for k in ('owner', 'repo', 'branch')):
@@ -254,7 +255,7 @@ def read_remote_recovery(*, config: dict | None = None, transport: Any = request
         meta = res.json()
         if not isinstance(meta, dict) or meta.get('encoding') != 'base64':
             return {'status': 'REMOTE_INVALID_ENCODING'}
-        data = base64.b64decode(meta.get('content', ''), validate=True)
+        data = decode_github_content(meta.get('content', ''))
         if len(data) > 20_000:
             return {'status': 'REMOTE_TOO_LARGE'}
         receipt = json.loads(data)

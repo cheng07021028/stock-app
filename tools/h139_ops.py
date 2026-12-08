@@ -70,8 +70,11 @@ def recovery_once(*, source_root: Path, runtime_root: Path, asof: date,
             # an existing H136 manifest/last-good CSVs before new data passes.
             with TemporaryDirectory(prefix='h139_staged_recovery_') as temporary:
                 stage_root = Path(temporary)
-                sync_fn(vault_root=runtime_root, market_root=market_root,
-                        output_root=stage_root, asof=asof)
+                options = dict(vault_root=runtime_root, market_root=market_root,
+                               output_root=stage_root, asof=asof)
+                if sync_fn is sync:
+                    options['alternate_market_root'] = (runtime_root if market_root == source_root else source_root)
+                sync_fn(**options)
                 load_verified_h136(stage_root, asof=asof)
                 names = ('H136_signals.csv', 'H136_stock.csv', 'H136_benchmark.csv',
                          'H136_manifest.json', 'H136_health.json')

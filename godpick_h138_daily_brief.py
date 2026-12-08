@@ -14,6 +14,7 @@ import binascii
 import json
 import re
 import requests
+from godpick_h136_auto_hub import decode_github_content
 
 from godpick_h134_decision_vault import _json_bytes, API_ROOT
 from godpick_h136_auto_hub import collect_local_archives
@@ -60,8 +61,8 @@ def build_brief(*, root: Path, asof: date, audit: dict[str, Any]) -> dict[str, A
 def read_remote_brief(*, config: dict | None = None, transport: Any = requests,
                       asof: date | None = None) -> dict[str, Any]:
     if config is None:
-        from godpick_persistence_service import github_config
-        config = github_config()
+        from godpick_h136_auto_hub import research_github_config
+        config = research_github_config()
     cfg = config or {}
     if (not cfg.get('token') or not all(re.fullmatch(r'[\w.-]{1,100}', str(cfg.get(k, '')))
             for k in ('owner', 'repo', 'branch'))):
@@ -78,7 +79,7 @@ def read_remote_brief(*, config: dict | None = None, transport: Any = requests,
         meta = res.json()
         if not isinstance(meta, dict) or meta.get('encoding') != 'base64':
             return {'status': 'REMOTE_INVALID_ENCODING'}
-        data = base64.b64decode(meta.get('content', ''), validate=True)
+        data = decode_github_content(meta.get('content', ''))
         if len(data) > 20000: return {'status': 'REMOTE_TOO_LARGE'}
         obj = json.loads(data)
         if not isinstance(obj, dict) or obj.get('schema') != SCHEMA:

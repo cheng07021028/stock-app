@@ -174,8 +174,8 @@ def summarize(frame: pd.DataFrame) -> dict[str, int]:
 
 def _cfg(override: dict | None = None) -> dict[str, str]:
     if override is None:
-        from godpick_persistence_service import github_config
-        override = github_config()
+        from godpick_h136_auto_hub import research_github_config
+        override = research_github_config()
     cfg = {k: str(override.get(k) or '') for k in ('owner', 'repo', 'branch', 'token')}
     if not cfg['token'] or not all(re.fullmatch(r'[\w.-]{1,100}', cfg[k]) for k in ('owner', 'repo', 'branch')):
         raise ValueError('GITHUB_CONFIG_MISSING_OR_INVALID')
@@ -205,7 +205,8 @@ def _download(path: str, *, cfg: dict, transport: Any) -> tuple[dict | None, str
         obj = res.json()
         if not isinstance(obj, dict) or obj.get('encoding') != 'base64' or not obj.get('content'):
             return None, 'INVALID_REMOTE_ENCODING'
-        data = base64.b64decode(obj['content'], validate=False)
+        from godpick_h136_auto_hub import decode_github_content
+        data = decode_github_content(obj['content'])
         if len(data) > MAX_BYTES:
             return None, 'REMOTE_TOO_LARGE'
         payload = json.loads(data)

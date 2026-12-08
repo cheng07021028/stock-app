@@ -114,15 +114,37 @@ def _atomic(path: Path, blob: bytes) -> None:
             os.unlink(name)
 
 
-def sync(*, vault_root: Path, market_root: Path, output_root: Path, asof: date) -> dict:
+def sync(*, vault_root: Path, market_root: Path, output_root: Path, asof: date,
+         alternate_market_root: Path | None = None) -> dict:
     archives, diagnostics = collect_local_archives(vault_root, asof=asof)
-    stocks, benchmark, market_status = _load_h117_archived(market_root, archives, asof=asof)
-    if stocks.empty or benchmark.empty:
-        stocks = _load_csv(market_root, 'verified_ohlc.csv')
-        benchmark = _load_csv(market_root, 'benchmark_ohlc.csv')
-        market_status = market_status + ';FALLBACK_H116_TRACKED_CSV'
-    frames, quality = create_bundle(archives, stocks, benchmark, asof=asof)
-    quality['actual_market_source_status'] = market_status
+    # Evaluate both checkouts on their actual verified content, not directory presence.
+    # Never merge individual rows across roots or let an empty source erase the other.
+    candidates = [('primary', market_root)]
+    if alternate_market_root is not None and alternate_market_root != market_root:
+        candidates.append(('alternate', alternate_market_root))
+    results = []
+    for label, root in candidates:
+        stocks, benchmark, market_status = _load_h117_archived(root, archives, asof=asof)
+        if stocks.empty or benchmark.empty:
+            stocks = _load_csv(root, 'verified_ohlc.csv')
+            benchmark = _load_csv(root, 'benchmark_ohlc.csv')
+            market_status += ';FALLBACK_H116_TRACKED_CSV'
+        frames, quality = create_bundle(archives, stocks, benchmark, asof=asof)
+        quality['actual_market_source_status'] = market_status
+        quality['market_checkout'] = label
+        # Complete aligned inputs take precedence, then current prices, coverage,
+        # and verified H117 archives over legacy H116 CSV on equal evidence.
+        rank = (quality['status'] == 'RESEARCH_DATA_AVAILABLE',
+                min(quality['latest_stock_date'], quality['latest_benchmark_date']),
+                quality['aligned_signal_days'],
+                market_status == 'H117_FULL_EOD_LOCAL_HASH_VERIFIED',
+                quality['stock_rows'] + quality['benchmark_rows'])
+        results.append((rank, frames, quality))
+    _, frames, quality = max(results, key=lambda result: result[0])
+    quality['market_checkout_candidates'] = [
+        {k: q[k] for k in ('market_checkout', 'actual_market_source_status', 'status',
+                           'stock_rows', 'benchmark_rows', 'signal_rows', 'aligned_signal_days')}
+        for _, _, q in results]
     quality['vault'] = diagnostics
     quality['market_root_type'] = 'USER_SELECTED_CHECKOUT_NOT_SOURCE_ATTESTATION'
     ready = quality['status'] == 'RESEARCH_DATA_AVAILABLE'
@@ -150,11 +172,12 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument('--vault-root', type=Path, required=True)
     p.add_argument('--market-root', type=Path, required=True)
+    p.add_argument('--alternate-market-root', type=Path)
     p.add_argument('--output-root', type=Path, required=True)
     p.add_argument('--asof', type=date.fromisoformat, default=datetime.now(ZoneInfo('Asia/Taipei')).date())
     a = p.parse_args()
     result = sync(vault_root=a.vault_root, market_root=a.market_root,
-                  output_root=a.output_root, asof=a.asof)
+                  output_root=a.output_root, asof=a.asof, alternate_market_root=a.alternate_market_root)
     print(json.dumps({'status': result['status'], 'summary': result['reason']}, ensure_ascii=False, default=str))
     return 0  # no data is valid fail-safe, not a hard network error
 
