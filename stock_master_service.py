@@ -695,6 +695,9 @@ def _build_utils_name_aux() -> pd.DataFrame:
 def _apply_aux_name_market(master_df: pd.DataFrame) -> pd.DataFrame:
     if master_df is None or master_df.empty:
         return empty_master_df()
+    # Official base already supplies these fields for normal rows.
+    if master_df["name"].map(_safe_str).ne("").all() and master_df["market"].isin(["上市", "上櫃", "興櫃"]).all():
+        return master_df
     aux = _build_utils_name_aux()
     if aux.empty:
         return master_df
@@ -789,8 +792,11 @@ def _overlay_repo_seed(base_df: pd.DataFrame, repo_df: pd.DataFrame) -> tuple[pd
         old_category = _safe_str(old.get("category"))
         old_source = _safe_str(old.get("source"))
         old_pending = _safe_str(old.get("待修原因"))
+        # Do not reuse prior classification if exchange identity changed.
+        if _safe_str(old.get("market")) != _safe_str(base.at[idx, "market"]):
+            continue
         if old_official and old_category and not old_pending and old_source in {"yahoo_profile_primary", "secondary_refine", "override", "twse_isin_base", "tpex_上櫃_base", "tpex_興櫃_base"}:
-            for col in ["name", "market", "official_industry_raw", "official_industry_raw_col", "official_industry", "theme_category", "category", "source", "source_api", "source_rank", "待修原因"]:
+            for col in ["official_industry_raw", "official_industry_raw_col", "official_industry", "theme_category", "category", "source", "source_api", "source_rank", "待修原因"]:
                 if col in base.columns and col in old:
                     base.at[idx, col] = old.get(col, base.at[idx, col])
             reused += 1
@@ -1056,14 +1062,21 @@ def _build_master_diagnostics(base_info=None, yahoo_info=None, merged=None) -> l
 
 
 def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], dict[str, Any]]:
+    from godpick_h258r9_execution import stage
+    stage("主檔官方底座")
     base_df, base_info = _build_formal_base_master()
+    if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")):
+        return empty_master_df(), _build_master_diagnostics(base_info) + ["H259R3 官方市場底座缺漏，不啟動後續補值。"], base_info, {}
+    stage("主檔名稱市場補值")
     base_df = _apply_aux_name_market(base_df)
     try:
         repo_seed_df = _load_stock_master_cache_from_repo()
     except Exception:
         repo_seed_df = empty_master_df()
 
+    stage("主檔歷史分類核對")
     base_df, reused_count = _overlay_repo_seed(base_df, repo_seed_df)
+    stage("主檔Yahoo待補分類")
     yahoo_df, yahoo_info = _apply_yahoo_primary_categories(base_df, workers=8)
     merged = _apply_master_overrides(yahoo_df)
     logs = _build_master_diagnostics(base_info, yahoo_info, merged)
@@ -1085,9 +1098,14 @@ def refresh_stock_master(*, sync_github: bool = True) -> tuple[pd.DataFrame, lis
         load_stock_master.clear()
     except Exception:
         pass
-    fresh_df, logs, _, yahoo_info = _build_live_master_df()
+    fresh_df, logs, base_info, yahoo_info = _build_live_master_df()
     if fresh_df.empty:
         return fresh_df, logs + ["主檔更新失敗：正式股票清單為空。"]
+    # Never publish a partial official universe when any entire market is missing.
+    if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")):
+        return empty_master_df(), logs + ["H259R3 官方市場底座未完整，保留舊主檔，不同步部分市場。"]
+    from godpick_h258r9_execution import stage
+    stage("主檔永久保存")
     ok, msg = _save_master_cache_to_repo(fresh_df, sync_github=sync_github)
     logs.append(msg)
     if ok:

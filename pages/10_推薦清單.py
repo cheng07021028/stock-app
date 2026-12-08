@@ -2927,7 +2927,7 @@ def main():
         _h259_auth=records_authority_verification_h240()
         _h259_raw=st.session_state.get(_k("r32_authority_df"),pd.DataFrame())
         _h259_doc,_h259_scope,_h259_ok=render_selector(st,_h259_auth.get("status")=="VERIFIED" and len(_h259_raw)==_h259_auth.get("count",-1))
-        st.caption("H259-R1：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
+        st.caption("H259-R3：三項工作直接在本頁執行，不派送中央 Worker；仍須 GitHub 權威驗證及永久保存。")
         if st.button("🧮 更新推薦後績效", use_container_width=True,disabled=not _h259_ok):
             render_run(st, "recommend_list_performance")
         if st.button("📅 正式N日績效回補", use_container_width=True,disabled=not _h259_ok):
@@ -2947,12 +2947,12 @@ def main():
         from godpick_persistence_service import records_authority_verification_h240
         _r31_authority = records_authority_verification_h240()
         if _r31_authority.get("status") != "VERIFIED":
-            st.error("H259-R1｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
+            st.error("H259-R3｜本頁目前為待核實參考資料，不能當作最新權威或正式績效。三項手動工作將各自重新核對 GitHub，未通過不寫入。")
             render_deployment_hint(st)
         else:
-            st.caption(f"H259-R1｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
+            st.caption(f"H259-R3｜GitHub 歷史權威最近核對：{_r31_authority.get('count', 0)} 筆／{_r31_authority.get('latest', '—')}／{_r31_authority.get('checked_at', '—')}")
     except Exception:
-        st.warning("H259-R1｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
+        st.warning("H259-R3｜權威狀態未能核對；手動執行仍須重新核實遠端資料。")
 
     _r32_history=st.session_state.get(_k("r32_authority_df"),pd.DataFrame())
     if _h259_ok and _r31_authority.get("status")=="VERIFIED" and len(_r32_history)==_r31_authority.get("count",-1):
@@ -3066,7 +3066,7 @@ def main():
         if st.button("🔁 強制重新檢查正式績效",key=_k("formal_backfill_force_main_v99"),use_container_width=True):
             render_run(st,"recommend_list_n_day")
     with b3:
-        st.caption("H259-R1 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
+        st.caption("H259-R3 本頁獨立驗證：重算可核實期間，不重跑股神推薦；僅遠端驗證通過才算永久保存。")
 
 
     render_pro_section("推薦清單明細")

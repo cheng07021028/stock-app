@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R2'
+VERSION = 'H259-R3'
 TASK_LABELS = {
     'recommend_list_performance': '更新推薦後績效',
     'recommend_list_n_day': '正式N日績效回補',
@@ -290,7 +290,7 @@ def source_probe(*, http=None, now=None):
 
 def render_source_probe(st):
     import json
-    st.markdown('**H259-R2 官方原始回應診斷（唯讀、不派工、不保存績效）**')
+    st.markdown('**H259-R3 官方原始回應診斷（唯讀、不派工、不保存績效）**')
     st.caption('針對已失敗的 2026年4月上市／上櫃除權息、3585 2026年7月及7853 2026年9月興櫃報表，各取一次公開 JSON。僅供解析查核，非正式證據，不讀取或輸出 Token。')
     if st.button('取得官方原始報表診斷',key='h258r40_source_probe'):
         with st.spinner('讀取指定官方公開報表…'):
@@ -305,7 +305,7 @@ def render_source_probe(st):
 def render_center(st,df,verified=False):
     import json
     from godpick_h250r10_recovery import diagnostics_table, diagnostic_details, queue_from_rows
-    with st.expander('H259-R2｜歷史績效異常修復中心（本頁獨立）',expanded=True):
+    with st.expander('H259-R3｜歷史績效異常修復中心（本頁獨立）',expanded=True):
         st.caption('逐項執行仍使用上方三個按鈕；無中央派送。未到期不等於異常，公開證據未永久確認不冒充成功。')
         st.markdown('**興櫃官方接口診斷／手動指定（選用）**')
         st.caption('若官方表單接口探索失敗，可從官方網站瀏覽器開發者工具 Network 的 Fetch/XHR 取得實際資料 Request URL，只填 HTTPS 網址至路徑（不含 ? 及其後參數）。不填則自動探索。不要貼 Cookie、Header 或 Token。')

@@ -225,7 +225,7 @@ def _ensure_records_authority_safe() -> tuple[list[dict[str, Any]], list[str], b
         from godpick_persistence_service import records_authority_verification_h240
         verification=records_authority_verification_h240()
         if verification.get("status") != "VERIFIED":
-            return [], [*list(msgs or []), "H243 GitHub推薦權威未核實；暫停所有歷史寫入"], False
+            return [], [*list(msgs or []), "H243 GitHub推薦權威未核實；實際筆數未知；暫停所有歷史寫入"], False
         return list(rows or []), list(msgs or []), bool(restored)
     except ModuleNotFoundError as import_exc:
         # The repository smoke environment may omit Streamlit; production does
@@ -270,7 +270,7 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
         if df.empty:
             return _report(
                 False,
-                "推薦紀錄最新價已安全暫停：股神推薦歷史目前為0筆；V191-H3拒絕把空資料再次保存成權威。",
+                "推薦紀錄最新價已安全暫停：股神推薦歷史未核實或為0筆；V191-H3拒絕把空資料再次保存成權威。",
                 details={"load_messages": load_msgs[-30:]}, started=t0,
             )
         ensure = ns.get("_ensure_godpick_record_columns")
@@ -294,9 +294,12 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
         ok = bool(save_ok and (success > 0 or target == 0 or int(summary.get("unchanged_price", 0) or 0) > 0))
         fail = int(summary.get("fail", 0) or 0)
         waiting = int(summary.get("waiting_new_trade", 0) or 0)
+        waiting_only = bool(target > 0 and waiting == target and fail == target and success == 0 and int(summary.get("preserved_old_price", 0) or 0) == target)
+        if waiting_only and save_ok:
+            ok = True  # completed safe check; no new quote, still WARNING
         # Existing partial-save semantics are retained but no longer reported
         # as unconditional SUCCESS. Expected maturity waits remain visible.
-        return _report(ok, f"H258R26 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}", details={"summary": summary, "load_messages": load_msgs[-10:]}, changed_files=["godpick_records.json"], started=t0, warning=fail > 0)
+        return _report(ok, f"H259R3 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}", details={"summary": summary, "load_messages": load_msgs[-10:]}, changed_files=["godpick_records.json"], started=t0, warning=fail > 0)
     except Exception as exc:
         return _report(False, f"推薦紀錄最新價更新失敗：{type(exc).__name__}: {exc}", started=t0)
 
@@ -310,7 +313,7 @@ def task_record_performance(cfg: dict[str, Any] | None = None) -> dict[str, Any]
         if not authority_rows:
             return _report(
                 False,
-                "推薦後績效已安全暫停：股神推薦歷史目前為0筆；V191-H3先阻止空資料擴散，請完成歷史權威救援。",
+                "推薦後績效已安全暫停：股神推薦歷史未核實或為0筆；V191-H3先阻止空資料擴散，請完成歷史權威救援。",
                 details={"authority_messages": authority_msgs[-30:], "authority_restored": authority_restored},
                 started=t0,
             )
@@ -630,7 +633,7 @@ def task_t1_truth(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         if not authority_rows:
             return _report(
                 False,
-                "T+1實戰真相已安全暫停：股神推薦歷史目前為0筆；V191-H3拒絕以空歷史重建真相/校準。",
+                "T+1實戰真相已安全暫停：股神推薦歷史未核實或為0筆；V191-H3拒絕以空歷史重建真相/校準。",
                 details={"authority_messages": authority_msgs[-30:], "authority_restored": authority_restored},
                 started=t0,
             )
@@ -661,7 +664,7 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
                     aux={'ok':False,'error_type':type(exc).__name__}
             return _report(
                 False,
-                "AI學習已安全暫停：股神推薦歷史目前為0筆，V191-H3拒絕用空資料重建/覆蓋模型；請先完成推薦紀錄歷史救援。",
+                "AI學習已安全暫停：股神推薦歷史未核實或為0筆，V191-H3拒絕用空資料重建/覆蓋模型；請先完成推薦紀錄歷史救援。",
                 details={"authority_messages": authority_msgs[-30:], "restored": restored,"r21_auxiliary":aux},
                 changed_files=[], started=t0,
             )
@@ -692,8 +695,13 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
             aux_summary="｜H258R21新聞及H82/H89 "+("完成" if aux.get("ok") else "待核")
             for label,key in (("H83新聞","h83_news"),("H82學習","h82_adaptive_learning"),("H89學習","h89_selection_execution")):
                 aux_summary+='｜'+label+' '+('SUCCESS' if (aux.get('results') or {}).get(key) is True else 'PENDING')
+        warning_reasons=[]
+        if not a.get("available", True): warning_reasons.append("可信績效樣本未達門檻")
+        if a.get("warning"): warning_reasons.append("績效回饋待核")
+        if b.get("warning"): warning_reasons.append("學習狀態／永久保存待核")
+        if aux is not None and not aux.get("ok"): warning_reasons.append("輔助工作待核")
         return _report(
-            ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆" + aux_summary,
+            ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆" + aux_summary + ("｜原因："+"、".join(warning_reasons) if warning_reasons else ""),
             details={"authority_count":len(rows),"authority_restored":restored,"authority_messages":authority_msgs[-20:],"feedback":a,"learning":b,"r21_auxiliary":aux},
             changed_files=["godpick_performance_profile.json","godpick_learning_state.json"], started=t0, warning=warning
         )
@@ -780,7 +788,7 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         if not authority_rows:
             return _report(
                 False,
-                "07股神推薦前置未通過：08推薦歷史權威仍為0筆/未完成救援；已停止掃描，避免推薦完成後無法永久記錄。",
+                "07股神推薦前置未通過：08推薦歷史權威未核實或為0筆；已停止掃描，避免推薦完成後無法永久記錄。",
                 details={"authority_messages": authority_msgs[-40:], "authority_restored": authority_restored},
                 started=t0,
             )

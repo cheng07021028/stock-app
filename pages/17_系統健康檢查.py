@@ -157,7 +157,7 @@ with st.expander("🔐 H162｜GitHub 安全授權診斷（runtime-data／僅管�
 # the actual scheduler's success; this reader has no write permissions.
 try:
     from godpick_h168_worker_live import (
-        read_live_worker as _h168_read_live_worker,
+        read_shared_workers as _h168_read_live_worker,
         should_autodispatch as _h168_allow_auto_dispatch,
     )
 except Exception:
@@ -325,7 +325,7 @@ if callable(load_auto_scheduler_settings):
                 )
             _h168_rows = _h168_live_worker.get("runs") or []
             _h168_active_rows = [
-                {"GitHub Run": x.get("run_id"), "Actions狀態": x.get("status"),
+                {"通道": x.get("channel", "中央"), "GitHub Run": x.get("run_id"), "Actions狀態": x.get("status"),
                  "結果": x.get("conclusion") or "未完成",
                  "事件": x.get("event"), "排隊/執行開始UTC": x.get("created_at_utc"),
                  "已經過分鐘": x.get("age_minutes"), "紀錄": x.get("url")}
@@ -489,7 +489,7 @@ if callable(load_auto_scheduler_settings):
                 else:
                     st.info(f"中央排程已有執行中批次，目前工作「{_current_job_label}」；正在等待下一個可驗證進度點。")
             elif _h168_live_worker.get("available") and _h168_live_worker.get("occupied"):
-                st.info("GitHub Actions 正在執行或排隊；runtime-data 的最後喚醒時間仍是舊的批次紀錄。"
+                st.info("GitHub Actions 共享並行群組正在執行或排隊（中央／人工分列）；runtime-data 的最後喚醒時間仍是舊的批次紀錄。"
                         "H168 已辨識到真實 Worker，不能僅因 heartbeat 尚未更新就判斷外部喚醒故障。")
             elif _wake_age_min is not None:
                 if _wake_age_min <= 35 and _last_wakeup_result == "SKIPPED_WEEKEND":
@@ -507,8 +507,9 @@ if callable(load_auto_scheduler_settings):
                     st.warning("H243 Worker已有終態但業務heartbeat尚未更新，請檢查獨立喚醒憑據的restore／due／verify階段，而非重複派送。")
                 else:
                     st.warning(
-                        f"目前沒有執行中批次，且中央排程 heartbeat 已約 {_wake_age_min:.0f} 分鐘未更新。"
-                        "此時才需要檢查 Windows 嚴格10分鐘工作排程、網路或 GitHub 備援喚醒。"
+                        f"中央排程 heartbeat 已約 {_wake_age_min:.0f} 分鐘未更新。"
+                        + ("目前兩通道均未查到活動批次。" if _h168_live_worker.get("available") else "遠端活動批次未完整核實，不能確認空閒。")
+                        + "此時才需要檢查 Windows 嚴格10分鐘工作排程、網路或 GitHub 備援喚醒。"
                     )
         st.caption(
             "H18 執行規則：大型工作一次業務運算＋一次遠端永久化確認；失敗不在同一次喚醒內重做全市場/全紀錄，"

@@ -1,0 +1,25 @@
+........................................................................ [ 35%]
+........................................................................ [ 71%]
+.........................................................                [100%]
+=============================== warnings summary ===============================
+tests/test_h243_auto_pipeline.py: 429 warnings
+  /tmp/h259r3/pages/10_推薦清單.py:1669: PerformanceWarning: DataFrame is highly fragmented.  This is usually the result of calling `frame.insert` many times, which has poor performance.  Consider joining all columns at once using pd.concat(axis=1) instead. To get a de-fragmented frame, use `newframe = frame.copy()`
+    def _ensure_record_columns(df: pd.DataFrame) -> pd.DataFrame:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/h259r3/pages/10_推薦清單.py:1731: FutureWarning: Downcasting object dtype arrays on .fillna, .ffill, .bfill is deprecated and will change in a future version. Call result.infer_objects(copy=False) instead. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    for c in num_cols:
+
+tests/test_h243_auto_pipeline.py::test_page10_invalid_cannot_sync
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+tests/test_h243_auto_pipeline.py::test_hit_worker_quarantines_no_id_even_with_date
+  /tmp/h259r3/pages/10_推薦清單.py:947: FutureWarning: Downcasting behavior in `replace` is deprecated and will be removed in a future version. To retain the old behavior, explicitly call `result.infer_objects(copy=False)`. To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
+    if c in x.columns and _safe_str(x.at[idx, c]) in ["", "None", "nan", "NaN"]:
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+201 passed, 434 warnings in 24.75s
+
+Python changed modules compile PASS
+Manifest 164/164
+V191-H258-R30 manual release PASS

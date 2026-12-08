@@ -44,13 +44,14 @@ def official_backup(*, now=None, root=None):
         return {},'OFFICIAL_ARCHIVE_UNVERIFIED'
 
 
-def prefer_official(quote, official, today):
+def prefer_official(quote, official, today, *, now_time=""):
     """Prefer exact completed official close over older/unknown quote, never a
     previous close over a newer actual dated quote. Same-day post-close trades
     with a later timestamp are not overwritten by the standard close.
     """
     if not official or not valid_price(official[0]) or not official[3] or official[3]>today:return quote,False
-    if (not valid_price(quote[0]) or not quote[3] or quote[3]>today or quote[3]<official[3]
+    if official[3]==today and now_time and (not official[4] or official[4]>now_time):return quote,False
+    if (not valid_price(quote[0]) or not quote[3] or quote[3]>today or (quote[3]==today and now_time and quote[4] and quote[4]>now_time) or quote[3]<official[3]
         or (quote[3]==official[3] and (not quote[4] or quote[4]<=official[4]))):
         return official,True
     return quote,False

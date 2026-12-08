@@ -31,7 +31,7 @@ def _utc_iso(value: Any) -> datetime | None:
 
 def read_live_worker(*, token: str, owner: str, repo: str,
                      http_get: Any = None,
-                     now: datetime | None = None) -> dict[str, Any]:
+                     now: datetime | None = None, workflow: str = WORKFLOW) -> dict[str, Any]:
     """Get authenticated, nonsecret state for the central GitHub Actions workflow.
 
     A 204 workflow dispatch is not completion. Only live GitHub run state is
@@ -48,8 +48,11 @@ def read_live_worker(*, token: str, owner: str, repo: str,
     if not (_valid_part(owner) and _valid_part(repo)):
         safe["message"] = "儲存庫 owner/repo 格式不合法，未發出請求。"
         return safe
+    if workflow not in (WORKFLOW, "godpick_manual_force_v191.yml"):
+        safe["message"] = "不支援的工作流程"
+        return safe
     url = (f"https://api.github.com/repos/{owner}/{repo}/actions/"
-           f"workflows/{WORKFLOW}/runs")
+           f"workflows/{workflow}/runs")
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + token,
@@ -140,3 +143,18 @@ def should_autodispatch(due: bool, live: dict[str, Any] | None) -> bool:
 
 
 __all__ = ["VERSION", "WORKFLOW", "read_live_worker", "should_autodispatch"]
+
+
+def read_shared_workers(**kwargs):
+    """Both workflows share a concurrency group; do not mistake manual work for idle."""
+    central=read_live_worker(**kwargs)
+    manual=read_live_worker(**kwargs,workflow="godpick_manual_force_v191.yml")
+    runs=[dict(r,channel=channel) for channel,src in (("中央",central),("人工",manual)) for r in src["runs"]]
+    occupied=central["occupied"] or manual["occupied"]
+    complete=central["available"] and manual["available"]
+    return dict(central,available=bool(complete or occupied),occupied=bool(occupied),
+                central_available=central["available"],manual_available=manual["available"],
+                central_occupied=central["occupied"],manual_occupied=manual["occupied"],
+                running=central["running"]+manual["running"],queued=central["queued"]+manual["queued"],
+                recent_cancelled=central["recent_cancelled"]+manual["recent_cancelled"],runs=runs,
+                message=("共享並行群組：中央 "+str(central["running"])+" 執行/"+str(central["queued"])+" 排隊；人工 "+str(manual["running"])+" 執行/"+str(manual["queued"])+" 排隊"+("；部分通道未核實" if not complete else "")))

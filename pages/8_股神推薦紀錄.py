@@ -4506,7 +4506,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
             code = _normalize_code(payload.get("股票代號"))
             quote = quote_cache[(code, _safe_str(payload.get("市場別")))]
             quote = (quote[0], quote[1], quote[2], _normalize_quote_date_v176(quote[3]), _normalize_quote_time_v176(quote[4]))
-            quote, used_archive = prefer_official(quote, archive_map.get(code), today_text)
+            quote, used_archive = prefer_official(quote, archive_map.get(code), today_text, now_time=_tw_now().strftime("%H:%M:%S"))
             latest, used_market, price_src, quote_date, quote_time = quote
             old_latest = _safe_float(payload.get("最新價"))
             old_quote_date = _normalize_quote_date_v176(payload.get("最新價資料日期"))
