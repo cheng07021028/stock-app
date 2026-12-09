@@ -78,6 +78,10 @@ def safe_tracking_message(job,message):
     # Never forward exception text, provider URLs, credentials or row identities.
     if job == 'macro_full' and str(message or '').startswith('H258R10_MACRO_BUDGET：'):
         return '大盤時間預算已達；部分未完成，保留既有資料'
+    if job=='stock_master':
+        match=re.match(r'^H259R7H2 MASTER (VERIFIED|OFFICIAL_MARKET_MISSING|OFFICIAL_BASE_INCOMPLETE|OFFICIAL_BASE_ERROR|NAME_MARKET_ERROR|SEED_REVIEW_ERROR|YAHOO_CLASSIFY_ERROR|OVERRIDE_REVIEW_ERROR|DIAGNOSTICS_ERROR|IDENTITY_CONFLICT|LOCAL_SAVE_FAILED|REMOTE_UNVERIFIED|SAVE_ERROR|ADAPTER_ERROR|LOCAL_OR_QUEUED|UNPROVEN)｜rows (\d{1,7})｜TWSE (\d{1,7})｜TPEX (\d{1,7})｜ESB (\d{1,7})(?=｜|$)',str(message or ''))
+        if not match:return ''
+        return 'H259-R7-H2｜主檔 '+match[1]+'｜筆數 '+match[2]+'｜上市 '+match[3]+'｜上櫃 '+match[4]+'｜興櫃 '+match[5]
     if job=='feedback_learning':
         text=str(message or '')
         core=re.search(r'｜H259-R7 可信回饋 (\d{1,7}) 筆／經驗樣本 (\d{1,7}) 筆／GitHub保存 (VERIFIED|PENDING|UNPROVEN)(?=｜|$)',text)

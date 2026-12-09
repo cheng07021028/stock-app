@@ -1,0 +1,10 @@
+Baseline: R7H1 verified 176/176 before editing.
+Post-change manifest SHA-256 and git blob: 176/176 PASS.
+Python compile: PASS.
+V191-H258-R30 manual release PASS.
+........................................................................ [ 37%]
+........................................................................ [ 74%]
+.................................................                        [100%]
+193 passed in 20.19s
+
+No live GitHub or official provider write performed; offline simulated tests only.

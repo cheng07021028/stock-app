@@ -385,9 +385,9 @@ def _stock_master_config() -> dict[str, str]:
         "token": _safe_str(_r8_setting("GITHUB_TOKEN", "", st=st)),
         "owner": _safe_str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st)),
         "repo": _safe_str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st)),
-        "branch": _safe_str(_r8_setting("GITHUB_REPO_BRANCH", "main", st=st)) or "main",
-        "master_path": _safe_str(st.secrets.get("STOCK_MASTER_GITHUB_PATH", "stock_master_cache.json")) or "stock_master_cache.json",
-        "override_path": _safe_str(st.secrets.get("STOCK_CATEGORY_OVERRIDE_GITHUB_PATH", "stock_category_overrides.json")) or "stock_category_overrides.json",
+        "branch": "runtime-data",
+        "master_path": _safe_str(_r8_setting("STOCK_MASTER_GITHUB_PATH", "stock_master_cache.json", st=st)) or "stock_master_cache.json",
+        "override_path": _safe_str(_r8_setting("STOCK_CATEGORY_OVERRIDE_GITHUB_PATH", "stock_category_overrides.json", st=st)) or "stock_category_overrides.json",
     }
 
 
@@ -824,8 +824,10 @@ def _apply_yahoo_primary_categories(base_df: pd.DataFrame, workers: int = 8) -> 
                 code = fut_map[fut]
                 try:
                     info = fut.result()
-                    if info:
+                    if isinstance(info, dict) and info:
                         results[code] = info
+                    elif info is not None and not isinstance(info, dict):
+                        errors.append(f"{code}:INVALID_PROFILE_TYPE")
                 except Exception as e:
                     errors.append(f"{code}:{type(e).__name__}")
 
@@ -838,10 +840,10 @@ def _apply_yahoo_primary_categories(base_df: pd.DataFrame, workers: int = 8) -> 
         yahoo_market = _safe_str(info.get("market"))
         yahoo_name = _safe_str(info.get("name"))
 
-        if yahoo_name:
+        if yahoo_market in {"上市", "上櫃", "興櫃"} and yahoo_market != _safe_str(work.at[idx, "market"]):
+            continue  # Wrong-market profile is not evidence for this stock.
+        if yahoo_name and not _safe_str(work.at[idx, "name"]):
             work.at[idx, "name"] = yahoo_name
-        if yahoo_market in {"上市", "上櫃", "興櫃"}:
-            work.at[idx, "market"] = yahoo_market
 
         if yahoo_industry:
             official = _official_industry_name(yahoo_industry)
@@ -930,7 +932,7 @@ def _apply_master_overrides(master_df: pd.DataFrame) -> pd.DataFrame:
             idx = work[matched].index[0]
             if _safe_str(item.get("name")):
                 work.at[idx, "name"] = _safe_str(item.get("name"))
-            if _safe_str(item.get("market")) in {"上市", "上櫃", "興櫃"}:
+            if _safe_str(item.get("market")) in {"上市", "上櫃", "興櫃"} and _safe_str(work.at[idx, "market"]) not in {"上市", "上櫃", "興櫃"}:
                 work.at[idx, "market"] = _safe_str(item.get("market"))
             if _safe_str(item.get("category")):
                 cat = _canonical_category(item.get("category"))
@@ -943,7 +945,7 @@ def _apply_master_overrides(master_df: pd.DataFrame) -> pd.DataFrame:
     return _normalize_master_df(work)
 
 
-def _save_master_cache_to_repo(master_df: pd.DataFrame, *, sync_github: bool = True) -> tuple[bool, str]:
+def _save_master_cache_to_repo(master_df: pd.DataFrame, *, sync_github: bool = True, require_remote: bool = False) -> tuple[bool, str]:
     """V171：股票主檔先原子保存本機，再選擇是否同步 GitHub。
 
     全域一鍵更新使用 local-first，避免使用者等待 GitHub 網路；9_股票主檔更新
@@ -952,6 +954,23 @@ def _save_master_cache_to_repo(master_df: pd.DataFrame, *, sync_github: bool = T
     cfg = _stock_master_config()
     work = _normalize_master_df(master_df)
     payload = work.sort_values(["market", "code"]).to_dict(orient="records")
+    if require_remote:
+        # A queued local write is not a confirmed central prerequisite.
+        # Use the existing durability transaction and require the GitHub
+        # payload AND state confirmation, not just Firestore or local success.
+        from godpick_persistence_service import save_named_json_permanent
+        report = save_named_json_permanent(cfg["master_path"], payload,
+            github_path=cfg["master_path"], firestore_doc="stock_master_cache", require_remote=True)
+        local_ok = bool(getattr(report, "local_ok", False))
+        github_ok = bool(getattr(report, "github_ok", False))
+        # Preserve the existing durability retry's outbox bookkeeping.
+        from godpick_durability_service import _set_outbox, _hash
+        ok = local_ok and github_ok
+        code = "VERIFIED" if ok else "LOCAL_SAVE_FAILED" if not local_ok else "REMOTE_UNVERIFIED"
+        _set_outbox(cfg["master_path"], {"status": "success" if ok else "failed",
+            "payload_hash": _hash(payload), "finished_at": _now_text(),
+            "reason": "H259R7H2 stock master authority", "message": code})
+        return ok, code
     local_ok, local_msg = _write_json_to_local(cfg["master_path"], payload)
     if not local_ok:
         return False, local_msg
@@ -1061,52 +1080,91 @@ def _build_master_diagnostics(base_info=None, yahoo_info=None, merged=None) -> l
     return logs
 
 
+class MasterStageError(RuntimeError):
+    def __init__(self, stage_code: str, exc: Exception, counts=None):
+        self.stage_code = stage_code
+        self.counts = counts
+        self.error_type = type(exc).__name__
+        super().__init__(stage_code)
+
+
+def _master_step(code, fn, *, counts=None):
+    try:
+        return fn()
+    except Exception as exc:
+        raise MasterStageError(code, exc, counts) from exc
+
+
+def _master_counts(frame):
+    return {k: int(frame["market"].eq(k).sum()) if isinstance(frame, pd.DataFrame) and "market" in frame else 0
+            for k in ("上市", "上櫃", "興櫃")}
+
+
+def _master_result(frame, code, *, counts=None, error_type="", verified=False):
+    frame.attrs["h259_master_receipt"] = {"code": code, "counts": counts or _master_counts(frame),
+        "error_type": error_type, "github_verified": bool(verified)}
+    return frame
+
+
 def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], dict[str, Any]]:
     from godpick_h258r9_execution import stage
     stage("主檔官方底座")
-    base_df, base_info = _build_formal_base_master()
-    if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")):
-        return empty_master_df(), _build_master_diagnostics(base_info) + ["H259R3 官方市場底座缺漏，不啟動後續補值。"], base_info, {}
+    base_df, base_info = _master_step("OFFICIAL_BASE_ERROR", _build_formal_base_master)
+    counts = _master_counts(base_df)
+    if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")) or not all(counts.values()):
+        return _master_result(empty_master_df(), "OFFICIAL_MARKET_MISSING", counts=counts), _build_master_diagnostics(base_info) + ["H259R3 官方市場底座缺漏，不啟動後續補值。"], base_info, {}
+    # The central adapter has always required at least 1,000 rows. Enforce
+    # that threshold before network enrichment / writes, not after publishing.
+    if len(base_df) < 1000:
+        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=counts), _build_master_diagnostics(base_info) + ["官方底座未達既有千筆門檻，保留舊主檔。"], base_info, {}
     stage("主檔名稱市場補值")
-    base_df = _apply_aux_name_market(base_df)
+    base_df = _master_step("NAME_MARKET_ERROR", lambda: _apply_aux_name_market(base_df), counts=counts)
     try:
         repo_seed_df = _load_stock_master_cache_from_repo()
     except Exception:
         repo_seed_df = empty_master_df()
 
     stage("主檔歷史分類核對")
-    base_df, reused_count = _overlay_repo_seed(base_df, repo_seed_df)
+    base_df, reused_count = _master_step("SEED_REVIEW_ERROR", lambda: _overlay_repo_seed(base_df, repo_seed_df), counts=counts)
     stage("主檔Yahoo待補分類")
-    yahoo_df, yahoo_info = _apply_yahoo_primary_categories(base_df, workers=8)
-    merged = _apply_master_overrides(yahoo_df)
-    logs = _build_master_diagnostics(base_info, yahoo_info, merged)
+    yahoo_df, yahoo_info = _master_step("YAHOO_CLASSIFY_ERROR", lambda: _apply_yahoo_primary_categories(base_df, workers=8), counts=counts)
+    stage("主檔分類覆寫核對")
+    merged = _master_step("OVERRIDE_REVIEW_ERROR", lambda: _apply_master_overrides(yahoo_df), counts=counts)
+    logs = _master_step("DIAGNOSTICS_ERROR", lambda: _build_master_diagnostics(base_info, yahoo_info, merged), counts=counts)
     if reused_count > 0:
         logs.append(f"增量沿用 cache 已完成資料：{reused_count} 筆")
+    # A classification stage may not remove any stock or change its market
+    # identity. Keep manual category overrides, but reject an inconsistent
+    # live candidate rather than publishing a silently reduced universe.
+    identity = lambda f: set(zip(f["code"].astype(str), f["market"].astype(str)))
+    if len(merged) != len(base_df) or identity(merged) != identity(base_df):
+        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=_master_counts(base_df)), logs + ["主檔分類後股票身分不一致，保留既有主檔。"], base_info, yahoo_info
     return merged, logs, base_info, yahoo_info
 
 
-def refresh_stock_master(*, sync_github: bool = True) -> tuple[pd.DataFrame, list[str]]:
+def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = False) -> tuple[pd.DataFrame, list[str]]:
+    for fn in (_fetch_yahoo_profile_fill, _build_live_master_df, load_stock_master):
+        try:
+            fn.clear()
+        except Exception:
+            pass
     try:
-        _fetch_yahoo_profile_fill.clear()
-    except Exception:
-        pass
-    try:
-        _build_live_master_df.clear()
-    except Exception:
-        pass
-    try:
-        load_stock_master.clear()
-    except Exception:
-        pass
-    fresh_df, logs, base_info, yahoo_info = _build_live_master_df()
+        fresh_df, logs, base_info, yahoo_info = _build_live_master_df()
+    except MasterStageError as exc:
+        return _master_result(empty_master_df(), exc.stage_code, counts=exc.counts, error_type=exc.error_type), ["H259R7H2 主檔階段失敗：" + exc.stage_code]
     if fresh_df.empty:
+        if "h259_master_receipt" not in fresh_df.attrs:
+            _master_result(fresh_df, "OFFICIAL_BASE_INCOMPLETE")
         return fresh_df, logs + ["主檔更新失敗：正式股票清單為空。"]
     # Never publish a partial official universe when any entire market is missing.
-    if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")):
-        return empty_master_df(), logs + ["H259R3 官方市場底座未完整，保留舊主檔，不同步部分市場。"]
+    if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")) or len(fresh_df)<1000 or not all(_master_counts(fresh_df).values()):
+        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=_master_counts(fresh_df)), logs + ["H259R3 官方市場底座未完整，保留舊主檔，不同步部分市場。"]
     from godpick_h258r9_execution import stage
     stage("主檔永久保存")
-    ok, msg = _save_master_cache_to_repo(fresh_df, sync_github=sync_github)
+    try:
+        ok, msg = _save_master_cache_to_repo(fresh_df, sync_github=sync_github, require_remote=require_remote)
+    except Exception as exc:
+        return _master_result(fresh_df, "SAVE_ERROR", error_type=type(exc).__name__), logs + ["主檔永久保存例外，未核實。"]
     logs.append(msg)
     if ok:
         try:
@@ -1114,7 +1172,8 @@ def refresh_stock_master(*, sync_github: bool = True) -> tuple[pd.DataFrame, lis
         except Exception:
             pass
     logs.append(f"本次實際待補 Yahoo 範圍：{int(yahoo_info.get('processed', 0))} 筆")
-    return fresh_df, logs
+    code = "VERIFIED" if ok and require_remote else "LOCAL_OR_QUEUED" if ok else msg if msg in {"LOCAL_SAVE_FAILED", "REMOTE_UNVERIFIED"} else "SAVE_ERROR"
+    return _master_result(fresh_df, code, verified=ok and require_remote), logs
 
 
 @st.cache_data(ttl=300, show_spinner=False)

@@ -40,11 +40,17 @@ def task_stock_master(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     try:
         from stock_master_service import refresh_stock_master
-        df, msgs = refresh_stock_master(sync_github=True)
-        ok = isinstance(df, pd.DataFrame) and len(df) >= 1000
-        return _report(ok, f"股票主檔更新 {'成功' if ok else '未達完整標準'}：{len(df) if isinstance(df,pd.DataFrame) else 0} 筆", details={"messages": msgs[-20:]}, changed_files=["stock_master_cache.json"], started=t0)
+        df, msgs = refresh_stock_master(sync_github=True, require_remote=True)
+        receipt = df.attrs.get("h259_master_receipt", {}) if isinstance(df, pd.DataFrame) else {}
+        code = receipt.get("code", "UNPROVEN")
+        counts = receipt.get("counts", {})
+        n = len(df) if isinstance(df, pd.DataFrame) else 0
+        ok = n >= 1000 and code == "VERIFIED" and receipt.get("github_verified") is True
+        msg = f"H259R7H2 MASTER {code}｜rows {n}｜TWSE {int(counts.get('上市',0))}｜TPEX {int(counts.get('上櫃',0))}｜ESB {int(counts.get('興櫃',0))}"
+        return _report(ok, msg, details={"master_receipt": receipt}, changed_files=["stock_master_cache.json"] if ok else [], started=t0)
     except Exception as exc:
-        return _report(False, f"股票主檔更新失敗：{type(exc).__name__}: {exc}", started=t0)
+        return _report(False, "H259R7H2 MASTER ADAPTER_ERROR｜rows 0｜TWSE 0｜TPEX 0｜ESB 0", details={"error_type": type(exc).__name__}, started=t0)
+
 
 
 def task_macro_full(cfg: dict[str, Any] | None = None) -> dict[str, Any]:

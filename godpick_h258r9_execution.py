@@ -13,7 +13,7 @@ import time
 
 STAGES = frozenset(('載入大盤引擎','事件安全快取','20日收盤增量補值','加權指數','櫃買指數','三大法人','外盤 / 美盤','台指期 / 期貨','隔夜國際盤','寫入股神橋接檔','大盤結果驗證'))
 AUX_STAGES=frozenset(("R21 h83_news","R21 h82_adaptive_learning","R21 h89_selection_execution"))
-MASTER_STAGES=frozenset(("主檔官方底座","主檔名稱市場補值","主檔歷史分類核對","主檔Yahoo待補分類","主檔永久保存"))
+MASTER_STAGES=frozenset(("主檔官方底座","主檔名稱市場補值","主檔歷史分類核對","主檔Yahoo待補分類","主檔分類覆寫核對","主檔永久保存"))
 def valid_stage(job,name):
     return isinstance(name,str) and ((job=="macro_full" and name in STAGES) or (job=="feedback_learning" and name in AUX_STAGES) or (job=="stock_master" and name in MASTER_STAGES))
 
