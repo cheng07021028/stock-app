@@ -51,7 +51,7 @@ def test_calendar_actual_sessions_not_weekdays():
 def test_archive_history_strict_market_and_session(tmp_path):
     days=['2026-11-20','2026-11-23'];h.save_calendar(tmp_path,calendar(days))
     for d in days:save(tmp_path,d)
-    f=h.archive_history('1000','上市',days[0],days[-1],root=tmp_path)
+    f=h.archive_history('1000','上市',days[0],days[-1],root=tmp_path,asof=datetime.fromisoformat(NOW))
     assert len(f)==2 and f['成交股數'].tolist()==[100000]*2
     assert f['成交金額'].tolist()==[10000000]*2
     assert h.archive_history('1000','上櫃',days[0],days[-1],root=tmp_path).empty
@@ -88,8 +88,14 @@ class HTTP:
         market=next(m for m,u in h.URLS.items() if u==url)
         return Reply(raw(h._day(params['date']),market))
 
-def test_bounded_collector_and_restart(tmp_path):
+def test_bounded_collector_and_restart(tmp_path,monkeypatch):
     http=HTTP();now=datetime.fromisoformat(NOW)
+    # Inspect must use the fixture's observation month, not the wall clock.
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+    monkeypatch.setattr(h,'datetime',FixedDateTime)
     x=h.collect(tmp_path,http=http,now=now,budget=2,pause=0)
     assert x['new_files']==4 and len([1 for u,p in http.calls if u in h.URLS.values()])==4
     assert h.inspect(tmp_path)['paired_verified_sessions']==2
@@ -146,3 +152,11 @@ def test_install_guard_and_idempotency(tmp_path,monkeypatch):
 def test_same_day_before_eod_rejected():
     with pytest.raises(ValueError,match='not yet eligible'):
         h.parse_daily(raw('2026-11-24'),'TWSE','2026-11-24',observed_at='2026-11-24T14:00:00+08:00')
+
+
+def test_prior_month_calendar_requires_later_observation(tmp_path):
+    days=['2026-11-20','2026-11-23'];h.save_calendar(tmp_path,calendar(days))
+    for d in days:save(tmp_path,d)
+    before=h.archive_history('1000','上市',days[0],days[-1],root=tmp_path,asof=datetime.fromisoformat(NOW))
+    after=h.archive_history('1000','上市',days[0],days[-1],root=tmp_path,asof=datetime.fromisoformat('2026-12-09T22:55:00+08:00'))
+    assert len(before)==2 and after.empty

@@ -16,7 +16,7 @@ import json
 from typing import Any
 
 import pandas as pd
-from godpick_h117_official_market_closure import MARKET_URLS, MIN_COUNTS, verify_manifest
+from godpick_h117_official_market_closure import MARKET_URLS, MIN_COUNTS, verify_manifest, valid_source_url
 from godpick_h134_decision_vault import build_snapshot, archive_once
 from godpick_h126_authority_report import attach_authority
 
@@ -52,7 +52,7 @@ def verified_eod(root: Path, day: date, *, now: datetime) -> dict[str, Any]:
                     or observed.astimezone(TW).time() < time(15, 0) or observed>now):
                 return _state('EOD_COLLECTION_TIMESTAMP_INVALID', missing=source)
             if (not verify_manifest(item) or item.get('source') != source
-                    or item.get('source_url') != expected_url or item.get('date') != day.isoformat()
+                    or not valid_source_url(source,item.get('source_url')) or item.get('date') != day.isoformat()
                     or not isinstance(item.get('rows'), list)
                     or len(item['rows']) < MIN_COUNTS[source]
                     or int(item.get('row_count', -1)) != len(item['rows'])):
@@ -73,19 +73,24 @@ def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=No
         return state
     if now.astimezone(TW).time()<time(18,15):
         return {**state,'recovery_status':'WAIT_FOR_OFFICIAL_EOD_1815'}
-    from godpick_h117_official_market_closure import fetch_sources,resolve_freshness,persist_official_daily
+    from godpick_h117_official_market_closure import fetch_sources,resolve_freshness,persist_official_daily,repair_partial_sources
     try:
         fetched=fetch_sources(timeout=8,attempts=1)
         observed=(clock or (lambda: datetime.now(TW)))()
         if observed.tzinfo is None or observed<now or observed.astimezone(TW).date()!=day:
             return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_OBSERVATION_CLOCK_INVALID')
+        fetched=repair_partial_sources(fetched,now=observed,clock=clock)
+        observed=(clock or (lambda:datetime.now(TW)))()
+        if observed.tzinfo is None or observed<now or observed.astimezone(TW).date()!=day:
+            return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_OBSERVATION_CLOCK_INVALID')
         fresh=resolve_freshness(fetched,now=observed)
+        diagnostic={'source_days':{src:fetched.get('sources',{}).get(src,{}).get('day','MISSING') for src in MARKET_URLS},'initial_days':fetched.get('initial_days',{}),'dated_attempts':fetched.get('dated_attempts',{})}
         if fresh.get('status')!='READY_FOR_IMMUTABLE_PUBLISH':
-            return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=fresh.get('status','UNKNOWN'))
+            return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=fresh.get('status','UNKNOWN'),**diagnostic)
         if any(len(fetched['sources'][src]['rows'])<MIN_COUNTS[src] for src in MARKET_URLS):
             return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_COVERAGE_INSUFFICIENT')
         persist_official_daily(Path(root)/'data/h117/daily',fetched['sources'],collected_at=observed.isoformat(),require_day=day.isoformat())
-        return verified_eod(root,day,now=observed)
+        return {**verified_eod(root,day,now=observed),**diagnostic}
     except Exception as exc:
         return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=type(exc).__name__)
 
@@ -140,7 +145,8 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
     checker = eod_checker(Path(root or Path(__file__).resolve().parent), day, now=clock)
     if checker.get('status') != 'EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':
         return _state('MARKET_DAY_UNVERIFIED', eod_status=checker.get('status', 'UNKNOWN'),
-                      missing=checker.get('missing',''),recovery_status=checker.get('recovery_status',''))
+                      missing=checker.get('missing',''),recovery_status=checker.get('recovery_status',''),
+                      source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}))
     if now is None:
         clock=datetime.now(TW)
         if clock.date()!=day or not 0<=(clock-start).total_seconds()<=3600:
@@ -191,6 +197,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                       remote_status=receipt.get('status', ''), research_day=day.isoformat(),
                       research_count=int(bundle['payload']['summary'].get('研究股', 0)),
                       run_id=ctx['run_id'], freshness=freshness, scan_ok=True, seal_required=True,
-                      source_type=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126')
+                      source_type=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126',
+                      source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return _state('H138_GUARDED_BUILD_FAILED', reason=type(exc).__name__)

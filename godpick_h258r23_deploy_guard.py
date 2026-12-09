@@ -32,6 +32,9 @@ REQUIRED=frozenset({
     'godpick_h258r30_reconcile.py','godpick_h258r30_quote.py',
     'tools/h195_daily_command.py','.github/workflows/h195_daily_command.yml',
     'godpick_h258r34_retry.py','godpick_h213_quality_gate.py','tools/h250r10_gap_repair.py','pages/10_推薦清單.py','godpick_h258r31_page10.py','godpick_persistence_service.py','godpick_h258r32_archive.py','godpick_h259_period.py','godpick_h259_evidence_audit.py',
+    'godpick_h117_official_market_closure.py','godpick_h190_market_archive.py',
+    'godpick_h191_opportunity_engine.py','godpick_h194_performance.py',
+    'tools/h117_official_eod_cli.py','tools/h259_r4_research_eod.py','tools/h136_nightly_sync.py',
 })
 
 def check_release(root=ROOT, *, enqueue=None):

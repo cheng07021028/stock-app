@@ -93,9 +93,9 @@ class Market:
             if p.is_file():
                 try:
                     import gzip,json
-                    from godpick_h117_official_market_closure import verify_manifest,MARKET_URLS,VERSION as HV
+                    from godpick_h117_official_market_closure import valid_source_url, verify_manifest,MARKET_URLS,VERSION as HV
                     with gzip.open(p,'rt',encoding='utf-8') as f:v=json.loads(f.read(1000001))
-                    if verify_manifest(v) and v['schema']==HV and v['source']=='TAIEX' and v['source_url']==MARKET_URLS['TAIEX'] and v['date']==d and stamp(v['collected_at'])<=self.now and v['row_count']==len(v['rows'])==1:
+                    if verify_manifest(v) and v['schema']==HV and v['source']=='TAIEX' and valid_source_url('TAIEX',v['source_url']) and v['date']==d and stamp(v['collected_at'])<=self.now and v['row_count']==len(v['rows'])==1:
                         r=v['rows'][0]
                         if r['date']==d and r['code']=='BENCHMARK' and r['exchange']=='TAIEX':self.bench[d]=num(r['close'])
                 except (ImportError,OSError,ValueError,KeyError,TypeError):pass

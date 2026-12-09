@@ -44,7 +44,7 @@ def _load_h117_archived(root: Path, archives: list[dict], *, asof: date) -> tupl
     folder = root / 'data' / 'h117' / 'daily'
     if not folder.is_dir():
         return pd.DataFrame(), pd.DataFrame(), 'H117_DAILY_ARCHIVE_NOT_FOUND'
-    from godpick_h117_official_market_closure import (verify_manifest, MIN_COUNTS, MARKET_URLS)
+    from godpick_h117_official_market_closure import (valid_source_url, verify_manifest, MIN_COUNTS, MARKET_URLS)
     from datetime import time
     from zoneinfo import ZoneInfo
     import gzip
@@ -78,7 +78,7 @@ def _load_h117_archived(root: Path, archives: list[dict], *, asof: date) -> tupl
                 if when.tzinfo is None or when.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat() != day or when.astimezone(ZoneInfo('Asia/Taipei')).time() < time(15):
                     raise ValueError('EOD_TIMESTAMP_NOT_VALID')
                 if (not verify_manifest(data) or data.get('source') != src or data.get('date') != day
-                    or data.get('source_url') != MARKET_URLS[src] or not isinstance(data.get('rows'), list)
+                    or not valid_source_url(src,data.get('source_url')) or not isinstance(data.get('rows'), list)
                     or len(data['rows']) < MIN_COUNTS[src]):
                     raise ValueError('H117_MANIFEST_INVALID')
                 cohort[src] = data['rows']

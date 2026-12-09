@@ -157,6 +157,108 @@ def fetch_sources(http: Any=None, *, timeout: int = 25, attempts: int=2) -> dict
     return {'sources':fetched,'errors':errors}
 
 
+# Explicit dated official reports, not request-date relabeling of stale OpenAPI.
+DATED_URLS = {
+    'TWSE': 'https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX',
+    'TPEX': 'https://www.tpex.org.tw/www/zh-tw/afterTrading/otc',
+    'TAIEX': 'https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST',
+}
+
+
+def valid_source_url(source, url):
+    return source in MARKET_URLS and url in (MARKET_URLS[source], DATED_URLS[source])
+
+
+def normalize_dated_official(source, raw, day, *, observed_at):
+    """Exact reported session only; H190 stocks retain its stronger coverage checks."""
+    if source not in DATED_URLS:
+        raise ValueError('UNKNOWN_SOURCE')
+    observed = datetime.fromisoformat(observed_at)
+    if (observed.tzinfo is None or observed.astimezone(TZ).date().isoformat() != day
+            or observed.astimezone(TZ).time() < time(18,15)):
+        raise ValueError('INVALID_EOD_OBSERVATION')
+    if source != 'TAIEX':
+        from godpick_h190_market_archive import parse_daily, _verify, URLS
+        if URLS[source] != DATED_URLS[source]:
+            raise ValueError('DATED_SOURCE_CONTRACT_CHANGED')
+        payload = _verify(parse_daily(raw, source, day, observed_at=observed_at))
+        rows = [dict(code=r[0], date=day, open=r[1], high=r[2], low=r[3], close=r[4],
+                     volume_shares=r[5], turnover_twd=r[6], exchange=source)
+                for r in payload['rows'] if re.fullmatch(r'[1-9][0-9]{3}', r[0])]
+        skipped = payload['invalid_rows'] + len(payload['rows']) - len(rows)
+    else:
+        if not isinstance(raw, dict) or str(raw.get('stat','')).strip().lower() != 'ok':
+            raise ValueError('INDEX_REPORT_UNAVAILABLE')
+        fields = raw.get('fields')
+        required = ('日期','開盤指數','最高指數','最低指數','收盤指數')
+        if not isinstance(fields,list) or any(fields.count(k)!=1 for k in required):
+            raise ValueError('INDEX_FIELDS_UNPROVEN')
+        indices = [fields.index(k) for k in required]
+        rows=[]; seen=set()
+        for row in raw.get('data',[]):
+            if not isinstance(row,(list,tuple)) or len(row)<=max(indices):
+                raise ValueError('INDEX_ROW_INVALID')
+            d = _date(row[indices[0]])
+            if d[:7] != day[:7] or d > day or d in seen:
+                raise ValueError('INDEX_DATE_CONFLICT')
+            seen.add(d)
+            if d==day:
+                x=_index_row(dict(zip(required,[row[i] for i in indices])))
+                if x is None: raise ValueError('INDEX_OHLC_INVALID')
+                rows.append(x)
+        skipped=0
+        if len(rows)!=1: raise ValueError('INDEX_EXACT_DAY_MISSING')
+    if len(rows)<MIN_COUNTS[source]: raise ValueError('DATED_COVERAGE_INSUFFICIENT')
+    return {'source':source,'day':day,'rows':rows,'skipped':skipped,
+            'source_url':DATED_URLS[source], 'benchmark_kind':'TAIEX_PRICE_INDEX' if source=='TAIEX' else ''}
+
+
+def repair_partial_sources(fetched, *, now, http=None, timeout=8, clock=None):
+    """Only repair a partial/missing cohort, once per affected source.
+    Never replace future-dated input or convert all-stale days into a holiday.
+    The date is proved by the response itself, not the query parameter.
+    """
+    quality=resolve_freshness(fetched,now=now)
+    if quality['status'] not in ('PARTIAL_MARKET_DAY','INCOMPLETE_OFFICIAL_SOURCES'):
+        return fetched
+    if now.tzinfo is None: return fetched
+    now=now.astimezone(TZ); day=now.date().isoformat()
+    if now.time()<time(18,15) or now.weekday()>=5: return fetched
+    sources=dict(fetched.get('sources',{})); errors=dict(fetched.get('errors',{}))
+    if any(v.get('day','')>day for v in sources.values()): return fetched
+    initial={src:sources.get(src,{}).get('day','MISSING') for src in MARKET_URLS}
+    attempts={}
+    if http is None:
+        import requests
+        http=requests.Session()
+    for src,url in DATED_URLS.items():
+        if initial[src]==day and src not in errors: continue
+        params={'response':'json','date':day.replace('-','')}
+        if src=='TWSE': params['type']='ALLBUT0999'
+        elif src=='TPEX': params.update(date=day.replace('-','/'),type='EW')
+        else: params['date']=day[:7].replace('-','')+'01'
+        try:
+            resp=http.get(url,params=params,headers={'Accept':'application/json','User-Agent':'StockApp-H117-dated/1.0'},timeout=timeout,allow_redirects=False)
+            if resp.status_code!=200:
+                attempts[src]='HTTP_'+str(int(resp.status_code)); continue
+            observed=(clock or (lambda:datetime.now(TZ)))()
+            if observed.tzinfo is None or observed<now or observed.astimezone(TZ).date().isoformat()!=day:
+                attempts[src]='OBSERVATION_CLOCK_INVALID'; break
+            sources[src]=normalize_dated_official(src,resp.json(),day,observed_at=observed.isoformat())
+            errors.pop(src,None); attempts[src]='DATED_VERIFIED'
+        except Exception as exc:
+            # Only predefined categories: no URL, response body or exception text in receipt.
+            message=str(exc)
+            code=message if message in {'INDEX_REPORT_UNAVAILABLE','INDEX_FIELDS_UNPROVEN','INDEX_ROW_INVALID','INDEX_DATE_CONFLICT','INDEX_OHLC_INVALID','INDEX_EXACT_DAY_MISSING','DATED_COVERAGE_INSUFFICIENT','INVALID_EOD_OBSERVATION','DATED_SOURCE_CONTRACT_CHANGED'} else None
+            if code is None and isinstance(exc,ValueError):
+                if 'source trade date' in message: code='STOCK_DATE_UNPROVEN'
+                elif 'coverage insufficient' in message: code='STOCK_COVERAGE_INSUFFICIENT'
+                elif 'duplicate code' in message: code='STOCK_DUPLICATE_CODE'
+                elif 'full-market table' in message: code='STOCK_FIELDS_UNPROVEN'
+            attempts[src]='DATED_REJECTED_'+(code or type(exc).__name__)
+    return {'sources':sources,'errors':errors,'initial_days':initial,'dated_attempts':attempts}
+
+
 def resolve_freshness(fetched: Mapping[str,Any], *, now: datetime|None=None) -> dict[str,Any]:
     now = now or datetime.now(TZ)
     now = now.astimezone(TZ) if now.tzinfo else now.replace(tzinfo=TZ)
@@ -225,6 +327,8 @@ def persist_official_daily(root:Path, batch:Mapping[str,Any], *, collected_at:st
     for src in MARKET_URLS:
         data=batch[src]
         if data['day']!=require_day:raise ValueError('交易日不一致')
+        if data.get('source')!=src or not valid_source_url(src,data.get('source_url')):
+            raise ValueError('OFFICIAL_SOURCE_IDENTITY_INVALID')
         m=make_official_day_manifest(data,collected_at=collected_at)
         target=root/src/(require_day+'.json.gz')
         if target.exists():

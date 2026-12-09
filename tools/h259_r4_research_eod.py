@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from godpick_h117_official_market_closure import (
     TZ, MARKET_URLS, fetch_sources, resolve_freshness, persist_official_daily,
-    verify_manifest, MIN_COUNTS, VERSION,
+    verify_manifest, MIN_COUNTS, VERSION, valid_source_url, repair_partial_sources,
 )
 
 
@@ -38,7 +38,7 @@ def verified_existing(root: Path, day: str) -> dict:
                     item.get('status') != 'OFFICIAL_EOD_OBSERVED_NOT_ADJUSTED' or
                     when.tzinfo is None or when.astimezone(TZ).date().isoformat() != day or
                     when.astimezone(TZ).time() < time(15) or item.get('source') != name or
-                    item.get('date') != day or item.get('source_url') != MARKET_URLS[name] or
+                    item.get('date') != day or not valid_source_url(name,item.get('source_url')) or
                     not isinstance(rows, list) or len(rows) < MIN_COUNTS[name] or
                     item.get('row_count') != len(rows) or
                     (name == 'TAIEX' and (len(rows) != 1 or rows[0].get('code') != 'BENCHMARK')) or
@@ -73,7 +73,15 @@ def collect(root: Path, *, clock=None, fetch=fetch_sources, reuse_existing=False
         if observed.date() != now.date():
             result['status'] = 'COLLECTION_DAY_CHANGED'
             return result
+        if fetch is fetch_sources:
+            batch = repair_partial_sources(batch,now=observed,clock=clock,timeout=8)
+            observed = clock().astimezone(TZ)
+            if observed.date() != now.date():
+                result['status'] = 'COLLECTION_DAY_CHANGED'
+                return result
         quality = resolve_freshness(batch, now=observed)
+        result['initial_days']=batch.get('initial_days',{})
+        result['dated_attempts']=batch.get('dated_attempts',{})
         result['status'] = quality['status']
         result['sources'] = {name: {'day': item.get('day'), 'rows': len(item.get('rows', []))}
                              for name, item in batch.get('sources', {}).items() if name in MARKET_URLS}
@@ -84,7 +92,7 @@ def collect(root: Path, *, clock=None, fetch=fetch_sources, reuse_existing=False
         # transport is used. Do not publish a partial or duplicate day.
         for name, item in batch['sources'].items():
             rows = item['rows']
-            if (item.get('source') != name or item.get('source_url') != MARKET_URLS[name] or
+            if (item.get('source') != name or not valid_source_url(name,item.get('source_url')) or
                     len(rows) < MIN_COUNTS[name] or (name == 'TAIEX' and len(rows) != 1) or
                     any(r.get('date') != day or not r.get('code') for r in rows) or
                     len({r['code'] for r in rows}) != len(rows)):
@@ -104,7 +112,7 @@ def collect(root: Path, *, clock=None, fetch=fetch_sources, reuse_existing=False
             if (not verify_manifest(item) or when.tzinfo is None or
                     when.astimezone(TZ).date().isoformat() != day or when.astimezone(TZ).time() < time(15) or
                     item.get('source') != name or item.get('date') != day or
-                    item.get('source_url') != MARKET_URLS[name] or
+                    not valid_source_url(name,item.get('source_url')) or
                     item.get('rows') != batch['sources'][name]['rows']):
                 raise ValueError('EXACT_SOURCE_READBACK_FAILED')
         result['status'] = 'H117_LOCAL_VERIFIED_READY_TO_PUBLISH'

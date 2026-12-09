@@ -841,7 +841,15 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 # Only internal status identifiers; no token, path or arbitrary exception text.
                 import re
                 status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type")]
-                msg += "｜H258R12封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                msg += "｜H259-R7-H3封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                for key,label in (("source_days","行情日"),("initial_days","原來源日"),("dated_attempts","補證")):
+                    vals=seal.get(key,{})
+                    if isinstance(vals,dict):
+                        for src in ("TWSE","TPEX","TAIEX"):
+                            v=str(vals.get(src,""))
+                            if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}|MISSING|DATED_VERIFIED|HTTP_[1-5][0-9]{2}|OBSERVATION_CLOCK_INVALID|DATED_REJECTED_[A-Za-z0-9_]{1,60}",v):
+                                msg += "｜"+label+" "+src+" "+v
+
 
         return _report(
             ok, msg, details=result,

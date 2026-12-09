@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from godpick_h117_official_market_closure import (
-    TZ, fetch_sources, resolve_freshness, persist_official_daily,
+    TZ, fetch_sources, resolve_freshness, repair_partial_sources, persist_official_daily,
     export_verified_h116_csv, load_official_days,
 )
 
@@ -37,6 +37,12 @@ def main(argv=None):
     if now.hour<18 or now.hour==18 and now.minute<15:
         print(json.dumps({'status':'NOT_EOD_YET','time':now.isoformat()},ensure_ascii=False));return 0
     result=fetch_sources()
+    observed=datetime.now(TZ)
+    if observed.date()!=now.date(): return 2
+    result=repair_partial_sources(result,now=observed)
+    observed=datetime.now(TZ)
+    if observed.date()!=now.date(): return 2
+    now=observed
     quality=resolve_freshness(result,now=now)
     if quality['status']!='READY_FOR_IMMUTABLE_PUBLISH':
         print(json.dumps({'status':quality['status'],'errors':result['errors'],

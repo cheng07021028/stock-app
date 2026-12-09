@@ -98,12 +98,12 @@ def tdcc_delta(code,latest,prior,asof):
 
 def benchmark(root,expected):
     """H117 verified TAIEX price index only, never use an ETF or a market average."""
-    from godpick_h117_official_market_closure import verify_manifest,MARKET_URLS
+    from godpick_h117_official_market_closure import valid_source_url, verify_manifest,MARKET_URLS
     values=[]
     for d in expected[-21:]:
         try:
             with gzip.open(Path(root)/'data/h117/daily/TAIEX'/f'{d}.json.gz','rt',encoding='utf-8') as f: p=json.load(f)
-            if not verify_manifest(p) or p['source']!='TAIEX' or p['source_url']!=MARKET_URLS['TAIEX'] or p['date']!=d or p['row_count']!=1 or len(p['rows'])!=1: return None
+            if not verify_manifest(p) or p['source']!='TAIEX' or not valid_source_url('TAIEX',p['source_url']) or p['date']!=d or p['row_count']!=1 or len(p['rows'])!=1: return None
             r=p['rows'][0]; x=num(r.get('close'))
             if r.get('date')!=d or r.get('index_name')!='TAIEX_PRICE_INDEX' or x is None or x<=0:return None
             values.append(x)

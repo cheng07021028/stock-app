@@ -218,9 +218,17 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
             if job==REC:
                 seal=(result.get('details') or {}).get('h138_auto_seal') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(seal,dict) and seal:
+                    codes.append('H259-R7-H3')
                     for k in ('status','eod_status','remote_status','recovery_status','error_type'):
                         v=str(seal.get(k,'') or '')
                         if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)
+                    for key,label in (('source_days','行情日'),('initial_days','原來源日'),('dated_attempts','補證')):
+                        values=seal.get(key,{})
+                        if isinstance(values,dict):
+                            for src in ('TWSE','TPEX','TAIEX'):
+                                v=str(values.get(src,''))
+                                if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}|MISSING|DATED_VERIFIED|HTTP_[1-5][0-9]{2}|OBSERVATION_CLOCK_INVALID|DATED_REJECTED_[A-Za-z0-9_]{1,60}',v):
+                                    counts.append(label+' '+src+' '+v)
                     counts.append('封存已確認 '+str(int(seal.get('confirmed') is True)))
                     if seal.get('seal_required') is False:counts.append('本輪非盤後封存')
                     if seal.get('scan_ok') is True:counts.append('掃描已返回 1')
