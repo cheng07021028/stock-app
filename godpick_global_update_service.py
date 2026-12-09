@@ -900,15 +900,18 @@ def step_perf(base: Path, *, process_all: bool = False, max_records: int = 300, 
     return {"ok": ok or int(result.get("success", 0) or 0) > 0 or int(result.get("candidates", 0) or 0) == 0, "message": msg, "result": result}
 
 
-def step_feedback_profile(base: Path) -> dict[str, Any]:
+def step_feedback_profile(base: Path, *, records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """重建績效回饋快取，讓 7/14 不必每次重新解析 20MB 紀錄。"""
     with pushd(base):
         svc = importlib.import_module("godpick_performance_feedback")
         if hasattr(svc, "refresh_godpick_performance_profile"):
             profile, cache_result = svc.refresh_godpick_performance_profile(
-                "godpick_records.json", "godpick_performance_profile.json"
+                "godpick_records.json", "godpick_performance_profile.json",
+                **({"records": records} if records is not None else {})
             )
         else:
+            if records is not None:
+                raise RuntimeError("H259-R7 authority-aware feedback service missing")
             profile = svc.load_godpick_performance_profile("godpick_records.json")
             cache_result = (True, "已重建績效回饋摘要")
     quality = profile.get("data_quality", {}) if isinstance(profile, dict) else {}
@@ -922,26 +925,36 @@ def step_feedback_profile(base: Path) -> dict[str, Any]:
     return {
         "ok": bool(isinstance(profile, dict) and cache_ok),
         "available": available,
+        "cache_ok": cache_ok,
+        "sample_readiness": "AVAILABLE" if available else "NO_ELIGIBLE_SAMPLES",
+        "profile_reason": str(profile.get("message", "")) if isinstance(profile, dict) else "INVALID_PROFILE",
         "warning": bool(isinstance(profile, dict) and cache_ok and not available),
-        "message": f"績效回饋摘要完成：可信樣本 {sample} / 勝率 {win_rate:.1f}%｜{cache_result[1]}",
+        "message": f"績效回饋摘要完成：可信樣本 {sample} / 勝率 {f'{win_rate:.1f}%' if sample else '尚不可計算'}｜{cache_result[1]}",
         "profile_summary": {"可信樣本": sample, "勝率%": round(win_rate, 2), "資料品質": quality},
     }
 
 
-def step_learning_profile(base: Path) -> dict[str, Any]:
+def step_learning_profile(base: Path, *, records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """依最新推薦績效紀錄重建每日學習型AI經驗校準。"""
     with pushd(base):
         svc = importlib.import_module("godpick_learning_system")
-        state, messages = svc.refresh_learning_state_from_records(base_dir=base, persist_remote=True)
+        state, messages = svc.refresh_learning_state_from_records(base_dir=base, persist_remote=True,
+                    **({"records": records, "require_github": True} if records is not None else {}))
     profile = state.get("experience_profile", {}) if isinstance(state, dict) else {}
     samples = int(profile.get("eligible_samples", 0) or 0)
     msg_list=[str(x) for x in (messages or [])]
     joined="；".join(msg_list)
-    warning_tokens=("待同步","pending","僅本機","永久保存例外","遠端未確認","Hash確認")
-    warning=bool(isinstance(state, dict) and state and any(t.lower() in joined.lower() for t in warning_tokens))
+    # The learning service emits an exact save receipt. A generic substring
+    # such as Hash確認 is not proof of failure, and 待確認 must never pass.
+    confirmed = any(m.strip() == "學習狀態永久保存：成功" for m in msg_list)
+    pending = any(m.strip() == "學習狀態永久保存：待確認" or m.startswith("學習狀態永久保存例外：") for m in msg_list)
+    persistence = "VERIFIED" if confirmed and not pending else ("PENDING" if pending else "UNPROVEN")
+    warning=bool(isinstance(state, dict) and state and (persistence != "VERIFIED" or samples == 0))
     return {
         "ok": bool(isinstance(state, dict) and state),
         "warning": warning,
+        "persistence_status": persistence,
+        "sample_readiness": "AVAILABLE" if samples > 0 else "NO_ELIGIBLE_SAMPLES",
         "message": f"每日學習型AI經驗校準完成：可驗證樣本 {samples}｜" + joined,
         "learning_summary": {
             "可驗證樣本": samples,

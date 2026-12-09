@@ -309,13 +309,13 @@ def _tracking_return_series(df: pd.DataFrame) -> pd.Series:
     base.loc[actual_mask] = actual.loc[actual_mask]
     return pd.to_numeric(base, errors="coerce")
 
-def _load_feedback_records() -> list[dict[str, Any]]:
+def _load_feedback_records(formal_records: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """合併正式推薦紀錄與獨立校正研究樣本。
 
     同日同股若正式紀錄與研究樣本重複，優先保留正式紀錄；研究樣本只補充
     近門檻與市場漏選資料，不污染正式推薦績效。
     """
-    formal = _load_records_payload(DEFAULT_RECORD_PATH)
+    formal = _load_records_payload(DEFAULT_RECORD_PATH) if formal_records is None else list(formal_records)
     research = _load_records_payload(DEFAULT_CALIBRATION_PATH)
     merged: dict[str, dict[str, Any]] = {}
     for row in research + formal:
@@ -721,12 +721,12 @@ def _profile_source_signature(path: str | Path = DEFAULT_RECORD_PATH) -> str:
         return f"{p}|missing|{PERFORMANCE_FEEDBACK_VERSION}"
 
 
-def _write_profile_cache(profile: dict[str, Any], source_path: str | Path, cache_path: str | Path = DEFAULT_PROFILE_CACHE_PATH) -> tuple[bool, str]:
+def _write_profile_cache(profile: dict[str, Any], source_path: str | Path, cache_path: str | Path = DEFAULT_PROFILE_CACHE_PATH, *, source_signature: str | None = None) -> tuple[bool, str]:
     payload = {
         "version": PERFORMANCE_FEEDBACK_VERSION,
         "generated_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
         "source_path": str(source_path),
-        "source_signature": _profile_source_signature(source_path),
+        "source_signature": _profile_source_signature(source_path) if source_signature is None else source_signature,
         "profile": profile,
     }
     try:
@@ -743,10 +743,23 @@ def _write_profile_cache(profile: dict[str, Any], source_path: str | Path, cache
 def refresh_godpick_performance_profile(
     path: str | Path = DEFAULT_RECORD_PATH,
     cache_path: str | Path = DEFAULT_PROFILE_CACHE_PATH,
+    *, records: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], tuple[bool, str]]:
-    records = _load_feedback_records() if str(path) == DEFAULT_RECORD_PATH else _load_records_payload(path)
-    profile = build_godpick_performance_profile(records)
-    return profile, _write_profile_cache(profile, path, cache_path)
+    # H259-R7: scheduled consumers pass the already verified H241 authority.
+    # Preserve the independent calibration cohort and all existing sample gates.
+    if records is None:
+        source = _load_feedback_records() if str(path) == DEFAULT_RECORD_PATH else _load_records_payload(path)
+        return_profile = build_godpick_performance_profile(source)
+        return return_profile, _write_profile_cache(return_profile, path, cache_path)
+    formal = list(records)
+    signature = _profile_source_signature(path)
+    source = _load_feedback_records(formal) if str(path) == DEFAULT_RECORD_PATH else formal
+    profile = build_godpick_performance_profile(source)
+    # A mismatched local file is not allowed to authenticate this cache on
+    # future reads. The verified snapshot is still the only formal input.
+    if (_load_records_payload(path) != formal or _profile_source_signature(path) != signature):
+        signature = "H259_R7_AUTHORITY_SNAPSHOT_UNBOUND"
+    return profile, _write_profile_cache(profile, path, cache_path, source_signature=signature)
 
 
 def load_godpick_performance_profile(path: str | Path = DEFAULT_RECORD_PATH) -> dict[str, Any]:

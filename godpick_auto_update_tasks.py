@@ -672,15 +672,19 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         if cfg.get('h258r21_full_scope') is True:
             def run_step(fn):
                 try:
-                    v=fn(BASE_DIR)
+                    v=fn(BASE_DIR, records=rows)
                     return v if isinstance(v,dict) and 'ok' in v else {'ok':False,'error_type':'INVALID_RESULT'}
                 except Exception as exc:
                     return {'ok':False,'error_type':type(exc).__name__}
             a=run_step(step_feedback_profile);b=run_step(step_learning_profile)
         else:
-            a=step_feedback_profile(BASE_DIR); b=step_learning_profile(BASE_DIR)
-        ok=bool(a.get("ok",True) and b.get("ok",True))
-        warning=bool(ok and (a.get("warning") or b.get("warning") or not a.get("available", True)))
+            a=step_feedback_profile(BASE_DIR, records=rows); b=step_learning_profile(BASE_DIR, records=rows)
+        ok=bool(a.get("ok") is True and b.get("ok") is True)
+        trusted=int((a.get("profile_summary") or {}).get("可信樣本", 0) or 0)
+        eligible=int((b.get("learning_summary") or {}).get("可驗證樣本", 0) or 0)
+        persistence=b.get("persistence_status", "UNPROVEN")
+        sample_wait=bool(a.get("sample_readiness") == "NO_ELIGIBLE_SAMPLES" or b.get("sample_readiness") == "NO_ELIGIBLE_SAMPLES")
+        warning=bool(ok and (a.get("warning") or b.get("warning") or not a.get("available", False) or persistence != "VERIFIED" or sample_wait))
         aux=None
         if cfg.get('h258r21_full_scope') is True:
             try:
@@ -689,20 +693,25 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
             except Exception as exc:
                 aux={'ok':False,'error_type':type(exc).__name__}
             warning=bool(ok and (warning or not aux.get('ok')))
-        state_text = "完成（樣本/遠端仍有警示）" if warning else ("完成" if ok else "部分失敗")
+        state_text = ("已重建（等待合格樣本／尚未核實完整條件）" if sample_wait else "已重建（仍有待核項目）") if warning else ("完成" if ok else "部分失敗")
         aux_summary=''
         if aux is not None:
             aux_summary="｜H258R21新聞及H82/H89 "+("完成" if aux.get("ok") else "待核")
             for label,key in (("H83新聞","h83_news"),("H82學習","h82_adaptive_learning"),("H89學習","h89_selection_execution")):
                 aux_summary+='｜'+label+' '+('SUCCESS' if (aux.get('results') or {}).get(key) is True else 'PENDING')
         warning_reasons=[]
-        if not a.get("available", True): warning_reasons.append("可信績效樣本未達門檻")
-        if a.get("warning"): warning_reasons.append("績效回饋待核")
-        if b.get("warning"): warning_reasons.append("學習狀態／永久保存待核")
+        if not a.get("ok"): warning_reasons.append("績效回饋重建失敗")
+        elif not a.get("available", False): warning_reasons.append("尚無合格績效回饋樣本")
+        elif a.get("warning"): warning_reasons.append("績效回饋待核")
+        if not b.get("ok"): warning_reasons.append("學習狀態重建失敗")
+        elif eligible == 0: warning_reasons.append("尚無可驗證經驗樣本")
+        if persistence != "VERIFIED": warning_reasons.append("GitHub學習狀態永久保存待核")
+        if b.get("warning") and eligible > 0 and persistence == "VERIFIED": warning_reasons.append("學習狀態待核")
         if aux is not None and not aux.get("ok"): warning_reasons.append("輔助工作待核")
         return _report(
-            ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆" + aux_summary + ("｜原因："+"、".join(warning_reasons) if warning_reasons else ""),
-            details={"authority_count":len(rows),"authority_restored":restored,"authority_messages":authority_msgs[-20:],"feedback":a,"learning":b,"r21_auxiliary":aux},
+            ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆｜H259-R7 可信回饋 {trusted} 筆／經驗樣本 {eligible} 筆／GitHub保存 {persistence}" + aux_summary + ("｜原因："+"、".join(warning_reasons) if warning_reasons else ""),
+            details={"authority_count":len(rows),"authority_restored":restored,"authority_messages":authority_msgs[-20:],"feedback":a,"learning":b,"r21_auxiliary":aux,
+                     "h259r7_readiness":{"feedback_samples":trusted,"experience_samples":eligible,"sample_state":"WAITING_ELIGIBLE_SAMPLES" if sample_wait else "SAMPLES_AVAILABLE","persistence_status":persistence,"execution_ok":ok}},
             changed_files=["godpick_performance_profile.json","godpick_learning_state.json"], started=t0, warning=warning
         )
     except Exception as exc:

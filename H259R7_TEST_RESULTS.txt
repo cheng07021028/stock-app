@@ -1,0 +1,8 @@
+Targeted regression: 124 passed in 10.83s; exit 0.
+Initial targeted regression: 59 passed in 10.59s; exit 0 (overlapping tests, not additive).
+Release manifest: 176/176 SHA256 matched.
+Python compile: PASS for all changed Python files.
+Manual release guard: V191-H258-R30 manual release PASS.
+Expanded regression: first collection missing prior R28 test fixture; restored original test fixture from R28 ZIP for testing only. 604 collected. Execution timed out after 596 visible test outcomes (595 pass indicators, 1 failure); not a completed suite.
+Reproduced failure: tests/test_h258r39_source_receipts.py::test_esb_group_error_is_reported_without_positive_evidence expects ESB_FIELDS_UNPROVEN; current unchanged R41+ evidence parser returns ESB_AVERAGE_RANGE_UNPROVEN. Not altered in R7.
+No cloud deployment, no production data mutation, no official performance repair claim.

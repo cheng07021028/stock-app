@@ -16,6 +16,7 @@ REQUIRED=frozenset({
     'godpick_h258r13_direct.py','godpick_h250r5_manual.py',
     'godpick_h250r6_monitor.py','godpick_h258r21_full_scope.py',
     'godpick_auto_update_tasks.py','godpick_auto_scheduler.py',
+    'godpick_global_update_service.py','godpick_performance_feedback.py','godpick_learning_system.py',
     'pages/17_系統健康檢查.py','tools/restore_runtime_data_v191.py',
     '.github/workflows/godpick_manual_force_v191.yml',
     'godpick_h250r7_tracking.py','godpick_h250r10_recovery.py',

@@ -79,10 +79,13 @@ def safe_tracking_message(job,message):
     if job == 'macro_full' and str(message or '').startswith('H258R10_MACRO_BUDGET：'):
         return '大盤時間預算已達；部分未完成，保留既有資料'
     if job=='feedback_learning':
-        m=re.search(r'｜H258R21新聞及H82/H89 (完成|待核)',str(message or ''))
-        if not m:return ''
-        extra=re.findall(r'｜(H83新聞|H82學習|H89學習) (SUCCESS|PENDING)(?=｜|$)',str(message or ''))
-        return 'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
+        text=str(message or '')
+        core=re.search(r'｜H259-R7 可信回饋 (\d{1,7}) 筆／經驗樣本 (\d{1,7}) 筆／GitHub保存 (VERIFIED|PENDING|UNPROVEN)(?=｜|$)',text)
+        result=('H259-R7｜可信回饋 '+core[1]+' 筆／經驗樣本 '+core[2]+' 筆／GitHub保存 '+core[3]) if core else ''
+        m=re.search(r'｜H258R21新聞及H82/H89 (完成|待核)',text)
+        if not m:return result
+        extra=re.findall(r'｜(H83新聞|H82學習|H89學習) (SUCCESS|PENDING)(?=｜|$)',text)
+        return (result+'｜' if result else '')+'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
     if job not in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
         return ''
     text=str(message or '')

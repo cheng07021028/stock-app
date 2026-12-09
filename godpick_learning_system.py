@@ -1130,9 +1130,11 @@ def load_learning_state(*, base_dir: str | Path | None = None) -> dict[str, Any]
     return _load_json(root / LEARNING_STATE_FILE, {})
 
 
-def refresh_learning_state_from_records(*, base_dir: str | Path | None = None, persist_remote: bool = True) -> tuple[dict[str, Any], list[str]]:
+def refresh_learning_state_from_records(*, base_dir: str | Path | None = None, persist_remote: bool = True,
+                                        records: list[dict[str, Any]] | None = None,
+                                        require_github: bool = False) -> tuple[dict[str, Any], list[str]]:
     root = _root(base_dir)
-    profile = build_experience_profile(base_dir=root)
+    profile = build_experience_profile(records=records, base_dir=root)
     state = load_learning_state(base_dir=root)
     state.update({
         "version": LEARNING_SYSTEM_VERSION,
@@ -1146,10 +1148,14 @@ def refresh_learning_state_from_records(*, base_dir: str | Path | None = None, p
     if persist_remote:
         try:
             from godpick_persistence_service import save_named_json_permanent
-            report = save_named_json_permanent(LEARNING_STATE_FILE, state, firestore_doc="godpick_learning_state")
-            messages.append(f"學習狀態永久保存：{'成功' if getattr(report, 'permanent_ok', False) else '待確認'}")
+            report = save_named_json_permanent(LEARNING_STATE_FILE, state, firestore_doc="godpick_learning_state",
+                                               **({"require_remote": True} if require_github else {}))
+            confirmed = bool(getattr(report, "permanent_ok", False))
+            if require_github:
+                confirmed = bool(confirmed and getattr(report, "local_ok", False) and getattr(report, "github_ok", False))
+            messages.append(f"學習狀態永久保存：{'成功' if confirmed else '待確認'}")
         except Exception as exc:
-            messages.append(f"學習狀態永久保存例外：{exc}")
+            messages.append(f"學習狀態永久保存例外：{type(exc).__name__}" if require_github else f"學習狀態永久保存例外：{exc}")
     return state, messages
 
 
