@@ -36,7 +36,7 @@ def dispatch_scheduler_wakeup(
     wakeup_source = str(wakeup_source or "page17_auto_catchup").strip()[:80] or "page17_auto_catchup"
     manual_job = str(manual_job or "").strip()[:80]
     if not token:
-        return False, "未設定 GITHUB_TOKEN，無法由 Page17 自動補送 GitHub workflow_dispatch；Windows/GitHub 原排程仍會繼續喚醒。"
+        return False, "未取得有效 GITHUB_TOKEN，Page17 未送出 GitHub workflow_dispatch；Windows/GitHub 例行喚醒須另行核實。"
     if not owner or not repo:
         return False, "GitHub repository 設定不完整，Page17 未送出補跑喚醒。"
 
@@ -76,4 +76,50 @@ def dispatch_scheduler_wakeup(
         return False, f"Page17 自動補跑喚醒失敗：{type(exc).__name__}；遠端是否受理未知，請先查 Actions，勿直接重送。"
 
 
-__all__ = ["VERSION", "WORKFLOW_FILE", "dispatch_scheduler_wakeup"]
+def dispatch_with_preflight(*, dispatcher, st=None, manual=True,
+                            manual_job="", wakeup_source="page17_auto_catchup",
+                            receipt=None, secrets=None, environ=None, sleep=None):
+    """One credential preflight, one dispatch at most. No secret persistence."""
+    from godpick_h258r8_credentials import (resolve_token, resolve_token_for_probe,
+        inspect_secret_structure, diagnostic_message, setting)
+    if receipt is not None:
+        receipt.clear()
+    if not callable(dispatcher):
+        return False, "H259-R6｜中央派送服務未載入；未派工。"
+    args = dict(secrets=secrets, environ=environ, st=st)
+    if manual:
+        probe_args = dict(args)
+        if sleep is not None:
+            probe_args['sleep'] = sleep
+        auth = resolve_token_for_probe(**probe_args)
+    else:
+        auth = resolve_token(**args)
+    state = auth['state']
+    attempts = auth.get('read_attempts', 1)
+    meta = {'credential_state': state, 'read_attempts': attempts}
+    if receipt is not None:
+        receipt.update(meta)
+    prefix = f"H259-R6｜憑證 {state}｜讀取 {attempts} 次｜"
+    if not auth['token']:
+        structure = inspect_secret_structure(secrets=secrets, st=st)
+        if receipt is not None:
+            receipt['structure'] = structure
+        return False, prefix + diagnostic_message(state, structure) + "｜未派工，未建立佇列；例行喚醒須另行核實。"
+    local = {}
+    try:
+        ok, msg = dispatcher(token=auth['token'],
+            owner=setting('GITHUB_REPO_OWNER','cheng07021028',**args),
+            repo=setting('GITHUB_REPO_NAME','stock-app',**args),
+            branch=setting('GITHUB_CODE_BRANCH','main',**args),
+            manual_job=manual_job, wakeup_source=wakeup_source, receipt=local)
+    except Exception as exc:
+        # Exception bodies may contain credentials or request headers.
+        return False, prefix + f"派送回應未確認：{type(exc).__name__}；請先核對 Actions，不要直接重送。"
+    if receipt is not None:
+        for key in ('request_id','run_id','http_status'):
+            if key in local:
+                receipt[key] = local[key]
+    return bool(ok), prefix + str(msg).replace(auth['token'], '[REDACTED]')
+
+
+__all__ = ["VERSION", "WORKFLOW_FILE", "dispatch_scheduler_wakeup", "dispatch_with_preflight"]

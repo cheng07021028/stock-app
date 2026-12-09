@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 from godpick_h258r8_credentials import setting as _r8_setting
+from godpick_scheduler_wakeup_service import dispatch_with_preflight as _r6_dispatch_preflight
 
 try:
     from app_auth import require_login
@@ -726,12 +727,8 @@ if callable(load_auto_scheduler_settings):
                 st.error("H159 中央 Worker 派送服務未載入；未在 Streamlit 執行大型任務。")
                 return
             try:
-                _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
-                _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
-                _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
-                _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
-                _ok, _msg = dispatch_auto_scheduler_wakeup(
-                    token=_token, owner=_owner, repo=_repo, branch=_branch,
+                _ok, _msg = _r6_dispatch_preflight(
+                    dispatcher=dispatch_auto_scheduler_wakeup, st=st, manual=True,
                     wakeup_source=wake_source, manual_job=manual_job,
                 )
                 st.session_state["h159_worker_dispatch"] = {
@@ -746,7 +743,7 @@ if callable(load_auto_scheduler_settings):
                 else:
                     st.error(_msg)
             except Exception as _exc:
-                st.error(f"H159 Worker 派送失敗：{type(_exc).__name__}: {_exc}")
+                st.error(f"H159 Worker 派送失敗：{type(_exc).__name__}；請先核對 Actions，勿盲目重送。")
 
         _b1, _b2, _b3 = st.columns(3)
         if _b1.button("🧭 模擬目前到期項目（不執行）", use_container_width=True):
@@ -791,17 +788,9 @@ if callable(load_auto_scheduler_settings):
 
         def _dispatch_page17_autocatchup() -> tuple[bool, str]:
             """Send one external wake; never run heavy 07/08 work in Streamlit UI thread."""
-            try:
-                _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
-                _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
-                _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
-                _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
-            except Exception:
-                _token, _owner, _repo, _branch = "", "cheng07021028", "stock-app", "main"
-            if not callable(dispatch_auto_scheduler_wakeup):
-                return False, "H19 外部喚醒服務載入失敗；未在 Streamlit 內執行大型工作。"
-            return dispatch_auto_scheduler_wakeup(
-                token=_token, owner=_owner, repo=_repo, branch=_branch, wakeup_source="page17_auto_catchup"
+            return _r6_dispatch_preflight(
+                dispatcher=dispatch_auto_scheduler_wakeup, st=st, manual=False,
+                wakeup_source="page17_auto_catchup",
             )
 
         def _h19_fragment_decorator(func):
@@ -956,17 +945,8 @@ with st.sidebar:
         st.caption(f"中央回報：{_official_last_msg}")
 
     def _dispatch_h71_official_factor_worker() -> tuple[bool, str]:
-        try:
-            _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
-            _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
-            _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
-            _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
-        except Exception:
-            _token, _owner, _repo, _branch = "", "cheng07021028", "stock-app", "main"
-        if not callable(dispatch_auto_scheduler_wakeup):
-            return False, "中央 workflow_dispatch 服務載入失敗；H71 不會退回 Streamlit UI 執行大型官方因子更新。"
-        return dispatch_auto_scheduler_wakeup(
-            token=_token, owner=_owner, repo=_repo, branch=_branch,
+        return _r6_dispatch_preflight(
+            dispatcher=dispatch_auto_scheduler_wakeup, st=st, manual=True,
             wakeup_source="page17_h71_manual_official_factors", manual_job="official_factors",
         )
 
@@ -1046,12 +1026,8 @@ with st.sidebar:
             st.error("中央 worker 派送服務未載入；未進行資料更新或選股。")
             return
         try:
-            _token = str(_r8_setting("GITHUB_TOKEN", "", st=st) or "").strip()
-            _owner = str(_r8_setting("GITHUB_REPO_OWNER", "cheng07021028", st=st) or "cheng07021028").strip()
-            _repo = str(_r8_setting("GITHUB_REPO_NAME", "stock-app", st=st) or "stock-app").strip()
-            _branch = str(_r8_setting("GITHUB_CODE_BRANCH", "main", st=st) or "main").strip()
-            _ok, _msg = dispatch_auto_scheduler_wakeup(
-                token=_token, owner=_owner, repo=_repo, branch=_branch,
+            _ok, _msg = _r6_dispatch_preflight(
+                dispatcher=dispatch_auto_scheduler_wakeup, st=st, manual=True,
                 wakeup_source="page17_h156_" + _manual_job,
                 manual_job=_manual_job,
             )
@@ -1066,7 +1042,7 @@ with st.sidebar:
             else:
                 st.error(_msg)
         except Exception as _exc:
-            st.error(f"中央更新派送失敗；未開始選股：{type(_exc).__name__}: {_exc}")
+            st.error(f"中央更新派送回應未確認：{type(_exc).__name__}；請先核對 Actions。")
 
     _core_btn, _all_btn = st.columns(2)
     if _core_btn.button("🚀 完整更新01＋重新推薦（核心6項）", key="h156_page17_core_update", use_container_width=True, type="primary"):
