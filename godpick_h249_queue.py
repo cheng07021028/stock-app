@@ -103,7 +103,7 @@ class Store:
                 # Re-read and recompute on every retry; never reuse a stale SHA.
                 if _<3:time.sleep(min(2.0,0.35*(2**_))+random.uniform(0,0.15))
                 continue
-        raise GuardError('H249 concurrent change; retry next wake')
+        raise Conflict('H249 concurrent change; retry next wake')
     def terminal(self,identity):
         if not RUN_RE.fullmatch(str(identity)):return False
         rid,attempt=identity.split('.')
@@ -490,14 +490,35 @@ def journal_begin(store,path,identity,prior,*,force=False):
         rows.append({'owner':identity,'state':'STARTED','started_at':stamp()});return d,True
     return store.change(path,update)
 
+def _return_receipt_retry(call):
+    """H259-R7-H1: retry only the in-process return receipt, never the job.
+    Each attempt re-reads the exact blob via Store.change. Permanent/ownership
+    errors fail closed. A transport error can mean a PUT already committed.
+    """
+    for attempt in range(2):
+        try:
+            return call()
+        except GuardError as exc:
+            if attempt or not (isinstance(exc, Conflict) or str(exc).startswith('H249 transport ')):
+                raise
+            time.sleep(1.0 + random.uniform(0, 0.25))
+
+
 def journal_finish(store,path,identity,result):
+    # Keep the same event identity for every CAS/readback retry of this return.
+    # No cross-process recovery of a previously unknown result is permitted.
+    event=uuid.uuid4().hex
+    finished=stamp()
+    status='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
     def update(d):
         if not isinstance(d,dict) or d.get('version')!=VERSION or not d.get('attempts'):raise GuardError('H249 no journal start')
         last=d['attempts'][-1]
-        if last.get('owner')!=identity or last.get('state')!='STARTED':raise GuardError('H249 journal ownership lost')
-        status='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
-        last.update(state='RETURNED',status=status,finished_at=stamp());return d,True
-    return store.change(path,update)
+        if last.get('owner')!=identity:raise GuardError('H249 journal ownership lost')
+        if last.get('state')=='RETURNED' and last.get('return_event_id')==event and last.get('status')==status and last.get('finished_at')==finished:
+            return d,True
+        if last.get('state')!='STARTED':raise GuardError('H249 journal ownership lost')
+        last.update(state='RETURNED',status=status,finished_at=finished,return_event_id=event);return d,True
+    return _return_receipt_retry(lambda: store.change(path,update))
 
 def guarded_execute(job,slot,force,identity,status,invoke):
     # Local interactive/simulation use original path; GitHub central Worker only.
@@ -513,7 +534,9 @@ def guarded_execute(job,slot,force,identity,status,invoke):
     result=invoke() # Exceptions leave STARTED. No blind replay.
     try:
         journal_finish(store,path,identity,result)
-        if rid:note_job(store,rid,identity,job,'RETURNED',result=result)
+        if rid:
+            return_event=uuid.uuid4().hex
+            _return_receipt_retry(lambda: note_job(store,rid,identity,job,'RETURNED',result=result,event_id=return_event))
     except GuardError as exc:
         return {**result,'ok':False,'warning':False,'message':str(result.get('message',''))+'｜H249 執行後永久回執未確認；禁止盲目重跑：'+str(exc)}
     return result
