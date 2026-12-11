@@ -27,7 +27,7 @@ REQUIRED=frozenset({
     '.github/workflows/godpick_auto_scheduler_v191.yml',
     'pages/8_股神推薦紀錄.py','pages/7_股神推薦.py',
     'godpick_h258r26_quote_truth.py','godpick_h258r27_evidence.py','godpick_h258r28_actions.py','godpick_h138_unattended_bridge.py',
-    'godpick_h134_decision_vault.py','godpick_h135_signal_governance.py','godpick_h138_daily_brief.py',
+    'godpick_h97_audit_authority_guard.py','godpick_h134_decision_vault.py','godpick_h135_signal_governance.py','godpick_h138_daily_brief.py',
     'tools/h137_ops_audit.py','tools/h258r29_prepare.py',
     'godpick_h258r30_reconcile.py','godpick_h258r30_quote.py',
     'tools/h195_daily_command.py','.github/workflows/h195_daily_command.yml',

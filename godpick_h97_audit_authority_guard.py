@@ -187,6 +187,59 @@ def validate_core_for_scan(
     return True, "MATCH"
 
 
+
+# H259-R7-H4: current scan provenance must be established by the scanner,
+# not by the snapshot writer or by re-labeling an old saved compact core.
+def bind_candidate(frame, *, run_id, run_date, scan_signature):
+    signature = candidate_signature(frame)
+    if not all((_text(run_id), _text(run_date), _text(scan_signature), signature)):
+        return {}
+    return {"run_id": _text(run_id), "run_date": _text(run_date)[:10],
+            "scan_signature": _text(scan_signature), "candidate_signature": signature,
+            "candidate_count": len(frame)}
+
+
+def candidate_binding_matches(marker, frame, *, run_id, run_date, scan_signature):
+    expected = bind_candidate(frame, run_id=run_id, run_date=run_date,
+                              scan_signature=scan_signature)
+    return bool(expected and isinstance(marker, dict) and marker == expected)
+
+
+def resolve_current_core(existing, frame, *, marker, run_id, run_date,
+                         scan_signature, builder):
+    """Reuse or rebuild once, only from the proven current scanner output."""
+    if not candidate_binding_matches(marker, frame, run_id=run_id,
+                                     run_date=run_date, scan_signature=scan_signature):
+        return {}, "CANDIDATE_RUN_UNBOUND"
+    def check(core):
+        ok, why = validate_core_for_scan(core, frame, run_id=run_id, require_audit=True)
+        if ok and _text(core.get(META_KEY, {}).get("run_date")) != _text(run_date)[:10]:
+            return False, "CORE_RUN_DATE_MISMATCH"
+        return ok, why
+    ok, why = check(existing)
+    if ok:
+        return dict(existing), "REUSE_CURRENT_SCAN_MATCH"
+    try:
+        rebuilt = builder()
+        ok, reason = check(rebuilt)
+    except Exception as exc:
+        return {}, "CORE_BUILD_EXCEPTION:" + type(exc).__name__
+    if not ok:
+        return {}, "CORE_BUILD_REJECTED:" + reason.split(":", 1)[0]
+    return rebuilt, "REBUILT_CURRENT_SCAN:" + why.split(":", 1)[0]
+
+
+def compact_anchor_core(core):
+    """Keep original compact anchor tables plus the H97 proof and Audit.
+    Never synthesize missing fields for historical anchors.
+    """
+    keys = {"version", "source", "created_at", "actionable", "research", "health",
+            "audit", "waiting", META_KEY, "h97_version", "h97_run_id",
+            "h97_candidate_signature", "h97_audit_rows", "h97_audit_recovered",
+            "full_candidate_count", "model_input_count", "h145_final_candidate_input"}
+    return {k: v for k, v in (core or {}).items() if k in keys} if isinstance(core, dict) else {}
+
+
 def health_rows(core: dict[str, Any] | None, *, decision: str = "", reason: str = "") -> pd.DataFrame:
     meta = core.get(META_KEY, {}) if isinstance(core, dict) else {}
     if not isinstance(meta, dict):

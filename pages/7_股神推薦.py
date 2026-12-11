@@ -3611,23 +3611,30 @@ def _save_latest_recommendation_pack(rec_df: pd.DataFrame, category_strength_df:
     except Exception:
         pass
 
-    # H86: do NOT rebuild H79 across the whole 1k~2k universe after the progress
-    # bar already reached 100%.  That hidden second model pass was a major reason
-    # the browser remained on Stop after the scan said completed.  Reuse an
-    # existing compact block when available; otherwise build only from the top
-    # 240 research candidates.  Full-market truth already lives in candidate_df.
-    _h86_existing_core = st.session_state.get(_k(H85_H79_CORE_SESSION_KEY), {})
-    if isinstance(_h86_existing_core, dict) and _h86_existing_core.get("created_at"):
-        h85_h79_core_tables = dict(_h86_existing_core)
-    else:
-        _h86_h79_source = candidate_df
-        from godpick_h104_daily_discovery import select_discovery_input
-        _h86_h79_source = select_discovery_input(_h86_h79_source)
-        h85_h79_core_tables = _h85_build_h79_core_for_snapshot(_h86_h79_source, action_df)
-        if isinstance(h85_h79_core_tables, dict):
-            h85_h79_core_tables["source"] = "h86-bounded-save"
-            h85_h79_core_tables["full_candidate_count"] = int(len(candidate_df)) if isinstance(candidate_df, pd.DataFrame) else 0
-            h85_h79_core_tables["model_input_count"] = int(len(_h86_h79_source)) if isinstance(_h86_h79_source, pd.DataFrame) else 0
+    # H259-R7-H4: the headless synchronous path previously reused any core
+    # with created_at, even an old scan restored from the compact anchor.
+    # Validate the scanner-owned binding before a bounded same-run rebuild.
+    from godpick_h97_audit_authority_guard import resolve_current_core, compact_anchor_core
+    _h97_ctx = st.session_state.get(_k("recommend_execution_context_v191"), {}) or {}
+    _h97_run = _safe_str(_h97_ctx.get("run_id"))
+    _h97_day = _safe_str(_h97_ctx.get("run_date"))[:10]
+    h85_h79_core_tables, _h97_reason = resolve_current_core(
+        st.session_state.get(_k(H85_H79_CORE_SESSION_KEY), {}), candidate_df,
+        marker=st.session_state.get(_k("h259_candidate_run_binding")),
+        run_id=_h97_run, run_date=_h97_day,
+        scan_signature=st.session_state.get(_k("active_scan_signature_v181")),
+        builder=lambda: _h88_build_core_no_streamlit(
+            candidate_df, run_id=_h97_run, run_date=_h97_day,
+            authority_source="h259-r7h4-current-scan-core", sector_df=category_strength_df,
+            priority_final=action_df),
+    )
+    st.session_state[_k("h97_core_rebuild_reason")] = _h97_reason
+    if not h85_h79_core_tables:
+        # Do not merge an old actionable pool or replace the last valid snapshot.
+        st.session_state.pop(_k(H85_H79_CORE_SESSION_KEY), None)
+        st.session_state[_k("latest_recommendation_sync_msgs")] = [_h97_reason]
+        return False, ["H259-R7-H4 H97核心未核實：" + _h97_reason]
+    st.session_state[_k(H85_H79_CORE_SESSION_KEY)] = dict(h85_h79_core_tables)
 
     scan_report = st.session_state.get(_k("scan_quality_report"), {})
     if not isinstance(scan_report, dict):
@@ -3723,10 +3730,7 @@ def _save_latest_recommendation_pack(rec_df: pd.DataFrame, category_strength_df:
         "category_strength": payload.get("category_strength", []),
         "hot_pick": payload.get("hot_pick", []),
         "scan_quality": scan_report,
-        "h85_h79_core_tables": ({
-            k: v for k, v in (h85_h79_core_tables or {}).items()
-            if k in {"version", "source", "created_at", "actionable", "research", "health"}
-        }),
+        "h85_h79_core_tables": compact_anchor_core(h85_h79_core_tables),
         "candidate_count": len(candidate_records),
         "recommendation_count": len(recommendation_records),
         "full_snapshot_payload_hash": full_payload_hash,
@@ -11828,6 +11832,7 @@ def _build_recommend_df(
     reuse_finished_checkpoint: bool = False,
     market_context_bridge: dict[str, Any] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    st.session_state.pop(_k("h259_candidate_run_binding"), None)
     clean_categories = [_normalize_category(x) for x in selected_categories if _normalize_category(x) and x != "全部"]
     if not universe_items:
         _save_debug_scan_summary({})
@@ -12669,6 +12674,11 @@ def _build_recommend_df(
         except Exception as _h170_err:
             scan_report["h170_stage_error"]=type(_h170_err).__name__
         st.session_state[_k("scan_quality_report")] = dict(scan_report)
+        from godpick_h97_audit_authority_guard import bind_candidate
+        _h259_ctx = st.session_state.get(_k("recommend_execution_context_v191"), {}) or {}
+        st.session_state[_k("h259_candidate_run_binding")] = bind_candidate(
+            candidate_diagnosis_df, run_id=_h259_ctx.get("run_id"),
+            run_date=_h259_ctx.get("run_date"), scan_signature=scan_signature)
         debug_summary.update({
             "candidate_diagnosis_count": len(candidate_diagnosis_df),
             "action_candidate_count": len(final_df),
@@ -19244,6 +19254,13 @@ def _run_page07_automation_v191_h2(cfg: dict[str, Any] | None = None) -> dict[st
         if h83_preflight.get("research_only"):
             _sr = dict(st.session_state.get(_k("scan_quality_report"), {}) or {}); _sr["正式推薦可用"] = False; _sr["H83資料治理"] = h83_preflight.get("message", ""); st.session_state[_k("scan_quality_report")] = _sr
         candidate_df = st.session_state.get(_k("candidate_diagnosis_store"))
+        from godpick_h97_audit_authority_guard import candidate_binding_matches
+        if not candidate_binding_matches(
+            st.session_state.get(_k("h259_candidate_run_binding")), candidate_df,
+            run_id=execution_context["run_id"], run_date=execution_context["run_date"],
+            scan_signature=st.session_state.get(_k("active_scan_signature_v181"))):
+            return {"ok": False, "message": "H259-R7-H4 CANDIDATE_RUN_UNBOUND｜保留既有推薦，不以舊候選寫入本輪",
+                    "execution_context": execution_context, "execution_owner": "pages/7_股神推薦.py"}
         if rec_df is None or rec_df.empty:
             conditional_df = _conditional_reference_rows(candidate_df, max_rows=8) if isinstance(candidate_df, pd.DataFrame) else pd.DataFrame()
             if not conditional_df.empty:
@@ -19258,6 +19275,15 @@ def _run_page07_automation_v191_h2(cfg: dict[str, Any] | None = None) -> dict[st
                 rec_df = pd.DataFrame()
 
         save_ok = bool(_save_recommend_result_to_state(rec_df, category_strength_df, hot_pick_df))
+        # Do not record or train on a rejected current compact core. Other
+        # durability outcomes keep their existing independent handling.
+        _h97_valid, _h97_failure = validate_h97_core_for_scan(
+            st.session_state.get(_k(H85_H79_CORE_SESSION_KEY), {}), candidate_df,
+            run_id=execution_context["run_id"], require_audit=True)
+        if not _h97_valid:
+            return {"ok": False, "message": "H259-R7-H4 H97核心未核實｜" +
+                    _safe_str(st.session_state.get(_k("h97_core_rebuild_reason"))) + "｜" + _h97_failure,
+                    "execution_context": execution_context, "execution_owner": "pages/7_股神推薦.py"}
         source_df = st.session_state.get(_k("candidate_diagnosis_store"))
         if not isinstance(source_df, pd.DataFrame) or source_df.empty:
             source_df = rec_df

@@ -841,7 +841,13 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 # Only internal status identifiers; no token, path or arbitrary exception text.
                 import re
                 status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type")]
-                msg += "｜H259-R7-H3封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                msg += "｜H259-R7-H4封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                # H97 rejection category is useful; arbitrary exception text or
+                # prior run IDs must not leak into the scheduler message.
+                if seal.get("status") == "H97_CURRENT_CORE_REJECTED":
+                    why = str(seal.get("reason", "")).split(":", 1)[0]
+                    if why in {"CORE_EMPTY", "UNBOUND_LEGACY_CORE", "RUN_ID_MISMATCH", "CANDIDATE_SIGNATURE_MISMATCH", "AUDIT_EMPTY"}:
+                        msg += "｜H97原因 " + why
                 for key,label in (("source_days","行情日"),("initial_days","原來源日"),("dated_attempts","補證")):
                     vals=seal.get(key,{})
                     if isinstance(vals,dict):
@@ -851,6 +857,8 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                                 msg += "｜"+label+" "+src+" "+v
 
 
+        if ok and result["h138_auto_seal"].get("confirmed"):
+            msg += "｜H259-R7-H4 H138封存 REMOTE_CONFIRMED（非交易授權）"
         return _report(
             ok, msg, details=result,
             changed_files=list(result.get("changed_files") or [
