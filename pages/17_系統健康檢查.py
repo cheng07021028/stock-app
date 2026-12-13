@@ -266,6 +266,12 @@ if callable(load_auto_scheduler_settings):
             st.warning(str(_h166_problem))
         for _h166_advisory in (_h166_truth.get("advisories") or [])[:3]:
             st.info(str(_h166_advisory))
+        st.caption("H259-R8｜最近已核實自動封存：" + str(_h166_truth.get("last_scheduled_seal_day") or "尚無新版回執") + "｜買進資格與AI樣本獨立判斷")
+        _h259_gaps = _h166_truth.get("final_slot_gaps") or []
+        if _h259_gaps:
+            with st.expander("H259-R8｜最近完成交易日末次時段缺失診斷", expanded=False):
+                st.dataframe(pd.DataFrame(_h259_gaps).rename(columns={"job":"工作代碼","slot":"未見回執的時段（台灣）"}),use_container_width=True,hide_index=True)
+                st.caption("同日到期補跑保留原安全門檻；過日缺失不以今日掃描冒充昨日決策。")
         st.caption("績效證據：尚未依T+1/T+5/T+10樣本外策略、成本、基準指數及最大回撤完成認證；不提供虛構勝率。H126正式權威獨立判斷。")
         _h166_src = _h166_truth.get("super_ai") or {}
         if _h166_src:

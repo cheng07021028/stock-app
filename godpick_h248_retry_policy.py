@@ -79,6 +79,11 @@ def classify(job, result, *, status=None):
         return _out('PERMISSION')
     if _any(msg,('modulenotfounderror','importerror','indentationerror','syntaxerror','nameerror','找不到工作處理器','no module named','相依套件缺失')):
         return _out('CODE_ENV')
+    # R8: bounded next-wake continuation ONLY before a scheduled scan begins.
+    # Other 07 warnings, especially uncertain write/seal, retain no-rescan policy.
+    if (job=='godpick_recommendation' and status=='FAILED' and
+        msg.startswith('h259r8_pre_scan_eod_pending') and d.get('h259r8_pre_scan_eod_pending') is True and d.get('scan_invoked') is False):
+        return _out('CONTINUATION')
     # H258: only pre-calculation calendar failures are safe to retry, bounded by H248.
     if job in {'recommend_list_performance','recommend_list_n_day','recommend_list_hits'} and _any(msg,('h258_calendar_refresh_pending','h190_calendar_stale','h190_calendar_pending','h190_calendar_month_unfinalized','h190_today_calendar_not_confirmed')):
         return _out('TRANSIENT')

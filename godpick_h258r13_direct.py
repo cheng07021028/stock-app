@@ -170,7 +170,8 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
             try:emit(event)
             except Exception:pass
     progress({'event':'run_start','pending_jobs':plan,'total_jobs':len(plan),'force_all':True})
-    rows=[];states={};breaker=''
+    from godpick_h259_r8_completion import SAMPLE_ADVISORY, sample_wait_only, add_advisory
+    rows=[];states={};sample_waits=set();breaker=''
     for i,job in enumerate(plan,1):
         jc=cfg['jobs'][job];opts=copy.deepcopy(jc.get('options') or {})
         opts.update({'only_active':False} if job=='record_latest_price' else {'process_all':True,'stale_minutes':0} if job=='record_performance' else {'process_all':True} if job=='recommend_list_performance' else {})
@@ -198,8 +199,10 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                 if not isinstance(result,dict) or type(result.get('ok')) is not bool:result={'ok':False,'message':'R13 處理器未返回有效結果'}
             except Exception as exc:result={'ok':False,'message':'R13 handler exception '+type(exc).__name__}
             # Keep the recommendation advisory in the permanent result, not only UI.
+            if job=='feedback_learning' and sample_wait_only(result): sample_waits.add(job)
             if job==REC and result.get('ok') and any(v!='SUCCESS' for v in states.values()):
-                result={**result,'warning':True,'message':str(result.get('message') or '')+'｜非核心前置未全數通過'}
+                bad={k for k,v in states.items() if v!='SUCCESS'}
+                result=add_advisory(result,SAMPLE_ADVISORY if bad==sample_waits else '非核心前置未全數通過')
             result.setdefault('duration_seconds',round(time.monotonic()-t,3))
             print('H258-R16 handler returned '+job,flush=True)
             durable_job_event(store,rid,identity,job,'RETURNED',result=result)

@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
+from godpick_h259_r8_completion import saved_seal_day, final_slot_gaps
 
 VERSION = 'V191-H166-OPERATIONAL-READINESS'
 _TW = ZoneInfo('Asia/Taipei')
@@ -152,9 +153,25 @@ def evaluate_operational_readiness(settings: Mapping[str, Any] | None,
     rec = rec if isinstance(rec, Mapping) else {}
     result = str(rec.get('last_status') or '')
     last_ok = _as_date(rec.get('last_success_at'))
-    rec_fresh = result == 'SUCCESS' and bool(last_ok and last_ok >= refer)
+    sealed_day = saved_seal_day(rec.get('h259r8_last_scheduled_seal'))
+    # Legacy last_success remains visible but is not a new verified seal.
+    # A valid scheduled receipt is independent of optional batch warnings.
+    seal_fresh = sealed_day == refer.isoformat()
+    latest_attempt = rec.get('h259r8_last_scheduled_attempt') or {}
+    if not isinstance(latest_attempt, Mapping): latest_attempt = {}
+    legacy_fresh = not latest_attempt and not (rec.get('h248_diagnostic') or {}).get('force') and result == 'SUCCESS' and bool(last_ok and last_ok == refer)
+    rec_fresh = seal_fresh or legacy_fresh
     if not rec_fresh:
-        failures.append(f'07推薦未達最近完成交易日成功：{result or "尚無結果"}｜最近成功：{last_ok or "無"}')
+        failures.append(f'07推薦未達最近完成交易日成功：{result or "尚無結果"}｜最近成功：{sealed_day or last_ok or "無"}')
+    elif seal_fresh and latest_attempt.get('confirmed') is False and str(latest_attempt.get('slot') or '')[:10] == refer.isoformat():
+        failures.append('07已有本期成功封存，但較新的自動嘗試未核實；保留原封存日期，最新工作仍須查核。')
+    elif result != 'SUCCESS':
+        advisories.append('07當期正式封存已核實；最近工作仍有警示或失敗，請查實際回執。')
+    if legacy_fresh and not seal_fresh:
+        advisories.append('舊版SUCCESS紀錄尚無R8獨立封存回執，不等於新封存驗收。')
+    gaps = final_slot_gaps(settings,status,refer.isoformat(),(now or datetime.now(_TW)).astimezone(_TW))
+    if gaps:
+        advisories.append(f'最近完成交易日有 {len(gaps)} 項最終時段未見回執；核對中央Actions及Windows喚醒，不補造歷史封存。')
     # Pending means remote durability is not confirmed; never imply data loss.
     pending = records_state.get('github_pending') is True
     if pending:
@@ -166,7 +183,10 @@ def evaluate_operational_readiness(settings: Mapping[str, Any] | None,
         'scheduler_enabled': bool(settings.get('enabled')),
         'super_ai': evidence,
         'recommendation_status': result or 'UNKNOWN',
-        'last_recommendation_success': last_ok.isoformat() if last_ok else '',
+        'last_recommendation_success': sealed_day or (last_ok.isoformat() if last_ok else ''),
+        'last_scheduled_seal_day': sealed_day,
+        'scheduled_seal_current': seal_fresh,
+        'final_slot_gaps': gaps,
         'blockers': failures,
         'advisories': advisories,
         'h126_trade_authority': 'NOT_EVALUATED_HERE',

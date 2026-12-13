@@ -20,6 +20,8 @@ import socket
 import threading
 import time
 
+from godpick_h259_r8_completion import SAMPLE_ADVISORY, sample_wait_only, add_advisory, record_scheduled_seal
+
 VERSION = "godpick_auto_scheduler_v191_h250r14_h243_retry_receipt"
 # Compatibility lineage marker retained for H11 smoke/contracts: hotfix11_dual_wakeup
 BASE_DIR = Path(__file__).resolve().parent
@@ -619,6 +621,7 @@ def _recommendation_final_gate(global_cfg: dict[str, Any], status: dict[str, Any
     # After they have ACTUALLY attempted their final slot, their failure must
     # remain a visible warning rather than block Page07 forever.
     advisory: list[str] = []
+    sample_wait = False
     jobs_cfg = (global_cfg or {}).get("jobs") if isinstance((global_cfg or {}).get("jobs"), dict) else {}
     status_jobs = status.get("jobs") if isinstance(status.get("jobs"), dict) else {}
     for dep in order[:rec_index]:
@@ -646,7 +649,10 @@ def _recommendation_final_gate(global_cfg: dict[str, Any], status: dict[str, Any
         # Success/warning completion keys are authoritative only for this slot.
         if _already_done(status, key):
             if dep not in H155_REQUIRED_REFRESH_JOBS and last_status == "WARNING" and last_slot == latest_slot.strftime("%Y-%m-%d %H:%M"):
-                advisory.append(f"{label}(WARNING)")
+                if dep == "feedback_learning" and dep_state.get("h259r8_warning_kind") == "SAMPLE_WAIT_ONLY":
+                    sample_wait = True
+                else:
+                    advisory.append(f"{label}(WARNING)")
             continue
         # A fresh, attempted failure is not the same as never running.  Do not
         # let failed historical GitHub/Firestore sync permanently suppress a
@@ -663,8 +669,8 @@ def _recommendation_final_gate(global_cfg: dict[str, Any], status: dict[str, Any
     if waiting:
         return False, "H28最終推薦閘門等待：" + "、".join(waiting)
     if advisory:
-        return True, "H158研究前置非核心工作未完全成功，07僅能標記警示並保留交易授權規則：" + "、".join(advisory)
-    return True, ""
+        return True, "H158研究前置非核心工作未完全成功，07僅能標記警示並保留交易授權規則：" + "、".join(advisory) + ("｜" + SAMPLE_ADVISORY if sample_wait else "")
+    return True, SAMPLE_ADVISORY if sample_wait else ""
 
 
 def _pid_alive(pid: Any, owner_host: str = "") -> bool | None:
@@ -1141,7 +1147,9 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                             # performance/sync failures are warnings to the 07
                             # research run, not an infinite block. The FULL
                             # batch remains NOT all-success in its validation.
-                            _h158_advisory_warning = "H159全模組非核心工作未全數成功：" + _full_msg
+                            _bad = [r for r in executed if r.get("status") != "SUCCESS"]
+                            _sample_only = bool(_bad and all(r.get("job")=="feedback_learning" and r.get("status")=="WARNING" and sample_wait_only({"ok":True,"warning":True,"details":r.get("details")}) for r in _bad))
+                            _h158_advisory_warning = SAMPLE_ADVISORY if _sample_only else "H159全模組非核心工作未全數成功：" + _full_msg
                 elif _r5_manual:
                     # Never use earlier routine slot state as a manual dependency.
                     # Explicitly configured data dependencies still need evidence
@@ -1180,7 +1188,14 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                     from godpick_h258r9_execution import observe_job
                     def _r9_invoke():
                         with observe_job(job,lambda e:_emit_progress(progress_callback,e)):
-                            return _execute_one(job,job_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled})
+                            invoke_cfg = job_cfg
+                            if job == "godpick_recommendation" and not force_all_enabled and slot.strftime("%H:%M") >= "18:15":
+                                # Only the real scheduled EOD slot, not research scans
+                                # or manual force; bind preflight to the due date.
+                                invoke_cfg = {**job_cfg,"options":{**(job_cfg.get("options") or {}),"h259r8_eod_slot_day":slot.strftime("%Y-%m-%d")}}
+                            raw_result = _execute_one(job,invoke_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled})
+                            # Classify BEFORE H249 stores the return; UI and journal must agree.
+                            return add_advisory(raw_result, _h158_advisory_warning)
                     result=guarded_execute(job,slot,force_all_enabled,batch_id,status,_r9_invoke)
                 if not simulate and not _r6_not_invoked and not result.get('blocked') and result.get('duration_seconds') is None:
                     result['duration_seconds']=round(max(0,time.monotonic()-_r10_started),3)
@@ -1189,12 +1204,6 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                     try:note_not_invoked(_r6_store,_r6_request,batch_id,job,_r6_not_invoked)
                     except GuardError as exc:
                         result['message']=str(result.get('message') or '')+'｜H258-R6 未執行回執未確認：'+str(exc)
-                if _h158_advisory_warning and result.get("ok") and not simulate:
-                    result["warning"] = True
-                    result["message"] = str(result.get("message") or "") + "｜" + _h158_advisory_warning
-                    result.setdefault("details", {})
-                    if isinstance(result["details"], dict):
-                        result["details"]["h158_advisory_predecessors"] = _h158_advisory_warning
                 row={
                     "batch_id":batch_id,"batch_mode":manual_batch_mode or ("force_all" if force_all_enabled else "scheduled"),
                     "run_key":key,"job":job,"job_label":JOB_LABELS.get(job,job),"slot":slot.strftime("%Y-%m-%d %H:%M"),
@@ -1205,6 +1214,9 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                     _h1533_sync_breaker = job
                 js=status["jobs"].setdefault(job,{})
                 record_result(job,js,result,row,slot,force=force_all_enabled,simulate=simulate)
+                if not simulate and job == "feedback_learning":
+                    js["h259r8_warning_kind"] = "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE"
+                record_scheduled_seal(js,result,row,force=force_all_enabled,simulate=simulate)
                 if not simulate:
                     row["h248_diagnostic"]=dict(js.get("h248_diagnostic") or {})
                 executed.append(row); history.append({k:v for k,v in row.items() if k != "details"})

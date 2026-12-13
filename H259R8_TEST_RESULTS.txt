@@ -1,0 +1,23 @@
+Before final H166 refinement:
+........................................................................ [ 23%]
+........................................................................ [ 46%]
+........................................................................ [ 69%]
+........................................................................ [ 93%]
+.....................                                                    [100%]
+309 passed in 11.67s
+
+Final targeted tests:
+........................................                                 [100%]
+40 passed in 0.55s
+
+Final broad rerun timed out; not counted.
+Python AST parse: 8 production files PASS
+Manifest SHA256/Git blob: 183/183 PASS
+V191-H258-R30 manual release PASS
+R7-H4 unmodified baseline reproduced 3 pre-existing failures:
+============================
+FAILED tests/test_h158_scheduler_recovery.py::test_record_performance_requires_sync_remote_ack - assert ([])
+FAILED tests/test_h158_scheduler_recovery.py::test_record_performance_confirmed_success - assert (False)
+FAILED tests/test_h159_worker_truth_and_page10.py::test_page17_real_buttons_dispatch_to_worker_without_local_force - assert 'manual_job="full_refresh_and_recommend"' in '# -*- coding: utf-8 -*-\nfrom __future__ import annotations\nfrom godpick_h258r8_credentials import setting as _r8_se...ttings):\n        st.code(json.dumps(load_auto_scheduler_settings(), ensure_ascii=False, indent=2), language="json")\n'
+3 failed in 0.33s
+No cloud deployment.

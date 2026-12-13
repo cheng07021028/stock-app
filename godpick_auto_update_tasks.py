@@ -714,12 +714,15 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         if persistence != "VERIFIED": warning_reasons.append("GitHub學習狀態永久保存待核")
         if b.get("warning") and eligible > 0 and persistence == "VERIFIED": warning_reasons.append("學習狀態待核")
         if aux is not None and not aux.get("ok"): warning_reasons.append("輔助工作待核")
-        return _report(
+        result = _report(
             ok, f"AI績效回饋/每日學習重建 {state_text}｜權威紀錄 {len(rows)} 筆｜H259-R7 可信回饋 {trusted} 筆／經驗樣本 {eligible} 筆／GitHub保存 {persistence}" + aux_summary + ("｜原因："+"、".join(warning_reasons) if warning_reasons else ""),
             details={"authority_count":len(rows),"authority_restored":restored,"authority_messages":authority_msgs[-20:],"feedback":a,"learning":b,"r21_auxiliary":aux,
                      "h259r7_readiness":{"feedback_samples":trusted,"experience_samples":eligible,"sample_state":"WAITING_ELIGIBLE_SAMPLES" if sample_wait else "SAMPLES_AVAILABLE","persistence_status":persistence,"execution_ok":ok}},
             changed_files=["godpick_performance_profile.json","godpick_learning_state.json"], started=t0, warning=warning
         )
+        from godpick_h259_r8_completion import sample_wait_only
+        result["details"]["h259r7_readiness"]["warning_kind"] = "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE"
+        return result
     except Exception as exc:
         return _report(False,f"AI績效回饋/每日學習重建失敗：{type(exc).__name__}: {exc}",started=t0)
 
@@ -799,6 +802,22 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
     """
     t0=time.perf_counter(); cfg=cfg or {}
     try:
+        # R8: preflight official EOD before the scheduled final scan. A missing
+        # source can be retried on a later wake because no scan or record write
+        # has happened. Never replay a scan after an uncertain remote write.
+        slot_day=cfg.get("h259r8_eod_slot_day")
+        if slot_day:
+            from godpick_h138_unattended_bridge import verified_eod_with_recovery
+            clock=datetime.now(TZ)
+            if clock.date().isoformat()!=slot_day or clock.strftime("%H:%M")<"18:15" or clock.weekday()>=5:
+                return _report(False,"H259R8_PRE_SCAN_DATE_INVALID｜未執行推薦",started=t0)
+            eod=verified_eod_with_recovery(BASE_DIR,clock.date(),now=clock)
+            if eod.get("status")!="EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED":
+                import re
+                codes=[str(eod.get(k,"")) for k in ("status","missing","recovery_status")]
+                safe="/".join(v for v in codes if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                pending=eod.get("status") in ("EOD_NOT_VERIFIED","EOD_RECOVERY_PENDING") and "CLOCK_INVALID" not in safe
+                return _report(False,"H259R8_PRE_SCAN_EOD_PENDING｜"+safe+"｜未啟動選股或推薦紀錄寫入",details={"h259r8_pre_scan_eod_pending":pending,"scan_invoked":False,"eod_slot_day":slot_day},started=t0)
         authority_rows, authority_msgs, authority_restored = _ensure_records_authority_safe()
         if not authority_rows:
             return _report(
@@ -859,12 +878,19 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
 
         if ok and result["h138_auto_seal"].get("confirmed"):
             msg += "｜H259-R7-H4 H138封存 REMOTE_CONFIRMED（非交易授權）"
+        from godpick_h259_r8_completion import normal_empty_selection, sealed_decision
+        seal_verified = bool(sealed_decision(result))
+        if ok and result["h138_auto_seal"].get("confirmed") and not seal_verified:
+            msg += "｜H259-R8封存回執同輪綁定未核實；不得標記SUCCESS"
+        empty_verified = normal_empty_selection(result)
+        if empty_verified:
+            msg += "｜H259-R8 已核實空榜：推薦程序完成，沒有買進股票"
         return _report(
             ok, msg, details=result,
             changed_files=list(result.get("changed_files") or [
                 "godpick_latest_recommendations.json","godpick_latest_run_anchor.json","godpick_records.json",
                 "godpick_rotation_history.json","godpick_learning_state.json"
-            ]), started=t0, warning=bool(result.get("warning") or (ok and not result["h138_auto_seal"].get("confirmed")))
+            ]), started=t0, warning=bool((result.get("warning") and not empty_verified) or (ok and not seal_verified))
         )
     except Exception as exc:
         return _report(False,f"07股神推薦模組自動執行失敗：{type(exc).__name__}: {exc}",started=t0)
