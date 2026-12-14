@@ -57,6 +57,10 @@ def leaders(master,current,previous,m,d,prev):
     universe={c:r for c,r in master.items() if r['市場']==m}
     paired=set(universe)&set(current)&set(previous)
     missing=len(universe)-len(paired); candidates=[]; suspicious=0
+    # Keep the original denominator. Missing bars may be no-trade, listing changes,
+    # or source gaps; never infer a zero return or remove them to pass coverage.
+    missing_current=set(universe)-set(current);missing_previous=set(universe)-set(previous)
+    gap_detail={'當日缺價':sorted(missing_current),'前日缺價':sorted(missing_previous),'雙日皆缺':sorted(missing_current & missing_previous)}
     for c in paired:
         close,amt=current[c];base=previous[c][0];gain=(close/base-1)*100
         if abs(gain)>15: suspicious+=1;continue  # raw discontinuity; not proof of corporate action
@@ -65,7 +69,7 @@ def leaders(master,current,previous,m,d,prev):
     candidates.sort(key=lambda r:(-r['原始收盤漲幅%'],-r['成交額元'],r['股票代號']))
     result=candidates[:TOP]
     for i,r in enumerate(result,1):r['市場強勢順位']=i
-    return result,{'主檔一般股':len(universe),'雙日有價':len(paired),'缺雙日行情':missing,'雙日覆蓋率%':round(100*len(paired)/len(universe),2) if universe else None,'異常價格跳動排除':suspicious,'達研究條件':len(candidates),'展示':len(result)}
+    return result,{'主檔一般股':len(universe),'雙日有價':len(paired),'缺雙日行情':missing,'雙日覆蓋率%':round(100*len(paired)/len(universe),2) if universe else None,'異常價格跳動排除':suspicious,'達研究條件':len(candidates),'展示':len(result),'缺價代號':gap_detail}
 
 def build(root=ROOT,now=None):
     root=Path(root);now=perf.stamp(now or datetime.now(ar.TZ)); body={'version':VERSION,'asof':now.isoformat(),'day':'','previous_day':'','status':'DATA_PENDING','rows':[],'coverage':{},'errors':[],'prior_research':{},'trade_authority_changed':False,'basis':'原始收盤價變動；非除權息報酬。當前股票主檔；非歷史成分重建。'}

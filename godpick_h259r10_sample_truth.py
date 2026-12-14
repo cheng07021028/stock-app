@@ -84,11 +84,11 @@ def research_profile(rows, *, now=None):
     same market/code/day values cannot increase the sample count.
     H103 stored replay is reported separately, not independently revalidated.
     """
-    from godpick_h250r9_evidence import saved_nday, effective_identity
+    from godpick_h250r9_evidence import saved_nday, effective_identity, decode
     from godpick_h103_decision_integrity import VERSION as H103_VERSION
     now=now or datetime.now(TZ)
     ids=Counter(text(r.get('record_id')) for r in rows if isinstance(r,dict))
-    cohorts={n:defaultdict(set) for n in PERIODS}; proof_status={n:Counter() for n in PERIODS}; simulation=defaultdict(set); reasons=Counter(); dates=[]
+    cohorts={n:defaultdict(set) for n in PERIODS}; proof_status={n:Counter() for n in PERIODS}; simulation=defaultdict(set); shadow=defaultdict(set); reasons=Counter(); dates=[]
     for row in rows:
         if not isinstance(row,dict): reasons['INVALID_ROW']+=1;continue
         d=day(row.get('推薦日期'))
@@ -103,6 +103,10 @@ def research_profile(rows, *, now=None):
             except (ValueError,TypeError,KeyError,AttributeError,OverflowError):v=None
             if v is not None:
                 cohorts[n][(e[1],e[2],e[3])].add(v);proof_status[n]['SAVED_PROOF_VALID']+=1
+                if n==1:
+                    proof=decode(row.get('H250R7_N日原價證據'))
+                    entry=(proof.get('periods') or {}).get('1') or {}
+                    shadow[(e[1],e[2],e[3])].add((d.isoformat() if d else '',text(entry.get('target')),text(proof.get('observed_at')),v))
             else:
                 proof_status[n]['IDENTITY_PENDING' if not e else 'NO_SAVED_PROOF' if not text(row.get('H250R7_N日原價證據')) else 'PROOF_PENDING_OR_INVALID']+=1
         if text(row.get('H103績效版本'))==H103_VERSION:
@@ -116,4 +120,5 @@ def research_profile(rows, *, now=None):
         return {'samples':len(values),'conflicts':sum(len(v)!=1 for v in groups.values()),'mean_pct':round(sum(values)/len(values),3) if values else None,'positive_rate_pct':round(100*sum(v>0 for v in values)/len(values),2) if values else None}
     from godpick_h259r12_research_audit import day_cohorts
     day_study={'version':'H259-R12','scope':'DESCRIPTIVE_ONLY_NO_PRODUCTION_WEIGHT','official_raw_by_horizon':{str(n):day_cohorts(cohorts[n]) for n in PERIODS},'stored_h103_t1':day_cohorts(simulation)}
-    return {'independent_day_study':day_study,'version':VERSION,'scope':'RESEARCH_ONLY_NO_PRODUCTION_WEIGHT','raw_basis':'SAVED_OFFICIAL_RAW_PROOF_NOT_ADJUSTED_OR_EXECUTED','simulation_basis':'STORED_H103_REPLAY_NOT_BROKER_FILL_NOT_FRESHLY_REPLAYED','authority_input_count':len(rows),'first_record_day':min(dates) if dates else None,'last_record_day':max(dates) if dates else None,'official_raw_by_horizon':{str(n):{**stats(cohorts[n]),'proof_row_status':dict(proof_status[n])} for n in PERIODS},'stored_h103_t1':stats(simulation),'exclusions':dict(reasons)}
+    from godpick_h259r15_shadow_baseline import evaluate
+    return {'shadow_baseline':evaluate(shadow,now=now),'independent_day_study':day_study,'version':VERSION,'scope':'RESEARCH_ONLY_NO_PRODUCTION_WEIGHT','raw_basis':'SAVED_OFFICIAL_RAW_PROOF_NOT_ADJUSTED_OR_EXECUTED','simulation_basis':'STORED_H103_REPLAY_NOT_BROKER_FILL_NOT_FRESHLY_REPLAYED','authority_input_count':len(rows),'first_record_day':min(dates) if dates else None,'last_record_day':max(dates) if dates else None,'official_raw_by_horizon':{str(n):{**stats(cohorts[n]),'proof_row_status':dict(proof_status[n])} for n in PERIODS},'stored_h103_t1':stats(simulation),'exclusions':dict(reasons)}

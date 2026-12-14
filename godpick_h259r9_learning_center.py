@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R14'
+VERSION = 'H259-R15'
 LABELS = {
     'authority': '01｜核實 GitHub 權威推薦紀錄',
     'feedback': '02｜重建 AI 績效回饋',
@@ -218,7 +218,7 @@ def _diagnostic_table(st, rows):
 
 
 def render(st):
-    with st.expander('H259-R14｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
+    with st.expander('H259-R15｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
         st.caption('08 模組專用｜共用中央執行核心；不修改 17 排程紀錄，不觸發 07 推薦。完整範圍對應 R21 五項工作，例行排程仍依原設定。')
         st.warning('寫入前須確認 GitHub Actions 及其他模組更新已結束，並暫停會重疊的排程。此頁只有本機排程鎖，不能跨雲端互斥。回讀核實不需暫停。')
         confirmed = st.checkbox('我已確認無其他更新執行中，且暫停重疊的雲端排程', key='h259r9_maintenance')
@@ -271,6 +271,12 @@ def render(st):
             st.caption('按行情基準交易日分組；H103按模擬目標日分組。日均值等權，重複股票日不重計；不同週期不可相加。未做樣本外驗證，不調整權重。')
             studies = [(f'T+{n} 官方原價',v) for n,v in (study.get('official_raw_by_horizon') or {}).items()] + [('H103 回放',study.get('stored_h103_t1') or {})]
             _diagnostic_table(st,[{'研究口徑':name,'樣本數':v.get('samples'),'有效日期數':v.get('distinct_anchor_days'),'等權日均報酬%':v.get('equal_day_mean_pct'),'正報酬日比例%':v.get('positive_day_pct'),'最大單日樣本占比%':v.get('max_day_share_pct')} for name,v in studies])
+        shadow=research.get('shadow_baseline') or {}
+        if shadow:
+            st.markdown('**R15｜獨立選股影子基準模型（不調整正式權重）**')
+            st.caption(shadow.get('notice',''))
+            st.write({k:v for k,v in shadow.items() if k!='daily'})
+            if shadow.get('daily'):_diagnostic_table(st,shadow['daily'])
         if details.get('r14_steps'):
             st.markdown('**R14｜一鍵閉環逐項回執**')
             st.caption('使用10既有歷史權威引擎；不修改17時段紀錄、不啟動07；H206由GitHub工作流程更新。')
@@ -321,4 +327,4 @@ def render(st):
         st.caption('本頁各操作最新結果（本瀏覽工作階段；不是同一批次或排程回執）')
         _diagnostic_table(st, [{'工作':LABELS[k],'結果':status(v),'完成時間':v.get('finished_at'),'秒數':v.get('duration_seconds')} for k,v in results.items() if k in LABELS])
         if st.checkbox('顯示最近操作詳細回執', key='h259r9_show_detail'): st.json(last)
-        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R14_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
+        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R15_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')

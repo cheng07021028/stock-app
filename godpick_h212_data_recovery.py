@@ -69,9 +69,30 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                     if x.get('補證狀態')=='CROSS_REPORT_CANDIDATE':
                         k=x['市場']+':'+x['交易日'];corroboration[k]=max(at.isoformat(),corroboration.get(k,''))
     except (OSError,ValueError,TypeError,KeyError):pass
-    for row in sorted(before['day_queue'],key=lambda x:(not bool(corroboration.get(x['市場']+':'+x['交易日'])), -x['缺檔數'],x['市場'],x['交易日'])):
+    # R15: reserve priority inside the existing bounded queue for the latest
+    # paired-session H206 coverage deficit; no new worker or extra budget.
+    priority={};priority_error=None
+    try:
+        from godpick_h206_market_gap import build as market_build
+        from godpick_h258_calendar import latest_quote_status
+        pair=latest_quote_status(p,now)
+        if pair.get('paired_ready') is True:
+            market=market_build(root,now)
+            if market.get('day')==pair.get('latest') and market.get('previous_day'):
+                for m,v in market.get('coverage',{}).items():
+                    if m not in ar.URLS or v.get('雙日覆蓋率%') is None or v['雙日覆蓋率%']>=95:continue
+                    missing=v.get('缺價代號',{})
+                    for day,key in ((market['day'],'當日缺價'),(market['previous_day'],'前日缺價')):
+                        codes=missing.get(key,[])
+                        if codes:priority[(m,day)]={'市場':m,'交易日':day,'缺檔數':len(codes),'priority':'H206_LATEST_PAIR'}
+    except Exception as exc:priority_error=type(exc).__name__
+    queue={(x['市場'],x['交易日']):x for x in before['day_queue']}
+    queue.update(priority)
+    for row in sorted(queue.values(),key=lambda x:((x['市場'],x['交易日']) not in priority,not bool(corroboration.get(x['市場']+':'+x['交易日'])), -x['缺檔數'],x['市場'],x['交易日'])):
         m,d=row['市場'],row['交易日'];k=m+':'+d
-        if ar.supplemental_path(p,m,d).exists():continue
+        # Existing supplements remain immutable. R15 may append a verified
+        # chain for the latest H206 pair, subject to the same cooldown.
+        if ar.supplemental_path(p,m,d).exists() and (m,d) not in priority:continue
         prev=state.get(k,{})
         try:due=perf.stamp(prev['at'])+timedelta(days=7 if prev['status']=='NO_NEW_VALID_ROWS' else 1)<=now
         except (ValueError,KeyError,TypeError):due=True
@@ -92,7 +113,7 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                 fail[m]+=1;v={'status':'CONFLICT_OR_SOURCE_ERROR','added':0,'reason':str(e)[:180]}
             state[k]={**v,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tried.append({**x,**state[k]})
             wall.sleep(pause)
-    now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'trade_authority_changed':False}
+    now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'trade_authority_changed':False}
     ar._write(root/REL,ar._seal(out));return out
 
 

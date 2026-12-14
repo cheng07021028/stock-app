@@ -65,7 +65,7 @@ def test_page08_refresh_isolated(tmp_path,monkeypatch,ready):
     result=page.execute('archive_refresh',maintenance_confirmed=True)
     assert result['warning']==(not ready) and result['details']['archive_refresh']['remote_persistence']=='NOT_ATTEMPTED'
     auth.assert_not_called();full.assert_not_called();release.assert_called_once()
-    st=FakeStreamlit(result);page.render(st);assert st.download['file_name']=='H259R14_AI_Learning_Diag.json'
+    st=FakeStreamlit(result);page.render(st);assert st.download['file_name']=='H259R15_AI_Learning_Diag.json'
 
 @pytest.mark.parametrize('ready,expected',[(True,0),(False,2)])
 def test_cli_today_no_false_success(tmp_path,monkeypatch,ready,expected):

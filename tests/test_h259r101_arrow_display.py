@@ -57,7 +57,7 @@ def test_full_render_preserves_receipt_and_all_seven_tables():
     assert research['平均原價報酬%'].iloc[0]==0 and pd.isna(research['平均原價報酬%'].iloc[1])
     assert r==before
     assert json.loads(st.download['data'])['results']['full']==before
-    assert st.download['file_name']=='H259R14_AI_Learning_Diag.json'
+    assert st.download['file_name']=='H259R15_AI_Learning_Diag.json'
 
 
 def test_verify_render_preserves_unknown_and_false():

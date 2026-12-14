@@ -102,19 +102,34 @@ def current_audit(rows, root, *, now=None, archive=None):
 
 
 def market_review(root, *, now=None, latest=None):
-    """Consume existing H206 sealed snapshot only; never rebuild or infer formal misses.
-    If stale, do not present yesterday's comparison as today's research.
-    """
+    """Sealed H206 status with explicit reasons; never silently relax 95%."""
     from godpick_h206_market_gap import load
+    from math import isfinite
     now=now or datetime.now(TZ)
     try:b=load(root,now)
-    except Exception:return {'status':'SOURCE_PENDING'}
-    if not latest or not b or b.get('day')!=latest or b.get('status')!='MARKET_READY':
-        return {'status':'STALE_OR_PENDING','snapshot_day':b.get('day') if b else None,'expected_day':latest}
+    except Exception as exc:return {'status':'SOURCE_PENDING','expected_day':latest,'reasons':['LOAD_EXCEPTION'],'error_type':type(exc).__name__}
+    if not isinstance(b,dict):b={}
     coverage=b.get('coverage') or {}; prior=b.get('prior_research') or {}
-    if set(coverage)!= {'TWSE','TPEX'} or any(not isinstance(v,dict) or (v.get('雙日覆蓋率%') or 0)<95 for v in coverage.values()):
-        return {'status':'COVERAGE_PENDING','snapshot_day':latest}
+    if not isinstance(coverage,dict):coverage={}
+    out={'snapshot_day':b.get('day'),'expected_day':latest,'snapshot_status':b.get('status'),
+         'snapshot_asof':b.get('asof'),'previous_day':b.get('previous_day'),'coverage':coverage,
+         'errors':b.get('errors') or [],'reasons':[]}
+    reasons=out['reasons']
+    if not b:reasons.append('SNAPSHOT_MISSING_OR_INVALID')
+    if not latest:reasons.append('OFFICIAL_DAY_UNVERIFIED')
+    elif b.get('day')!=latest:reasons.append('SNAPSHOT_DAY_MISMATCH')
+    if b and b.get('status')!='MARKET_READY':reasons.append('SNAPSHOT_STATUS_NOT_READY')
+    if out['errors']:reasons.append('SNAPSHOT_SOURCE_ERRORS')
+    if set(coverage)!={'TWSE','TPEX'}:reasons.append('MARKET_COVERAGE_INCOMPLETE')
+    for m in ('TWSE','TPEX'):
+        v=coverage.get(m);x=v.get('雙日覆蓋率%') if isinstance(v,dict) else None
+        if not isinstance(x,(int,float)) or isinstance(x,bool) or not isfinite(x) or not 0<=x<=100:
+            reasons.append(m+'_COVERAGE_UNKNOWN')
+        elif x<95:reasons.append(m+'_COVERAGE_BELOW_95')
+    if not latest or not b or b.get('day')!=latest or b.get('status')!='MARKET_READY' or out['errors']:
+        return {**out,'status':'STALE_OR_PENDING'}
+    if reasons:return {**out,'status':'COVERAGE_PENDING'}
     summary=b.get('h251_summary') or {}
-    return {'status':'SEALED_RESEARCH_ONLY','snapshot_day':latest,'coverage':coverage,'prior_research':prior,
+    return {**out,'status':'SEALED_RESEARCH_ONLY','prior_research':prior,
             'h251_status':summary.get('status','NOT_AVAILABLE'),'h251_counts':summary.get('counts',{}),
             'notice':'前日研究封存與市場強勢股比較，非正式漏選；H251為同一H206封存的影子審查摘要，不調整正式權重。'}
