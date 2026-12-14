@@ -8,6 +8,7 @@ on:
       - 'godpick_h258_calendar.py'
       - 'tools/h190_market_archive.py'
       - 'godpick_h212_data_recovery.py'
+      - 'godpick_h259r16_gap_triage.py'
       - 'tools/h212_data_recovery.py'
       - 'tools/h250r10_gap_repair.py'
       - 'godpick_h213_quality_gate.py'
@@ -79,14 +80,16 @@ jobs:
         run: |
           git fetch --no-tags origin refs/heads/runtime-data
           python tools/h250r10_gap_repair.py --runtime-ref FETCH_HEAD --apply-local --budget 8
-      - name: H212 bounded individual gap recovery
-        id: repair
-        continue-on-error: true
-        run: python tools/h212_data_recovery.py repair --budget 8
+      # R16: collect independent monthly evidence before the existing
+      # full-market recheck, so fresh corroboration can be used in this run.
       - name: H213 bounded alternate official monthly evidence
         id: monthly
         continue-on-error: true
         run: python tools/h213_quality.py collect --budget 6
+      - name: H212 bounded individual gap recovery
+        id: repair
+        continue-on-error: true
+        run: python tools/h212_data_recovery.py repair --budget 8
       - name: Persist only H190 public archive and health
         if: always()
         shell: bash
