@@ -93,12 +93,31 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
     for r in g['stock_gaps']:
         for d in r['缺日期'].split('、'):
             if d:q[r['市場'],r['股票代號'],d[:7]].add(d)
+    # R16: use the existing monthly request budget to prioritize actual H206
+    # paired-session gaps, single missing day first; preserve other queue work.
+    targets={};priority_error=None
+    try:
+        from godpick_h206_market_gap import build as market_build
+        from godpick_h258_calendar import latest_quote_status
+        from godpick_h259r16_gap_triage import pair_targets
+        pair=latest_quote_status(root/'data/h190',now)
+        if pair.get('paired_ready') is True:
+            snapshot=market_build(root,now)
+            if snapshot.get('day')==pair.get('latest'):
+                targets=pair_targets(snapshot)
+                for k,v in targets.items():q[k].update(v['days'])
+    except Exception as exc:priority_error=type(exc).__name__
     # Reserve two thirds for TPEX initially, but never starve TWSE.
     queues={m:[] for m in URLS}
-    for k,ds in sorted(q.items(),key=lambda x:(-len(x[1]),x[0])):
+    for k,ds in sorted(q.items(),key=lambda x:(targets.get(x[0],{}).get('priority',3),-len(x[1]),x[0])):
         old=state.get(':'.join(k),{})
         try:
-            if perf.stamp(old['at'])+timedelta(days=1 if old['status']=='ERROR' else 7)>now:continue
+            at=perf.stamp(old['at'])
+            # A prior monthly observation cannot cover a later trading day.
+            # Only a new target day bypasses the 7-day evidence cooldown;
+            # keep the one-day source-error cooldown and existing budget.
+            new_day=old['status']=='EVIDENCE_ONLY' and any(d>at.date().isoformat() for d in targets.get(k,{}).get('days',()))
+            if at+timedelta(days=1 if old['status']=='ERROR' else 7)>now and not new_day:continue
         except (ValueError,KeyError,TypeError):pass
         queues[k[0]].append((k,ds))
     tries=[];fail=Counter();order=('TPEX','TWSE','TPEX');n=0
@@ -116,8 +135,8 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
                 out=root/REL/'monthly'/m/c/month/(obs.strftime('%Y%m%dT%H%M%S%f')+'.json.gz')
                 perf.immutable(out,body);v={'status':'EVIDENCE_ONLY','detail':detail,'conflicts':conflicts};fail[m]=0
             except Exception as e:v={'status':'ERROR','reason':str(e)[:160],'detail':[]};fail[m]+=1
-            state[k]={**v,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tries.append({'market':m,'code':c,'month':month,**state[k]});wall.sleep(pause)
-    result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'trade_authority_changed':False}
+            state[k]={**v,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tries.append({'market':m,'code':c,'month':month,'h206_pair_priority':(m,c,month) in targets,**state[k]});wall.sleep(pause)
+    result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'h206_priority_requests':sum(x['h206_pair_priority'] for x in tries),'h206_priority_targets':len(targets),'h206_priority_error':priority_error,'trade_authority_changed':False}
     ar._write(p,ar._seal(result));return result
 
 

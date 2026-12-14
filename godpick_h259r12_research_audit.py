@@ -114,6 +114,12 @@ def market_review(root, *, now=None, latest=None):
     out={'snapshot_day':b.get('day'),'expected_day':latest,'snapshot_status':b.get('status'),
          'snapshot_asof':b.get('asof'),'previous_day':b.get('previous_day'),'coverage':coverage,
          'errors':b.get('errors') or [],'reasons':[]}
+    if latest and b.get('day')==latest:
+        try:
+            from godpick_h259r16_gap_triage import audit
+            out['gap_triage']=audit(root,b,now)
+        except Exception as exc:
+            out['gap_triage']={'status':'AUDIT_PENDING','error_type':type(exc).__name__}
     reasons=out['reasons']
     if not b:reasons.append('SNAPSHOT_MISSING_OR_INVALID')
     if not latest:reasons.append('OFFICIAL_DAY_UNVERIFIED')
