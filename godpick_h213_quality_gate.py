@@ -113,11 +113,16 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
         old=state.get(':'.join(k),{})
         try:
             at=perf.stamp(old['at'])
-            # A prior monthly observation cannot cover a later trading day.
-            # Only a new target day bypasses the 7-day evidence cooldown;
-            # keep the one-day source-error cooldown and existing budget.
-            new_day=old['status']=='EVIDENCE_ONLY' and any(d>at.date().isoformat() for d in targets.get(k,{}).get('days',()))
-            if at+timedelta(days=1 if old['status']=='ERROR' else 7)>now and not new_day:continue
+            # R18: a monthly request made before the target close or for a
+            # different set of dates cannot stand in for current gap evidence.
+            # Record requested dates even for empty reports to avoid repeat loops.
+            days=set(targets.get(k,{}).get('days',()))
+            requested=old.get('requested_days')
+            new_day=old['status']=='EVIDENCE_ONLY' and any(
+                d>at.date().isoformat() or (d==at.date().isoformat() and at.time()<time(18,15))
+                or (isinstance(requested,list) and d not in requested) for d in days)
+            hours=2 if days and old['status']=='ERROR' else 24 if old['status']=='ERROR' else 168
+            if at+timedelta(hours=hours)>now and not new_day:continue
         except (ValueError,KeyError,TypeError):pass
         queues[k[0]].append((k,ds))
     tries=[];fail=Counter();order=('TPEX','TWSE','TPEX');n=0
@@ -135,7 +140,7 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
                 out=root/REL/'monthly'/m/c/month/(obs.strftime('%Y%m%dT%H%M%S%f')+'.json.gz')
                 perf.immutable(out,body);v={'status':'EVIDENCE_ONLY','detail':detail,'conflicts':conflicts};fail[m]=0
             except Exception as e:v={'status':'ERROR','reason':str(e)[:160],'detail':[]};fail[m]+=1
-            state[k]={**v,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tries.append({'market':m,'code':c,'month':month,'h206_pair_priority':(m,c,month) in targets,**state[k]});wall.sleep(pause)
+            state[k]={**v,'requested_days':sorted(ds),'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tries.append({'market':m,'code':c,'month':month,'h206_pair_priority':(m,c,month) in targets,**state[k]});wall.sleep(pause)
     result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'h206_priority_requests':sum(x['h206_pair_priority'] for x in tries),'h206_priority_targets':len(targets),'h206_priority_error':priority_error,'trade_authority_changed':False}
     ar._write(p,ar._seal(result));return result
 

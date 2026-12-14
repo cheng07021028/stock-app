@@ -88,15 +88,22 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
     except Exception as exc:priority_error=type(exc).__name__
     queue={(x['市場'],x['交易日']):x for x in before['day_queue']}
     queue.update(priority)
+    cooldown_skips=[]
     for row in sorted(queue.values(),key=lambda x:((x['市場'],x['交易日']) not in priority,not bool(corroboration.get(x['市場']+':'+x['交易日'])), -x['缺檔數'],x['市場'],x['交易日'])):
         m,d=row['市場'],row['交易日'];k=m+':'+d
         # Existing supplements remain immutable. R15 may append a verified
         # chain for the latest H206 pair, subject to the same cooldown.
         if ar.supplemental_path(p,m,d).exists() and (m,d) not in priority:continue
         prev=state.get(k,{})
-        try:due=perf.stamp(prev['at'])+timedelta(days=7 if prev['status']=='NO_NEW_VALID_ROWS' else 1)<=now
-        except (ValueError,KeyError,TypeError):due=True
+        # R18: the currently deficient H206 pair is time-sensitive. Allow a
+        # bounded recheck after six hours; retain seven days for historical
+        # no-new-row attempts and one day for source errors/other outcomes.
+        hours=6 if (m,d) in priority and prev.get('status')=='NO_NEW_VALID_ROWS' else 168 if prev.get('status')=='NO_NEW_VALID_ROWS' else 24
+        try:
+            at=perf.stamp(prev['at']); next_at=at+timedelta(hours=hours); due=next_at<=now
+        except (ValueError,KeyError,TypeError):due=True;next_at=None
         if due or (corroboration.get(k,'')>prev.get('at','') and prev.get('status')=='NO_NEW_VALID_ROWS'):qs[m].append(row)
+        elif (m,d) in priority:cooldown_skips.append({**row,'last_status':prev.get('status'),'next_retry_at':next_at.isoformat() if next_at else None,'cooldown_hours':hours})
     while n<budget and any(qs.values()):
         for m in ar.URLS:
             if n>=budget:break
@@ -113,7 +120,7 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                 fail[m]+=1;v={'status':'CONFLICT_OR_SOURCE_ERROR','added':0,'reason':str(e)[:180]}
             state[k]={**v,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tried.append({**x,**state[k]})
             wall.sleep(pause)
-    now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'trade_authority_changed':False}
+    now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'h206_cooldown_skips':cooldown_skips,'trade_authority_changed':False}
     ar._write(root/REL,ar._seal(out));return out
 
 
