@@ -477,18 +477,24 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
     error_taxonomy: dict[str, int] = {}
     total = 0
     stale_excluded=0
+    no_outcome=0
+    excluded_ineligible=0
+    invalid_rows=0
     from godpick_h258r22_reference_audit import excluded_from_learning
     for raw in rows:
         if not isinstance(raw, dict):
+            invalid_rows+=1
             continue
         if excluded_from_learning(raw):
             stale_excluded+=1;continue
         outcome = _outcome_value(raw)
         if outcome is None:
+            no_outcome+=1
             continue
         # 僅採可信績效；若欄位不存在，保留歷史相容性但權重較低。
         eligible_text = _safe_str(raw.get("是否納入可執行績效"))
         if eligible_text and eligible_text not in {"是", "True", "true", "1", "納入"}:
+            excluded_ineligible+=1
             continue
         route = _infer_route(raw)
         regime = _market_regime(raw)
@@ -522,6 +528,7 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
         "version": LEARNING_SYSTEM_VERSION,
         "built_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "eligible_samples": total,
+        "sample_diagnostics": {"total_records":len(rows), "invalid_rows":invalid_rows, "excluded_stale_reference":stale_excluded, "excluded_no_outcome":no_outcome, "excluded_ineligible":excluded_ineligible, "eligible_samples":total},
         "excluded_stale_reference":stale_excluded,
         "global_metrics": global_stats,
         "route_stats": {k: _stats(v) for k, v in groups.items()},

@@ -583,7 +583,7 @@ def build_godpick_performance_profile(records: list[dict[str, Any]] | pd.DataFra
     excluded=df.apply(excluded_from_learning,axis=1).astype(bool)
     total_records=len(df);stale_excluded=int(excluded.sum());df=df.loc[~excluded].copy()
     if df.empty:
-        empty=_empty_profile("舊參考價異常樣本已隔離");empty.setdefault("data_quality",{}).update(total_records=total_records,excluded_stale_reference=stale_excluded);return empty
+        empty=_empty_profile("舊參考價異常樣本已隔離");empty.setdefault("data_quality",{}).update(total_records=total_records,excluded_stale_reference=stale_excluded,excluded_no_return=0,excluded_ineligible=0,excluded_nonpositive_weight=0,trusted_records=0);return empty
     df["_feedback_return_pct"] = _tracking_return_series(df)
     df["_feedback_suspicious"] = _suspicious_horizon_mask(df)
     df["_feedback_business_age"] = _business_age_series(df)
@@ -595,14 +595,21 @@ def build_godpick_performance_profile(records: list[dict[str, Any]] | pd.DataFra
     for _c in ["股神決策分數", "起漲前兆分數", "追價風險分", "Entry進場買點分", "Risk風控安全分", "可操作分"]:
         if _c in df.columns:
             df[f"_{_c}_bucket"] = df[_c].map(lambda v, _p=_c: _numeric_score_bucket(v, prefix=f"{_p}："))
-    valid = df[
-        df["_feedback_return_pct"].notna()
-        & df["_feedback_weight_eligible"].fillna(False)
-        & pd.to_numeric(df["_feedback_weight"], errors="coerce").fillna(0.0).gt(0)
-    ].copy()
+    has_return = df["_feedback_return_pct"].notna()
+    eligible = df["_feedback_weight_eligible"].fillna(False)
+    positive_weight = pd.to_numeric(df["_feedback_weight"], errors="coerce").fillna(0.0).gt(0)
+    # Disjoint reasons from the actual production mask, including empty results.
+    diagnostics = {
+        "total_records": total_records, "excluded_stale_reference": stale_excluded,
+        "excluded_no_return": int((~has_return).sum()),
+        "excluded_ineligible": int((has_return & ~eligible).sum()),
+        "excluded_nonpositive_weight": int((has_return & eligible & ~positive_weight).sum()),
+        "trusted_records": int((has_return & eligible & positive_weight).sum()),
+    }
+    valid = df[has_return & eligible & positive_weight].copy()
     if valid.empty:
         empty = _empty_profile("股神推薦紀錄缺少可計算報酬欄位")
-        empty.setdefault("data_quality",{}).update(total_records=total_records,excluded_stale_reference=stale_excluded)
+        empty.setdefault("data_quality",{}).update(diagnostics)
         empty["near_threshold_shadow_diagnostics"] = near_threshold_shadow
         return empty
 
@@ -629,6 +636,7 @@ def build_godpick_performance_profile(records: list[dict[str, Any]] | pd.DataFra
         "message": "ok",
         "baseline": {k: round(v, 4) if isinstance(v, float) else v for k, v in baseline.items()},
         "data_quality": {
+            **diagnostics,
             "total_records": total_records,
             "excluded_stale_reference":stale_excluded,
             "trusted_records": int(len(valid)),

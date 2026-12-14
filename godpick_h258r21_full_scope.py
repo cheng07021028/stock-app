@@ -46,37 +46,48 @@ def auxiliary_settings(settings, *, refresh):
     return cfg
 
 
-def refresh_auxiliary(rows):
-    """Use one verified authority snapshot; each independent auxiliary returns
-    separately. Synchronous saves prevent a runner exit losing a queued write.
-    Existing H82/H89 sample criteria are unchanged.
-    """
+AUX_KEYS = ('h83_news', 'h82_adaptive_learning', 'h89_selection_execution')
+
+
+def refresh_auxiliary(rows, *, selected=None):
+    """Independent stages, same verified snapshot and original strict save gates."""
     from godpick_h258r9_execution import stage
-    results={}
-    stage('R21 h83_news')
-    try:
-        from godpick_h83_autofresh import refresh_news_cache
-        news=refresh_news_cache(force=True,strict_remote=True)
-        results['h83_news']=bool(news.get('ok'))
-    except Exception:
-        results['h83_news']=False
-    if not rows:
-        results.update(h82_adaptive_learning=False,h89_selection_execution=False)
-        return {'ok':False,'results':results}
-    from godpick_persistence_service import save_named_json_permanent
-    for key,module in (('h82_adaptive_learning','godpick_h82_adaptive_learning'),('h89_selection_execution','godpick_h89_selection_execution_core')):
+    import time
+    keys = tuple(AUX_KEYS if selected is None else selected)
+    if not keys or not set(keys).issubset(AUX_KEYS):
+        raise ValueError('invalid auxiliary selection')
+    results, details = {}, {}
+    for key in AUX_KEYS:
+        if key not in keys:
+            continue
+        started = time.perf_counter()
         stage('R21 '+key)
+        detail = {}
         try:
-            import importlib
-            svc=importlib.import_module(module)
-            if key=='h82_adaptive_learning':
-                state=svc.build_learning_state(rows,source_signature=svc.records_source_signature())
+            if key == 'h83_news':
+                from godpick_h83_autofresh import refresh_news_cache
+                news = refresh_news_cache(force=True, strict_remote=True)
+                results[key] = bool(news.get('ok'))
+                detail = {'message': news.get('message', ''), 'source_errors': news.get('source_errors', []), 'persistence': news.get('persistence', {})}
+            elif not rows:
+                results[key] = False
+                detail = {'reason': '權威未核實或無紀錄；未執行學習'}
             else:
-                state=svc.build_learning_state(rows)
-            if not isinstance(state,dict) or not state:raise ValueError('empty learning state')
-            doc=getattr(svc,'STATE_FIRESTORE_DOC',None) or getattr(svc,'STATE_DOC',None)
-            report=save_named_json_permanent(svc.STATE_FILE,state,firestore_doc=doc,require_remote=True)
-            results[key]=bool(report.local_ok and report.github_ok and report.permanent_ok)
-        except Exception:
-            results[key]=False
-    return {'ok':all(results.values()),'results':results}
+                import importlib
+                from godpick_persistence_service import save_named_json_permanent
+                module = 'godpick_h82_adaptive_learning' if key == 'h82_adaptive_learning' else 'godpick_h89_selection_execution_core'
+                svc = importlib.import_module(module)
+                state = svc.build_learning_state(rows, source_signature=svc.records_source_signature()) if key == 'h82_adaptive_learning' else svc.build_learning_state(rows)
+                if not isinstance(state, dict) or not state:
+                    raise ValueError('empty learning state')
+                doc = getattr(svc, 'STATE_FIRESTORE_DOC', None) or getattr(svc, 'STATE_DOC', None)
+                report = save_named_json_permanent(svc.STATE_FILE, state, firestore_doc=doc, require_remote=True)
+                results[key] = bool(report.local_ok and report.github_ok and report.permanent_ok)
+                detail = {'model': {k:state[k] for k in ('available','frozen','freeze_reasons','reason','clean_samples','data_quality','excluded_suspicious_proxy','excluded_stale_reference') if k in state},
+                          'persistence': {k:getattr(report,k,None) for k in ('local_ok','github_ok','permanent_ok','payload_hash')},
+                          'file':svc.STATE_FILE}
+        except Exception as exc:
+            results[key] = False
+            detail = {'error_type':type(exc).__name__}
+        details[key] = {**detail, 'duration_seconds':round(time.perf_counter()-started,3)}
+    return {'ok':all(results.values()), 'results':results, 'details':details}

@@ -958,6 +958,7 @@ def step_learning_profile(base: Path, *, records: list[dict[str, Any]] | None = 
         "message": f"每日學習型AI經驗校準完成：可驗證樣本 {samples}｜" + joined,
         "learning_summary": {
             "可驗證樣本": samples,
+            "樣本診斷": profile.get("sample_diagnostics", {}),
             "模型版本": state.get("model_version", "") if isinstance(state, dict) else "",
             "最後決策日": state.get("last_run_date", "") if isinstance(state, dict) else "",
         },

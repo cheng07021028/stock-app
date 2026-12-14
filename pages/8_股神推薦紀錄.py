@@ -6461,6 +6461,10 @@ def main():
         except Exception:
             pass
 
+    # H259-R9: independent Page08 diagnostics; do not disturb legacy controls.
+    from godpick_h259r9_learning_center import render as _render_h259r9_learning_center
+    _render_h259r9_learning_center(st)
+
     # V188：績效頁直接呈現「選股Alpha」與「真正觸發交易」兩套真相。
     if callable(_v188_load_t1_truth_summary):
         try:

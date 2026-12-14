@@ -350,11 +350,11 @@ def refresh_news_cache(
     }
     if strict_remote:
         if not unique:
-            return {"ok":False,"message":"R21新聞來源無有效資料；保留前次快取","cache":_read(NEWS_FILE,{})}
+            return {"ok":False,"message":"R21新聞來源無有效資料；保留前次快取","cache":_read(NEWS_FILE,{}),"source_errors":errors}
         from godpick_persistence_service import save_named_json_permanent
         report=save_named_json_permanent(NEWS_FILE,p,firestore_doc="godpick_h83_news_cache",require_remote=True)
         ok=bool(report.local_ok and report.github_ok and report.permanent_ok)
-        return {"ok":ok,"message":f"R21新聞更新 {len(unique)} 則；遠端{'已確認' if ok else '待確認'}","cache":p}
+        return {"ok":ok,"message":f"R21新聞更新 {len(unique)} 則；遠端{'已確認' if ok else '待確認'}","cache":p,"source_errors":errors,"persistence":{k:getattr(report,k,None) for k in ("local_ok","github_ok","permanent_ok","payload_hash")}}
     _persist(NEWS_FILE, p, "godpick_h83_news_cache")
     return {"ok": bool(unique), "message": f"H87新聞更新 {len(unique)} 則", "cache": p}
 
