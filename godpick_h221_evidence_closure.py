@@ -55,7 +55,15 @@ def collect(root=ROOT,*,http=None,now=None,sessions=None,min_rows=None):
         try:old=evidence(root,market)
         except Exception as exc:
             diag.update(status='ARCHIVE_ERROR',error=str(exc)[:240]);continue
+        # A saved date is not necessarily qualified. Do not silently replace
+        # immutable evidence: conflicting revisions require explicit review.
         missing=[d for d in days if d not in old]
+        diag['requested_sessions']=days.copy()
+        diag['existing_unqualified_days']=[d for d in days if d in old and not (
+            flow.aware_stamp(old[d]['first_observed_at'])<=now and len(old[d]['stocks'])>=limits[market]
+            and (market!='TPEX' or old[d].get('schema_map',{}).get('foreign') in own.TPEX_FIELDS['foreign'][:-1]))]
+        diag['historical_unavailable_days']=[d for d in missing if d!=days[-1]] if market=='TPEX' else []
+        diag['historical_unavailable_reason']='CURRENT_ONLY_ENDPOINT_NO_HISTORICAL_DATE' if diag['historical_unavailable_days'] else None
         targets=list(reversed(missing)) if market=='TWSE' else ([days[-1]] if days[-1] in missing else [])
         for day in targets:
             attempt={'day':day};diag['attempts'].append(attempt)
@@ -80,6 +88,7 @@ def collect(root=ROOT,*,http=None,now=None,sessions=None,min_rows=None):
             diag['verified_days']=[d for d in days if d in visible];diag['missing_days']=[d for d in days if d not in visible]
             diag['status']='VERIFIED_5' if not diag['missing_days'] else 'PENDING'
         except Exception as exc:diag.update(status='ARCHIVE_ERROR',error=str(exc)[:240])
+    health['diagnostic_version']='H259-R20'
     health['status']='VERIFIED_5_BOTH' if all(x['status']=='VERIFIED_5' for x in records) else 'EVIDENCE_PENDING'
     ar._write(root/'data/h221/health.json',ar._seal(health));return health
 
