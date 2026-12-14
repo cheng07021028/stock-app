@@ -1,6 +1,10 @@
 name: H221 official institutional evidence closure
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["H190 official full-market historical archive"]
+    types: [completed]
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -17,7 +21,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   collect:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,7 +37,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'requests>=2.31,<3' 'pandas==2.3.3' 'numpy>=1.26,<3'
+      - run: python -m pip install 'requests>=2.31,<3' 'pandas==2.3.3' 'numpy>=1.26,<3' lxml beautifulsoup4 html5lib
       - name: Capture official missing flow evidence
         id: collect
         run: python tools/h221_collect.py
@@ -47,3 +56,17 @@ jobs:
             git pull --rebase origin main
             git push origin HEAD:main
           fi
+      - name: R20 verify published institutional evidence and health
+        if: always() && hashFiles('data/h221/health.json') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git show FETCH_HEAD:data/h221/health.json | cmp - data/h221/health.json
+          git diff --exit-code FETCH_HEAD HEAD -- data/h123/twse_t86 data/h124/TPEX data/h221
+          python - <<'PY2'
+          from pathlib import Path
+          import godpick_h190_market_archive as ar
+          r=ar._read(Path('data/h221/health.json'))
+          print('R20_REMOTE_HEALTH_VERIFIED',r['status'],r.get('sessions'))
+          PY2
