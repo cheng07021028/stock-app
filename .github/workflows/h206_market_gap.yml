@@ -1,6 +1,10 @@
 name: H206 public market strength reconciliation
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["H190 official full-market historical archive"]
+    types: [completed]
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -26,7 +30,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   audit:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -38,7 +47,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'pandas==2.3.3' 'numpy>=1.26,<3' 'requests>=2.31,<3' 'openpyxl>=3.1.2,<4' lxml beautifulsoup4 html5lib
+      - name: R14 verify H190 published same-session archive
+        if: github.event_name == 'workflow_run'
+        run: python godpick_h259r14_closed_loop.py
       - run: python tools/h206_daily_review.py --out h206_output
+      - name: R14 verify same-session H206 before publication
+        if: github.event_name == 'workflow_run'
+        run: python godpick_h259r14_closed_loop.py --snapshot --health h206_output/health.json
       - name: Publish only public market report
         run: |
           set -euo pipefail
@@ -56,6 +71,14 @@ jobs:
           name: H206-review-${{ github.run_id }}
           path: h206_output/
           retention-days: 90
+      - name: R14 verify published same-session H206
+        if: github.event_name == 'workflow_run'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git show FETCH_HEAD:data/h206/latest.json.gz | cmp - data/h206/latest.json.gz
+          python godpick_h259r14_closed_loop.py --snapshot --health h206_output/health.json
       - name: Flag incomplete market archive
         run: python -c "import json,sys; sys.exit(0 if json.load(open('h206_output/health.json',encoding='utf-8'))['status']=='MARKET_READY' else 2)"
       - name: H208 recall acceptance
