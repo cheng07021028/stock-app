@@ -25,7 +25,7 @@ import re
 
 import pandas as pd
 
-LEARNING_SYSTEM_VERSION = "phase109_super_ai_experience_v183_20260811"
+LEARNING_SYSTEM_VERSION = "v191_h259r10_experience_sample_truth_20261214"
 MODEL_VERSION = "champion_phase109_super_ai_experience_v183"
 CHALLENGER_VERSION = "challenger_phase108_novelty_diversity_v1"
 LEARNING_STATE_FILE = "godpick_learning_state.json"
@@ -467,6 +467,8 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
         records = _load_json(_root(base_dir) / DEFAULT_RECORD_FILE, [])
     if isinstance(records, pd.DataFrame):
         rows = records.to_dict("records")
+    elif isinstance(records, dict):
+        rows = next((records[k] for k in ("records","items","data","rows") if isinstance(records.get(k),list)), [])
     else:
         rows = records if isinstance(records, list) else []
 
@@ -481,28 +483,37 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
     excluded_ineligible=0
     invalid_rows=0
     from godpick_h258r22_reference_audit import excluded_from_learning
+    from godpick_h259r10_sample_truth import outcome as resolve_outcome, research_profile
+    from collections import Counter
+    from godpick_h250r2_nday import text
+    ids = Counter(text(r.get('record_id')) for r in rows if isinstance(r, dict))
+    reason_counts = Counter(); accepted_sources = Counter(); accepted_horizons = Counter()
     for raw in rows:
         if not isinstance(raw, dict):
             invalid_rows+=1
             continue
         if excluded_from_learning(raw):
             stale_excluded+=1;continue
-        outcome = _outcome_value(raw)
+        rid = text(raw.get('record_id'))
+        if rid and ids[rid] > 1:
+            excluded_ineligible += 1; reason_counts['DUPLICATE_RECORD_ID'] += 1; continue
+        outcome, reason, horizon = resolve_outcome(raw, (3, 1), legacy=True)
+        reason_counts[reason] += 1
         if outcome is None:
-            no_outcome+=1
+            if reason in ('WEIGHT_EXCLUDED','NOT_EXECUTABLE','H103_SIMULATION_ONLY','FILL_RECEIPT_MISSING'):
+                excluded_ineligible += 1
+            else:
+                no_outcome += 1
             continue
-        # 僅採可信績效；若欄位不存在，保留歷史相容性但權重較低。
-        eligible_text = _safe_str(raw.get("是否納入可執行績效"))
-        if eligible_text and eligible_text not in {"是", "True", "true", "1", "納入"}:
-            excluded_ineligible+=1
-            continue
+        accepted_sources[reason] += 1
+        accepted_horizons[str(horizon) if horizon else 'realized'] += 1
         route = _infer_route(raw)
         regime = _market_regime(raw)
         groups.setdefault(route, []).append(outcome)
         regimes.setdefault(regime, []).append(outcome)
         all_outcomes.append(outcome)
         probability = _prediction_probability(raw)
-        if probability is not None:
+        if probability is not None and horizon == 1:
             actual = 1.0 if outcome > 0 else 0.0
             brier_values.append((probability - actual) ** 2)
         category = _error_category(raw, outcome)
@@ -528,8 +539,9 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
         "version": LEARNING_SYSTEM_VERSION,
         "built_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "eligible_samples": total,
-        "sample_diagnostics": {"total_records":len(rows), "invalid_rows":invalid_rows, "excluded_stale_reference":stale_excluded, "excluded_no_outcome":no_outcome, "excluded_ineligible":excluded_ineligible, "eligible_samples":total},
+        "sample_diagnostics": {"total_records":len(rows), "invalid_rows":invalid_rows, "excluded_stale_reference":stale_excluded, "excluded_no_outcome":no_outcome, "excluded_ineligible":excluded_ineligible, "eligible_samples":total, "reason_counts":dict(reason_counts), "accepted_sources":dict(accepted_sources), "accepted_horizons":dict(accepted_horizons)},
         "excluded_stale_reference":stale_excluded,
+        "research_profile": research_profile(rows),
         "global_metrics": global_stats,
         "route_stats": {k: _stats(v) for k, v in groups.items()},
         "regime_stats": {k: _stats(v) for k, v in regimes.items()},
@@ -1088,7 +1100,9 @@ def save_learning_run(
     _atomic_write(path, payload)
     messages = [f"本機不可變決策快照：{path_name}", f"候選 {len(payload['candidates'])}｜作戰名單 {len(payload['recommendations'])}"]
 
+    prior_state = load_learning_state(base_dir=root)
     state = {
+        **({"daily_experience_profile": prior_state["daily_experience_profile"]} if isinstance(prior_state, dict) and isinstance(prior_state.get("daily_experience_profile"), dict) else {}),
         "version": LEARNING_SYSTEM_VERSION,
         "model_version": MODEL_VERSION,
         "last_run_id": run_id,
@@ -1137,6 +1151,16 @@ def load_learning_state(*, base_dir: str | Path | None = None) -> dict[str, Any]
     return _load_json(root / LEARNING_STATE_FILE, {})
 
 
+def learning_display_state(state):
+    """Latest independent rebuild and last recommendation snapshot are different."""
+    state = state if isinstance(state, dict) else {}
+    for key, label in (("daily_experience_profile", "最近獨立學習重建"), ("experience_profile", "最近保存的經驗模型"), ("last_run_summary", "上次推薦快照（舊口徑）")):
+        p = state.get(key)
+        if isinstance(p, dict) and isinstance(p.get("eligible_samples"), int):
+            return p, label
+    return {}, "尚無學習模型"
+
+
 def refresh_learning_state_from_records(*, base_dir: str | Path | None = None, persist_remote: bool = True,
                                         records: list[dict[str, Any]] | None = None,
                                         require_github: bool = False) -> tuple[dict[str, Any], list[str]]:
@@ -1147,6 +1171,7 @@ def refresh_learning_state_from_records(*, base_dir: str | Path | None = None, p
         "version": LEARNING_SYSTEM_VERSION,
         "model_version": MODEL_VERSION,
         "experience_profile": profile,
+        "daily_experience_profile": profile,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
     state = _plain_json_value(state)

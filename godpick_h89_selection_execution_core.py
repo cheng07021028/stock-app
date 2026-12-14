@@ -24,7 +24,7 @@ import hashlib
 
 import pandas as pd
 
-VERSION = "v191_h89_selection_execution_dual_learning_20260922"
+VERSION = "v191_h259r10_h89_sample_truth_20261214"
 STATE_FILE = "godpick_h89_selection_execution_state.json"
 STATE_DOC = "godpick_h89_selection_execution_state"
 RECORDS_FILE = "godpick_records.json"
@@ -318,6 +318,10 @@ def _suspicious_proxy(row: dict[str, Any]) -> bool:
 
 
 def _horizon_return(row: dict[str, Any], horizon: int) -> float | None:
+    from godpick_h259r10_sample_truth import modern, outcome
+    if modern(row):
+        value, _, _ = outcome(row, (horizon,))
+        return value
     actual = _num(row.get("實際報酬%"), None)
     if (_bool(row.get("是否已實際買進")) or _bool(row.get("是否已買進"))) and actual is not None:
         return actual
@@ -329,6 +333,12 @@ def _horizon_return(row: dict[str, Any], horizon: int) -> float | None:
 
 
 def _triggered(row: dict[str, Any]) -> bool | None:
+    from godpick_h259r10_sample_truth import modern, actual_return, yes
+    if modern(row):
+        if actual_return(row) is not None:return True
+        if _text(row.get('H103績效版本')) or _text(row.get('H103決策快照')):return None
+        if yes(row.get('是否納入可執行績效')) and yes(row.get('執行價可成交驗證')) and _text(row.get('成交回報識別碼')):return True
+        return None
     keys = ["是否觸發進場", "是否達進場", "是否已實際買進", "是否已買進", "進場已觸發"]
     for k in keys:
         if k in row and _text(row.get(k)):

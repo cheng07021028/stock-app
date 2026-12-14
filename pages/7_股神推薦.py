@@ -19112,12 +19112,18 @@ def _render_phase105_learning_panel(candidate_df: pd.DataFrame | None = None) ->
             summary = build_learning_summary(candidate_df.head(120).copy())
         except Exception:
             pass
-    if not summary:
-        st.info("每日學習型AI尚未建立第一筆決策快照；完成一次重新推薦後會開始累積。")
+    try:
+        from godpick_learning_system import learning_display_state
+        current_profile, profile_label = learning_display_state(state)
+    except (ImportError, AttributeError):
+        current_profile, profile_label = summary, "上次推薦快照（舊口徑）"
+    if not summary and not current_profile:
+        st.info("每日學習型AI尚未建立模型或決策快照；請先至08執行學習重建。")
         return
     render_pro_section("每日學習型AI｜Champion / Challenger")
+    st.caption(profile_label + "｜" + str(current_profile.get("built_at", "時間未提供")) + "｜保存核實請以08／17回執為準；下方候選統計來自推薦快照或本頁候選摘要，非本次學習重建。")
     render_pro_kpi_row([
-        {"label": "學習樣本", "value": int(summary.get("eligible_samples", 0) or 0), "delta": "只採可驗證績效", "delta_class": "pro-kpi-delta-flat"},
+        {"label": "學習樣本", "value": current_profile.get("eligible_samples", "—"), "delta": profile_label, "delta_class": "pro-kpi-delta-flat"},
         {"label": "本輪候選", "value": int(summary.get("candidate_count", 0) or 0), "delta": "多路召回", "delta_class": "pro-kpi-delta-flat"},
         {"label": "AI正式候選", "value": int(summary.get("formal_ai", 0) or 0), "delta": "仍需正式風控", "delta_class": "pro-kpi-delta-flat"},
         {"label": "AI A-候選", "value": int(summary.get("a_minus_ai", 0) or 0), "delta": "條件確認", "delta_class": "pro-kpi-delta-flat"},
@@ -19127,8 +19133,8 @@ def _render_phase105_learning_panel(candidate_df: pd.DataFrame | None = None) ->
     route_counts = summary.get("route_counts", {}) if isinstance(summary, dict) else {}
     if route_counts:
         st.caption("本輪主要召回路徑：" + "｜".join(f"{k} {v}" for k, v in route_counts.items()))
-    metrics = summary.get("global_metrics", {}) if isinstance(summary, dict) else {}
-    if isinstance(metrics, dict) and metrics:
+    metrics = current_profile.get("global_metrics", {})
+    if isinstance(metrics, dict) and metrics and current_profile.get("eligible_samples", 0)>0:
         probability_samples = int(metrics.get("probability_samples", 0) or 0)
         brier = metrics.get("brier_score")
         metric_text = (
@@ -19141,10 +19147,15 @@ def _render_phase105_learning_panel(candidate_df: pd.DataFrame | None = None) ->
         else:
             metric_text += "｜Brier 將自本版推薦開始累積"
         st.caption(metric_text)
-    error_taxonomy = summary.get("error_taxonomy", {}) if isinstance(summary, dict) else {}
+    error_taxonomy = current_profile.get("error_taxonomy", {})
     if isinstance(error_taxonomy, dict) and error_taxonomy:
         top_errors = list(error_taxonomy.items())[:3]
         st.caption("歷史錯誤分類：" + "｜".join(f"{k} {v}" for k, v in top_errors))
+    research = current_profile.get("research_profile") or {}
+    if research:
+        st.caption("獨立研究樣本（非實際成交、不調正式權重）：" + "｜".join(f"{n}日原價 {v.get('samples',0)}" for n,v in (research.get("official_raw_by_horizon") or {}).items()) + f"｜H103保存回放 {research.get('stored_h103_t1',{}).get('samples',0)}")
+    if current_profile.get("eligible_samples") == 0:
+        st.warning("目前沒有合格經驗樣本，請至08查看原價研究、模擬回放及排除原因；不以0勝率替代未知績效。")
     st.caption("Champion 影響正式排序；Challenger 只做影子比較，未經足夠樣本驗證不會自動取代正式模型。")
     msgs = st.session_state.get(_k("learning_run_messages"), [])
     if msgs:

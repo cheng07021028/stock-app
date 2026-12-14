@@ -16,7 +16,7 @@ import math
 
 import pandas as pd
 
-PERFORMANCE_FEEDBACK_VERSION = "v191_h17_shadow_first_feedback_20260814"
+PERFORMANCE_FEEDBACK_VERSION = "v191_h259r10_sample_truth_feedback_20261214"
 DEFAULT_RECORD_PATH = "godpick_records.json"
 DEFAULT_CALIBRATION_PATH = "godpick_calibration_samples.json"
 DEFAULT_PROFILE_CACHE_PATH = "godpick_performance_profile.json"
@@ -307,6 +307,12 @@ def _tracking_return_series(df: pd.DataFrame) -> pd.Series:
         actual_mask = pd.Series([False] * len(df), index=df.index)
     actual_mask &= actual.between(-80.0, 200.0, inclusive="both")
     base.loc[actual_mask] = actual.loc[actual_mask]
+    from godpick_h259r10_sample_truth import modern, outcome
+    # Modern execution cannot fall back to candidate/legacy returns or H103 simulation.
+    for i, row in enumerate(df.to_dict('records')):
+        if modern(row):
+            value, _, _ = outcome(row, (20, 10, 5, 3, 1))
+            base.iloc[i] = value if value is not None else pd.NA
     return pd.to_numeric(base, errors="coerce")
 
 def _load_feedback_records(formal_records: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:

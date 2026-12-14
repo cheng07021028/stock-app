@@ -27,7 +27,7 @@ import os
 
 import pandas as pd
 
-VERSION = "v191_h89_h82_clean_sample_quality_core_20260922"
+VERSION = "v191_h259r10_h82_sample_truth_20261214"
 STATE_FILE = "godpick_adaptive_learning_state.json"
 STATE_FIRESTORE_DOC = "godpick_adaptive_learning_state"
 RECORDS_FILE = "godpick_records.json"
@@ -244,6 +244,10 @@ def _suspicious_proxy(row: dict[str, Any]) -> bool:
 
 
 def _tracking_return(row: dict[str, Any], horizon: int) -> tuple[float | None, str]:
+    from godpick_h259r10_sample_truth import modern, outcome
+    if modern(row):
+        value, reason, _ = outcome(row, (horizon,))
+        return value, reason
     # User's true transaction outcome has first priority.
     actual = _num(row.get("實際報酬%"), None)
     if (_bool(row.get("是否已實際買進")) or _bool(row.get("是否已買進"))) and actual is not None:

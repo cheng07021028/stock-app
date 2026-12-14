@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R9'
+VERSION = 'H259-R10'
 LABELS = {
     'authority': '01｜核實 GitHub 權威推薦紀錄',
     'feedback': '02｜重建 AI 績效回饋',
@@ -15,6 +15,7 @@ LABELS = {
     'h82_adaptive_learning': '05｜重建 H82 自適應學習',
     'h89_selection_execution': '06｜重建 H89 交易執行學習',
     'verify': '07｜核實 GitHub 永久保存',
+    'sample_audit': '08｜深入檢查樣本為何是0（不寫模型）',
     'full': '一鍵執行 AI 績效回饋＋每日學習重建（完整範圍）',
 }
 REMOTE_FILES = ('godpick_learning_state.json', 'godpick_h83_news_cache.json',
@@ -83,6 +84,12 @@ def execute(action, *, maintenance_confirmed=False):
                      'authority_messages':messages[-20:]}
         if not rows or proof.get('status')!='VERIFIED':
             return finish({'ok':False,'blocked':True,'message':'權威未核實或無紀錄；未執行模型寫入','details':authority})
+        if action == 'sample_audit':
+            from godpick_learning_system import build_experience_profile
+            profile = build_experience_profile(rows)
+            return finish({'ok':True,'warning':not bool(profile.get('eligible_samples')),
+                'message':'樣本鑑識完成（不重建、不寫模型；GitHub權威可能已依原流程修復本機）',
+                'details':{**authority, 'learning':{'learning_summary':{'可驗證樣本':profile.get('eligible_samples'), '樣本診斷':profile.get('sample_diagnostics',{}),'研究樣本分流':profile.get('research_profile',{})}}}})
         if action == 'authority':
             return finish({'ok':True,'message':'GitHub 推薦權威已核實','details':authority})
         if action in ('feedback','learning'):
@@ -121,7 +128,7 @@ def public_report(value):
 
 
 def render(st):
-    with st.expander('H259-R9｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
+    with st.expander('H259-R10｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
         st.caption('08 模組專用｜共用中央執行核心；不修改 17 排程紀錄，不觸發 07 推薦。完整範圍對應 R21 五項工作，例行排程仍依原設定。')
         st.warning('寫入前須確認 GitHub Actions 及其他模組更新已結束，並暫停會重疊的排程。此頁只有本機排程鎖，不能跨雲端互斥。回讀核實不需暫停。')
         confirmed = st.checkbox('我已確認無其他更新執行中，且暫停重疊的雲端排程', key='h259r9_maintenance')
@@ -157,12 +164,30 @@ def render(st):
             st.table([{'判定原因':label,'筆數':values[k]} for k,label in names.items() if k in values])
         if f: sample_table('績效回饋樣本（含獨立研究樣本）', (f.get('profile_summary') or {}).get('資料品質',{}))
         if l: sample_table('每日 AI 學習樣本', (l.get('learning_summary') or {}).get('樣本診斷',{}))
+        ls = l.get('learning_summary') or {}
+        diag = ls.get('樣本診斷') or {}; research = ls.get('研究樣本分流') or {}
+        if diag.get('reason_counts'):
+            reasons = {'DUPLICATE_RECORD_ID':'重複紀錄ID','PROJECTION_EXCLUDED':'推薦快照非歷史權威','WEIGHT_EXCLUDED':'明確禁止權重校正','NOT_EXECUTABLE':'未成交／不可執行','H103_SIMULATION_ONLY':'H103僅模擬','FILL_RECEIPT_MISSING':'缺成交回報識別碼或成交驗證','EXECUTION_HORIZON_PENDING':'成交後週期未成熟或缺值','EXECUTION_PROXY':'成交績效來源為代理','LEGACY_PROXY':'歷史代理績效隔離','LEGACY_HORIZON_PENDING':'歷史日期或績效未成熟','USER_RECORDED_REALIZED':'使用者登錄已實現報酬','RECEIPT_EXECUTION':'具成交回報的週期報酬','LEGACY_COMPATIBLE':'歷史相容樣本（非官方成交證明）'}
+            st.markdown('**樣本納入／排除的實際原因**')
+            st.table([{'原因':reasons.get(k,k),'筆數':v} for k,v in diag['reason_counts'].items()])
+        if research:
+            st.markdown('**獨立研究樣本｜不進入正式交易權重**')
+            st.caption(f"權威來源期間：{research.get('first_record_day') or '未知'} ～ {research.get('last_record_day') or '未知'}；各週期獨立，不可相加。原價證據為保存回執驗證，非重新查核完整行情；H103為保存回放，非券商成交。")
+            st.table([{'樣本口徑':f'官方原價 {n} 日','樣本數':v.get('samples'),'平均原價報酬%':v.get('mean_pct'),'正報酬率%':v.get('positive_rate_pct'),'衝突組數':v.get('conflicts'),'無保存證據':(v.get('proof_row_status') or {}).get('NO_SAVED_PROOF',0),'證據待核／無效':(v.get('proof_row_status') or {}).get('PROOF_PENDING_OR_INVALID',0),'身分待核':(v.get('proof_row_status') or {}).get('IDENTITY_PENDING',0)} for n,v in (research.get('official_raw_by_horizon') or {}).items()])
+            st.write({'H103 已保存非歧義回放':(research.get('stored_h103_t1') or {}).get('samples',0),'研究排除原因':research.get('exclusions',{})})
         if last.get('action')=='verify':
             st.table([{'檔案':k,'遠端 Hash 正確':v.get('remote_hash_verified'),'本機一致':v.get('local_matches_remote'),'遠端時間':v.get('remote_updated_at'),'判定':v.get('status')} for k,v in details.items() if isinstance(v,dict)])
         if aux:
             st.table([{'輔助工作':LABELS.get(k,k),'執行／保存':'SUCCESS' if v is True else 'PENDING'} for k,v in (aux.get('results') or {}).items()])
-            st.caption('輔助工作保存成功不等於模型具備足夠成熟樣本；請查看 available / frozen / reason。')
+            st.caption('輔助工作保存成功不等於模型具備足夠成熟樣本。')
+            models=[]
+            for k,v in (aux.get('details') or {}).items():
+                model=(v.get('model') or {}) if isinstance(v,dict) else {}
+                if model:
+                    n=model.get('clean_samples',(model.get('data_quality') or {}).get('mature_samples'))
+                    models.append({'模型':LABELS.get(k,k),'成熟樣本':n,'模型可用':model.get('available'),'凍結原因':model.get('freeze_reasons') or model.get('reason') or '—'})
+            if models:st.table(models)
         st.caption('本頁各操作最新結果（本瀏覽工作階段；不是同一批次或排程回執）')
         st.table([{'工作':LABELS[k],'結果':status(v),'完成時間':v.get('finished_at'),'秒數':v.get('duration_seconds')} for k,v in results.items() if k in LABELS])
         if st.checkbox('顯示最近操作詳細回執', key='h259r9_show_detail'): st.json(last)
-        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R9_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
+        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R10_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
