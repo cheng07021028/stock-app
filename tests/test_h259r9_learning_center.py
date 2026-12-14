@@ -63,3 +63,10 @@ def test_actual_sample_counts():
     q=f.build_godpick_performance_profile(rows)['data_quality']
     assert q['total_records']==sum(q[k] for k in ('excluded_stale_reference','excluded_no_return','excluded_ineligible','excluded_nonpositive_weight','trusted_records'))
     q=l.build_experience_profile(rows)['sample_diagnostics'];assert q['total_records']==sum(q[k] for k in ('invalid_rows','excluded_stale_reference','excluded_no_outcome','excluded_ineligible','eligible_samples'));assert q['eligible_samples']==0
+
+
+def test_r11_sample_audit_no_model_writes(deps):
+    r=c.execute('sample_audit',maintenance_confirmed=True)
+    assert r['ok'] is True and r['details']['evidence_audit']['input_count']==1
+    assert r['details']['evidence_audit']['rows'][0]['T+1']=='IDENTITY_PENDING'
+    deps.f.assert_not_called();deps.l.assert_not_called();deps.aux.assert_not_called();deps.full.assert_not_called();deps.release.assert_called_once()

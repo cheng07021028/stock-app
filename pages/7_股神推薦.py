@@ -19123,7 +19123,7 @@ def _render_phase105_learning_panel(candidate_df: pd.DataFrame | None = None) ->
     render_pro_section("每日學習型AI｜Champion / Challenger")
     st.caption(profile_label + "｜" + str(current_profile.get("built_at", "時間未提供")) + "｜保存核實請以08／17回執為準；下方候選統計來自推薦快照或本頁候選摘要，非本次學習重建。")
     render_pro_kpi_row([
-        {"label": "學習樣本", "value": current_profile.get("eligible_samples", "—"), "delta": profile_label, "delta_class": "pro-kpi-delta-flat"},
+        {"label": "交易／歷史經驗樣本", "value": current_profile.get("eligible_samples", "—"), "delta": profile_label, "delta_class": "pro-kpi-delta-flat"},
         {"label": "本輪候選", "value": int(summary.get("candidate_count", 0) or 0), "delta": "多路召回", "delta_class": "pro-kpi-delta-flat"},
         {"label": "AI正式候選", "value": int(summary.get("formal_ai", 0) or 0), "delta": "仍需正式風控", "delta_class": "pro-kpi-delta-flat"},
         {"label": "AI A-候選", "value": int(summary.get("a_minus_ai", 0) or 0), "delta": "條件確認", "delta_class": "pro-kpi-delta-flat"},
@@ -19153,6 +19153,13 @@ def _render_phase105_learning_panel(candidate_df: pd.DataFrame | None = None) ->
         st.caption("歷史錯誤分類：" + "｜".join(f"{k} {v}" for k, v in top_errors))
     research = current_profile.get("research_profile") or {}
     if research:
+        horizons = research.get("official_raw_by_horizon") or {}
+        replay = research.get("stored_h103_t1") or {}
+        render_pro_kpi_row([
+            {"label": "T+1 官方研究", "value": (horizons.get("1") or {}).get("samples", "—"), "delta": "原價證據／非成交", "delta_class": "pro-kpi-delta-flat"},
+            {"label": "T+3 官方研究", "value": (horizons.get("3") or {}).get("samples", "—"), "delta": "原價證據／非成交", "delta_class": "pro-kpi-delta-flat"},
+            {"label": "H103 回放研究", "value": replay.get("samples", "—"), "delta": "模擬／非成交", "delta_class": "pro-kpi-delta-flat"},
+        ])
         st.caption("獨立研究樣本（非實際成交、不調正式權重）：" + "｜".join(f"{n}日原價 {v.get('samples',0)}" for n,v in (research.get("official_raw_by_horizon") or {}).items()) + f"｜H103保存回放 {research.get('stored_h103_t1',{}).get('samples',0)}")
     if current_profile.get("eligible_samples") == 0:
         st.warning("目前沒有合格經驗樣本，請至08查看原價研究、模擬回放及排除原因；不以0勝率替代未知績效。")

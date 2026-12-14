@@ -57,7 +57,7 @@ def test_full_render_preserves_receipt_and_all_seven_tables():
     assert research['平均原價報酬%'].iloc[0]==0 and pd.isna(research['平均原價報酬%'].iloc[1])
     assert r==before
     assert json.loads(st.download['data'])['results']['full']==before
-    assert st.download['file_name']=='H259R101_AI_Learning_Diag.json'
+    assert st.download['file_name']=='H259R11_AI_Learning_Diag.json'
 
 
 def test_verify_render_preserves_unknown_and_false():
@@ -108,3 +108,11 @@ def test_real_arrow_roundtrip_if_available():
         assert table.num_rows==len(df)
     st=FakeStreamlit({'action':'verify','ok':True,'details':{'a':{'remote_hash_verified':False},'b':{'status':'PENDING'}}}); c.render(st)
     for df in st.tables: pa.Table.from_pandas(df,preserve_index=False)
+
+
+def test_r11_evidence_tables_safe():
+    r=full_receipt();r['details']['evidence_audit']={'publication_day_counts':{'2026-12-07':2},'row_status_by_horizon':{'1':{'SAVED_PROOF_VALID':1,'NO_SAVED_PROOF':1}},'rows':[{'序號':1,'股票代號':'2330','T+1':'SAVED_PROOF_VALID'},{'序號':2,'股票代號':'2317','T+1':'NO_SAVED_PROOF'}],'displayed_rows':2,'input_count':2}
+    st=FakeStreamlit(r);c.render(st)
+    assert len(st.tables)==10
+    assert list(next(x for x in st.tables if '股票代號' in x)['股票代號'])==['2330','2317']
+    assert json.loads(st.download['data'])['results']['full']==r

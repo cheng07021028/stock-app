@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R10.1'
+VERSION = 'H259-R11'
 LABELS = {
     'authority': '01｜核實 GitHub 權威推薦紀錄',
     'feedback': '02｜重建 AI 績效回饋',
@@ -89,9 +89,11 @@ def execute(action, *, maintenance_confirmed=False):
         if action == 'sample_audit':
             from godpick_learning_system import build_experience_profile
             profile = build_experience_profile(rows)
+            from godpick_h259r11_evidence_audit import audit
+            evidence_audit = audit(rows)
             return finish({'ok':True,'warning':not bool(profile.get('eligible_samples')),
                 'message':'樣本鑑識完成（不重建、不寫模型；GitHub權威可能已依原流程修復本機）',
-                'details':{**authority, 'learning':{'learning_summary':{'可驗證樣本':profile.get('eligible_samples'), '樣本診斷':profile.get('sample_diagnostics',{}),'研究樣本分流':profile.get('research_profile',{})}}}})
+                'details':{**authority, 'evidence_audit':evidence_audit, 'learning':{'learning_summary':{'可驗證樣本':profile.get('eligible_samples'), '樣本診斷':profile.get('sample_diagnostics',{}),'研究樣本分流':profile.get('research_profile',{})}}}})
         if action == 'authority':
             return finish({'ok':True,'message':'GitHub 推薦權威已核實','details':authority})
         if action in ('feedback','learning'):
@@ -193,7 +195,7 @@ def _diagnostic_table(st, rows):
 
 
 def render(st):
-    with st.expander('H259-R10.1｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
+    with st.expander('H259-R11｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
         st.caption('08 模組專用｜共用中央執行核心；不修改 17 排程紀錄，不觸發 07 推薦。完整範圍對應 R21 五項工作，例行排程仍依原設定。')
         st.warning('寫入前須確認 GitHub Actions 及其他模組更新已結束，並暫停會重疊的排程。此頁只有本機排程鎖，不能跨雲端互斥。回讀核實不需暫停。')
         confirmed = st.checkbox('我已確認無其他更新執行中，且暫停重疊的雲端排程', key='h259r9_maintenance')
@@ -221,7 +223,7 @@ def render(st):
         f=details.get('feedback') or {}; l=details.get('learning') or {}
         aux=details.get('r21_auxiliary') or (details if 'results' in details else {})
         cols=st.columns(4)
-        for col,label,value in zip(cols,('權威紀錄','可信回饋','可驗證經驗','學習 GitHub 保存'),(details.get('authority_count'),(f.get('profile_summary') or {}).get('可信樣本'),(l.get('learning_summary') or {}).get('可驗證樣本'),l.get('persistence_status'))):
+        for col,label,value in zip(cols,('權威紀錄','交易／歷史可信回饋','交易／歷史經驗','學習 GitHub 保存'),(details.get('authority_count'),(f.get('profile_summary') or {}).get('可信樣本'),(l.get('learning_summary') or {}).get('可驗證樣本'),l.get('persistence_status'))):
             col.metric(label,'—' if value is None else value)
         names = {'total_records':'輸入總筆數','invalid_rows':'無效紀錄','excluded_stale_reference':'舊參考價異常隔離','excluded_no_return':'沒有合格報酬','excluded_no_outcome':'沒有可驗證結果','excluded_ineligible':'不符合納入條件','excluded_nonpositive_weight':'權重不大於零','trusted_records':'可信回饋樣本','eligible_samples':'可驗證經驗樣本'}
         def sample_table(title, values):
@@ -240,6 +242,15 @@ def render(st):
             st.caption(f"權威來源期間：{research.get('first_record_day') or '未知'} ～ {research.get('last_record_day') or '未知'}；各週期獨立，不可相加。原價證據為保存回執驗證，非重新查核完整行情；H103為保存回放，非券商成交。")
             _diagnostic_table(st, [{'樣本口徑':f'官方原價 {n} 日','樣本數':v.get('samples'),'平均原價報酬%':v.get('mean_pct'),'正報酬率%':v.get('positive_rate_pct'),'衝突組數':v.get('conflicts'),'無保存證據':(v.get('proof_row_status') or {}).get('NO_SAVED_PROOF',0),'證據待核／無效':(v.get('proof_row_status') or {}).get('PROOF_PENDING_OR_INVALID',0),'身分待核':(v.get('proof_row_status') or {}).get('IDENTITY_PENDING',0)} for n,v in (research.get('official_raw_by_horizon') or {}).items()])
             st.write({'H103 已保存非歧義回放':(research.get('stored_h103_t1') or {}).get('samples',0),'研究排除原因':research.get('exclusions',{})})
+        evidence = details.get('evidence_audit') or {}
+        if evidence:
+            st.markdown('**R11｜逐筆證據缺口與推薦日覆蓋**')
+            st.caption(evidence.get('notice',''))
+            _diagnostic_table(st, [{'推薦日期':k,'權威筆數':v} for k,v in evidence.get('publication_day_counts',{}).items()])
+            _diagnostic_table(st, [{'週期':n,'狀態':k,'筆數':v} for n,counts in evidence.get('row_status_by_horizon',{}).items() for k,v in counts.items()])
+            st.caption(f"顯示 {evidence.get('displayed_rows',0)} / {evidence.get('input_count',0)} 筆；未顯示的紀錄仍納入上方統計。")
+            with st.expander('逐筆推薦與 N 日證據狀態',expanded=False):
+                _diagnostic_table(st,evidence.get('rows',[]))
         if last.get('action')=='verify':
             _diagnostic_table(st, [{'檔案':k,'遠端 Hash 正確':v.get('remote_hash_verified'),'本機一致':v.get('local_matches_remote'),'遠端時間':v.get('remote_updated_at'),'判定':v.get('status')} for k,v in details.items() if isinstance(v,dict)])
         if aux:
@@ -255,4 +266,4 @@ def render(st):
         st.caption('本頁各操作最新結果（本瀏覽工作階段；不是同一批次或排程回執）')
         _diagnostic_table(st, [{'工作':LABELS[k],'結果':status(v),'完成時間':v.get('finished_at'),'秒數':v.get('duration_seconds')} for k,v in results.items() if k in LABELS])
         if st.checkbox('顯示最近操作詳細回執', key='h259r9_show_detail'): st.json(last)
-        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R101_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
+        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R11_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
