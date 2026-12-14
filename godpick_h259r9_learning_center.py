@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R13'
+VERSION = 'H259-R14'
 LABELS = {
     'authority': '01｜核實 GitHub 權威推薦紀錄',
     'feedback': '02｜重建 AI 績效回饋',
@@ -20,6 +20,7 @@ LABELS = {
     'sample_audit': '08｜深入檢查樣本為何是0（不寫模型）',
     'current_audit': '09｜即時到期與官方證據核對（唯讀）',
     'archive_refresh': '10｜更新官方交易日曆及雙市場行情（本機）',
+    'closed_loop': '11｜一鍵官方核實＋三項績效回補＋AI學習（依現行統計週期）',
     'full': '一鍵執行 AI 績效回饋＋每日學習重建（完整範圍）',
 }
 REMOTE_FILES = ('godpick_learning_state.json', 'godpick_h83_news_cache.json',
@@ -82,6 +83,9 @@ def execute(action, *, maintenance_confirmed=False):
             return finish({'ok':True,'warning':not ready,
                 'message':'官方日曆與上市櫃封存'+('本機已核實' if ready else '尚待核實')+'；不寫模型、不補推薦績效、不宣稱遠端已保存。',
                 'details':{'archive_refresh':{'before':before,'after':result,'scope':'LOCAL_PUBLIC_ARCHIVE_ONLY','remote_persistence':'NOT_ATTEMPTED'}}})
+        if action == 'closed_loop':
+            from godpick_h259r14_closed_loop import run_local
+            return finish(run_local(BASE_DIR))
         if action == 'full':
             # Exact central full-scope adapter; never forge Page17 completion keys.
             return finish(task_feedback_learning({'h258r21_full_scope':True}))
@@ -214,7 +218,7 @@ def _diagnostic_table(st, rows):
 
 
 def render(st):
-    with st.expander('H259-R13｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
+    with st.expander('H259-R14｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
         st.caption('08 模組專用｜共用中央執行核心；不修改 17 排程紀錄，不觸發 07 推薦。完整範圍對應 R21 五項工作，例行排程仍依原設定。')
         st.warning('寫入前須確認 GitHub Actions 及其他模組更新已結束，並暫停會重疊的排程。此頁只有本機排程鎖，不能跨雲端互斥。回讀核實不需暫停。')
         confirmed = st.checkbox('我已確認無其他更新執行中，且暫停重疊的雲端排程', key='h259r9_maintenance')
@@ -267,6 +271,13 @@ def render(st):
             st.caption('按行情基準交易日分組；H103按模擬目標日分組。日均值等權，重複股票日不重計；不同週期不可相加。未做樣本外驗證，不調整權重。')
             studies = [(f'T+{n} 官方原價',v) for n,v in (study.get('official_raw_by_horizon') or {}).items()] + [('H103 回放',study.get('stored_h103_t1') or {})]
             _diagnostic_table(st,[{'研究口徑':name,'樣本數':v.get('samples'),'有效日期數':v.get('distinct_anchor_days'),'等權日均報酬%':v.get('equal_day_mean_pct'),'正報酬日比例%':v.get('positive_day_pct'),'最大單日樣本占比%':v.get('max_day_share_pct')} for name,v in studies])
+        if details.get('r14_steps'):
+            st.markdown('**R14｜一鍵閉環逐項回執**')
+            st.caption('使用10既有歷史權威引擎；不修改17時段紀錄、不啟動07；H206由GitHub工作流程更新。')
+            _diagnostic_table(st,details['r14_steps'])
+        if details.get('h259r14_dependencies'):
+            dep=details['h259r14_dependencies']
+            st.write({'R14依賴狀態':dep.get('status'),'統計範圍':dep.get('scope'),'原價證據核實':dep.get('raw_ready'),'H206同日核實':dep.get('market_ready'),'待核原因':dep.get('issues')})
         refresh_result=details.get('archive_refresh') or {}
         if refresh_result:
             st.markdown('**R13｜官方封存更新回執（本機）**')
@@ -310,4 +321,4 @@ def render(st):
         st.caption('本頁各操作最新結果（本瀏覽工作階段；不是同一批次或排程回執）')
         _diagnostic_table(st, [{'工作':LABELS[k],'結果':status(v),'完成時間':v.get('finished_at'),'秒數':v.get('duration_seconds')} for k,v in results.items() if k in LABELS])
         if st.checkbox('顯示最近操作詳細回執', key='h259r9_show_detail'): st.json(last)
-        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R13_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
+        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R14_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')

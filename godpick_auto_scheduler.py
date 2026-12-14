@@ -851,6 +851,8 @@ def _execute_one(job:str, job_cfg:dict[str,Any], global_cfg:dict[str,Any]) -> di
     handler=TASK_HANDLERS.get(job)
     if not callable(handler): return {"ok":False,"message":f"找不到工作處理器：{job}"}
     options = job_cfg.get("options") if isinstance(job_cfg.get("options"), dict) else {}
+    if job == "feedback_learning":
+        options = {**options, "h259r14_audit": True}
     retry_override = options.get("scheduler_immediate_retries")
     if retry_override is None:
         # Remote-record jobs are individually network-heavy, and H7 already
@@ -867,7 +869,7 @@ def _execute_one(job:str, job_cfg:dict[str,Any], global_cfg:dict[str,Any]) -> di
     last={}
     for n in range(1,attempts+1):
         _touch_lock(job)
-        try: last=handler(dict(job_cfg.get("options") or {})) or {}
+        try: last=handler(dict(options)) or {}
         except Exception as exc: last={"ok":False,"message":f"{type(exc).__name__}: {exc}"}
         last["attempt"]=n; last["max_attempts"]=attempts
         if last.get("ok"): break

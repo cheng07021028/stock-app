@@ -720,6 +720,9 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
                      "h259r7_readiness":{"feedback_samples":trusted,"experience_samples":eligible,"sample_state":"WAITING_ELIGIBLE_SAMPLES" if sample_wait else "SAMPLES_AVAILABLE","persistence_status":persistence,"execution_ok":ok}},
             changed_files=["godpick_performance_profile.json","godpick_learning_state.json"], started=t0, warning=warning
         )
+        if cfg.get("h259r14_audit") is True:
+            from godpick_h259r14_closed_loop import central_audit, apply_audit
+            result = apply_audit(result, central_audit(rows, BASE_DIR))
         from godpick_h259_r8_completion import sample_wait_only
         result["details"]["h259r7_readiness"]["warning_kind"] = "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE"
         return result

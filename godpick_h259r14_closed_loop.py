@@ -1,0 +1,189 @@
+"""R14: same-session evidence audit and explicit serial Page08 recovery.
+
+The central worker keeps its original job schedule and H249 journal. This
+module neither marks scheduler slots complete nor runs Page07. Only the
+explicit manual batch invokes the existing Page10 write engine.
+"""
+from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+VERSION = 'H259-R14'
+TZ = ZoneInfo('Asia/Taipei')
+TRACKERS = ('recommend_list_n_day', 'recommend_list_performance', 'recommend_list_hits')
+
+
+def archive_status(root, now=None):
+    from godpick_h258_calendar import latest_quote_status
+    return latest_quote_status(Path(root)/'data/h190', now or datetime.now(TZ))
+
+
+def audit_dependencies(rows, root, *, now=None, policy=None):
+    """Scope matches central three trackers; full-history learning is unchanged."""
+    from godpick_h259_period import split
+    from godpick_h259r12_research_audit import current_audit, market_review
+    now = now or datetime.now(TZ)
+    scope = 'current' if policy is not None else 'all'
+    selected, counts = split(rows, policy, scope)
+    pair = archive_status(root, now)
+    audit = current_audit(selected, root, now=now)
+    day = pair.get('latest')
+    market = market_review(root, now=now, latest=day if pair.get('paired_ready') is True else None)
+    raw_ready = bool(pair.get('paired_ready') is True and audit.get('status') == 'AUDITED'
+                     and audit.get('calendar', {}).get('latest') == day
+                     and audit.get('due_missing_periods') == 0 and audit.get('unknown_periods') == 0)
+    market_ready = bool(market.get('status') == 'SEALED_RESEARCH_ONLY' and market.get('snapshot_day') == day)
+    issues = []
+    if not pair.get('paired_ready'): issues.append('OFFICIAL_ARCHIVE_PENDING')
+    if not raw_ready: issues.append('N_DAY_EVIDENCE_PENDING')
+    if not market_ready: issues.append('H206_PENDING')
+    return {'version': VERSION, 'status': 'READY' if not issues else 'PENDING',
+            'scope': scope, 'period_start': policy['start_date'] if policy else '', 'scope_counts': counts,
+            'archive': pair, 'current_audit': audit, 'market_review': market,
+            'raw_ready': raw_ready, 'market_ready': market_ready, 'issues': issues,
+            'trade_authority_changed': False}
+
+
+def central_audit(rows, root):
+    """Call only with the same verified rows used to rebuild learning."""
+    from godpick_h259_period import read_policy
+    import godpick_persistence_service as p
+    try:
+        proof=p.records_authority_verification_h240()
+        if proof.get('status') != 'VERIFIED' or proof.get('count') != len(rows):
+            return {'version':VERSION,'status':'PENDING','issues':['AUTHORITY_UNVERIFIED']}
+        signature=p.records_authority_signature()
+        policy = read_policy(p)
+        out = audit_dependencies(rows, root, policy=policy)
+        if p.records_authority_signature()!=signature or p.records_authority_verification_h240().get('status')!='VERIFIED':
+            return {'version':VERSION,'status':'PENDING','issues':['AUTHORITY_CHANGED']}
+        if read_policy(p) != policy:
+            return {'version':VERSION,'status':'PENDING','issues':['PERIOD_POLICY_CHANGED']}
+        # Scheduler receipts need only summary counters, not hundreds of stock identities.
+        if isinstance(out.get('current_audit'),dict):
+            out['current_audit']={k:v for k,v in out['current_audit'].items() if k!='rows'}
+        return out
+    except Exception as exc:
+        return {'version':VERSION,'status':'PENDING','issues':['DEPENDENCY_AUDIT_ERROR'],'error_type':type(exc).__name__}
+
+
+def apply_audit(result, audit):
+    """Do not turn an execution failure into success or waive evidence warnings."""
+    out = dict(result)
+    d = dict(out.get('details') or {})
+    d['h259r14_dependencies'] = audit
+    out['details'] = d
+    if audit.get('status') != 'READY':
+        if out.get('ok') is True: out['warning'] = True
+        out['message'] = str(out.get('message','')) + '｜R14 前置證據待核：' + '、'.join(audit.get('issues') or ['UNKNOWN'])
+    else:
+        out['message'] = str(out.get('message','')) + '｜R14 同交易日原價績效／H206 已核實'
+    pending=(audit.get('current_audit') or {}).get('due_missing_periods')
+    pending=str(pending) if type(pending) is int and pending>=0 else 'UNKNOWN'
+    out['message']+='｜H259R14 DEP '+('READY' if audit.get('status')=='READY' else 'PENDING')+'／N日待補 '+pending+'／H206 '+('VERIFIED' if audit.get('market_ready') is True else 'PENDING')
+    return out
+
+
+def _track_receipt(key, result):
+    # Keep fixed public diagnostics only; arbitrary remote error text not exposed.
+    d = result.get('details') or {}
+    stats = d.get('diagnostics') or {}
+    return {'step':key,'status':'FAILED' if result.get('ok') is not True else 'WARNING' if result.get('warning') else 'SUCCESS',
+            'outcome':d.get('outcome'),'official_day':d.get('latest_official_day'),
+            'confirmed':d.get('confirmed'),'diagnostics':{k:v for k,v in stats.items() if isinstance(k,str) and isinstance(v,(int,float))},
+            'error_type':d.get('error_type'),'duration_seconds':result.get('duration_seconds')}
+
+
+def run_local(root):
+    """Explicit, synchronous one-key recovery; caller holds Page08 scheduler lock.
+    Take Page10 lock too, preserve the current period and stop on uncertain writes.
+    Existing Page10 R10 engine owns exact-ID CAS, recovery and remote readback.
+    H206 is published by the public GitHub workflow, not this app.
+    """
+    from godpick_h258r31_page10 import _LOCK, options
+    from godpick_h258_calendar import refresh
+    from godpick_h259_period import read_policy
+    from godpick_auto_update_tasks import _ensure_records_authority_safe, task_feedback_learning
+    from godpick_h250r7_tracking import task
+    import godpick_persistence_service as p
+    root = Path(root)
+    steps=[]; details={'r14_steps':steps,'trade_authority_changed':False,'scheduler_slots_changed':False}
+    def stop(message, blocked=False):
+        return {'ok':False,'blocked':blocked,'message':message,'details':details}
+    if not _LOCK.acquire(blocking=False):
+        return stop('10 模組已有工作執行中；未重複執行',True)
+    try:
+        before=archive_status(root)
+        after=before if before.get('paired_ready') is True else refresh(root,timeout=10,parallel_markets=True)
+        details['archive_refresh']={'before':before,'after':after,'scope':'LOCAL_PUBLIC_ARCHIVE_ONLY','remote_persistence':'NOT_ATTEMPTED'}
+        ready=after.get('paired_ready') is True and not after.get('errors')
+        steps.append({'step':'official_archive','status':'SUCCESS' if ready else 'FAILED','official_day':after.get('latest')})
+        if not ready: return stop('R14 官方雙市場尚未核實；未啟動績效或模型',True)
+        day=after.get('latest')
+        rows,_,_=_ensure_records_authority_safe()
+        if not rows or p.records_authority_verification_h240().get('status')!='VERIFIED':
+            return stop('R14 權威未核實或無紀錄；未啟動績效',True)
+        policy=read_policy(p); scope='current' if policy else 'all'
+        details['authority_count']=len(rows)
+        details['scope']=scope
+        details['period_start']=policy['start_date'] if policy else ''
+        for key in TRACKERS:
+            state=archive_status(root)
+            if read_policy(p)!=policy or state.get('latest')!=day or state.get('paired_ready') is not True:
+                return stop('R14 統計週期或交易日已改變；停止後續寫入',True)
+            cfg=options()
+            cfg.update(_h259_scope=scope,_h259_expected_policy=policy)
+            result=task(key,cfg,root=root,r10=True)
+            steps.append(_track_receipt(key,result))
+            if result.get('ok') is not True:
+                return stop('R14 '+key+' 未確認；停止後續工作，已確認的既有寫入不回滾')
+            # A scoped-empty result has no latest day; it explicitly confirms no work.
+            d=result.get('details') or {}
+            if d.get('latest_official_day')!=day and not (d.get('outcome')=='NO_NEW_DUE' and (d.get('period') or {}).get('counts',{}).get('PERIOD_SELECTED')==0):
+                return stop('R14 追蹤回執交易日未對齊；停止後續工作')
+        rows,_,_=_ensure_records_authority_safe()
+        if not rows or p.records_authority_verification_h240().get('status')!='VERIFIED' or read_policy(p)!=policy:
+            return stop('R14 回補後權威或週期未核實；未重建模型')
+        audit=audit_dependencies(rows,root,policy=policy)
+        details['h259r14_dependencies']=audit
+        details['current_audit']=audit['current_audit'];details['market_review']=audit['market_review']
+        details['authority_count']=len(rows)
+        if audit.get('archive',{}).get('latest')!=day or not audit.get('raw_ready'):
+            return stop('R14 原價到期證據仍未齊或日期改變；保留回執，先不重建模型')
+        result=task_feedback_learning({'h258r21_full_scope':True,'h259r14_audit':True})
+        ld=result.get('details') or {}
+        steps.append({'step':'feedback_learning','status':'FAILED' if result.get('ok') is not True else 'WARNING' if result.get('warning') else 'SUCCESS','duration_seconds':result.get('duration_seconds')})
+        details.update({k:ld[k] for k in ('feedback','learning','r21_auxiliary','h259r7_readiness','h259r14_dependencies') if k in ld})
+        warning=bool(result.get('warning') or any(s['status']!='SUCCESS' for s in steps) or audit.get('status')!='READY')
+        return {'ok':result.get('ok') is True,'warning':warning,'message':'R14 一鍵回補及學習執行結束；逐項驗收，H206 遠端發布須獨立確認。','details':details}
+    except Exception as exc:
+        details['error_type']=type(exc).__name__
+        return stop('R14 執行例外；未宣稱整批成功')
+    finally:
+        _LOCK.release()
+
+
+def check_h206(root, *, require_snapshot=False):
+    """GitHub public job checks main checkout, never runtime write authority."""
+    from godpick_h259r12_research_audit import market_review
+    pair=archive_status(root)
+    result={'version':VERSION,'archive':pair}
+    if not pair.get('paired_ready'):return False,result
+    if not require_snapshot:return True,result
+    market=market_review(root,latest=pair['latest']);result['market_review']=market
+    return market.get('status')=='SEALED_RESEARCH_ONLY' and market.get('snapshot_day')==pair['latest'],result
+
+
+if __name__=='__main__':
+    import argparse,json
+    ap=argparse.ArgumentParser();ap.add_argument('--root',type=Path,default=Path(__file__).resolve().parent);ap.add_argument('--snapshot',action='store_true');ap.add_argument('--health',type=Path)
+    args=ap.parse_args();ok,report=check_h206(args.root,require_snapshot=args.snapshot)
+    if args.health:
+        from godpick_h206_market_gap import load
+        try:
+            health=json.loads(args.health.read_text(encoding='utf-8')); snapshot=load(args.root)
+            ok=bool(ok and health.get('status')=='MARKET_READY' and health.get('day')==report['archive']['latest'] and health.get('asof')==snapshot.get('asof'))
+        except Exception:
+            ok=False
+        report['same_build_verified']=ok
+    print(json.dumps(report,ensure_ascii=False));raise SystemExit(0 if ok else 2)

@@ -17,6 +17,8 @@ def sample_wait_only(result):
     d = mapping(r.get('details'))
     a, b = mapping(d.get('feedback')), mapping(d.get('learning'))
     aux = d.get('r21_auxiliary')
+    if 'h259r14_dependencies' in d and mapping(d['h259r14_dependencies']).get('status') != 'READY':
+        return False
     # Require actual execution + feedback cache + verified learning persistence.
     # Unknown/legacy warnings and unsuccessful auxiliaries are NOT sample-only.
     return bool(r.get('ok') is True and r.get('warning') is True

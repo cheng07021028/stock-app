@@ -87,9 +87,12 @@ def safe_tracking_message(job,message):
         core=re.search(r'｜H259-R7 可信回饋 (\d{1,7}) 筆／經驗樣本 (\d{1,7}) 筆／GitHub保存 (VERIFIED|PENDING|UNPROVEN)(?=｜|$)',text)
         result=('H259-R7｜可信回饋 '+core[1]+' 筆／經驗樣本 '+core[2]+' 筆／GitHub保存 '+core[3]) if core else ''
         m=re.search(r'｜H258R21新聞及H82/H89 (完成|待核)',text)
-        if not m:return result
-        extra=re.findall(r'｜(H83新聞|H82學習|H89學習) (SUCCESS|PENDING)(?=｜|$)',text)
-        return (result+'｜' if result else '')+'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
+        if m:
+            extra=re.findall(r'｜(H83新聞|H82學習|H89學習) (SUCCESS|PENDING)(?=｜|$)',text)
+            result=(result+'｜' if result else '')+'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
+        r14=re.search(r'｜H259R14 DEP (READY|PENDING)／N日待補 (\d{1,8}|UNKNOWN)／H206 (VERIFIED|PENDING)(?=｜|$)',text)
+        if r14:result+=(('｜' if result else '')+'H259R14｜前置 '+r14[1]+'／N日待補 '+r14[2]+'／H206 '+r14[3])
+        return result
     if job not in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
         return ''
     text=str(message or '')
