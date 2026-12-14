@@ -16,7 +16,7 @@ URLS={'TWSE':'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY','TPEX':'htt
 WORKFLOWS={'H190':'h190_market_archive.yml','H194':'h194_daily_learning.yml','H209':'h209_rolling_backtest.yml','H195':'h195_daily_command.yml'}
 
 
-def monthly(raw,m,code,month,now):
+def monthly(raw,m,code,month,now,*,audit=None):
     """Require response-side code, dated named columns, explicit units; no synthetic bars."""
     now=perf.stamp(now)
     if m not in URLS or not re.fullmatch(r'[1-9]\d{3}',code) or not re.fullmatch(r'\d{4}-\d{2}',month) or month>now.date().isoformat()[:7] or not isinstance(raw,dict):raise ValueError('invalid monthly request')
@@ -49,6 +49,15 @@ def monthly(raw,m,code,month,now):
         if d[:7]!=month or d in states:raise ValueError('monthly date mismatch/duplicate')
         if d>now.date().isoformat() or (d==now.date().isoformat() and now.time()<time(18,15)):raise ValueError('future or intraday monthly row')
         o,h,l,c,v,a,n=[ar._num(x[i[k]]) for k in ('o','h','l','c','v','a','n')]
+        # TPEX monthly lots/thousand currency may be displayed at lower precision
+        # than a full-market report. Zero displayed lots with amount/trades is
+        # not a suspension proof, and even all-zero is source-scope only.
+        if audit is not None:
+            scope='DISPLAYED_LOTS_OR_THOUSANDS' if vs==1000 or a_s==1000 else 'EXACT_UNIT_LABELS_NOT_SCOPE_PROOF'
+            hint=('ZERO_DISPLAY_VOLUME_WITH_ACTIVITY' if v==0 and ((a is not None and a>0) or (n is not None and n>0)) else
+                  'ZERO_DISPLAY_ALL_ACTIVITY_FIELDS' if v==a==n==0 else
+                  'OHLC_UNAVAILABLE' if any(y is None or y<=0 for y in (o,h,l,c)) else 'REPORTED_OHLC')
+            audit[d]={'月報欄位精度':scope,'月報顯示量':v,'月報顯示金額':a,'月報顯示筆數':n,'月報量單位':vf,'月報金額單位':af,'月報證據分類':hint}
         if v==0 and a==0 and n==0:states[d]='OFFICIAL_ZERO_VOLUME';continue
         if any(y is None or y<=0 for y in (o,h,l,c,v,a,n)) or h<max(o,l,c) or l>min(o,h,c) or not (v*vs).is_integer() or not (a*a_s).is_integer() or not n.is_integer() or not l*.5<=a*a_s/(v*vs)<=h*2:
             states[d]='INVALID_OR_NO_QUOTE';continue
@@ -58,7 +67,7 @@ def monthly(raw,m,code,month,now):
 
 
 def compare(root,m,code,month,raw,now,missing):
-    now=perf.stamp(now);p=Path(root)/'data/h190';rows,states=monthly(raw,m,code,month,now)
+    now=perf.stamp(now);p=Path(root)/'data/h190';audit={};rows,states=monthly(raw,m,code,month,now,audit=audit)
     cal,markets,_,errors=ar._index(p,asof=now)
     if errors:raise ValueError('base archive errors')
     overlap=0;conflicts=[];result=[]
@@ -73,7 +82,7 @@ def compare(root,m,code,month,raw,now,missing):
         if code in ar.quote_rows(p,m,d,now):continue
         state=states.get(d,'NOT_LISTED_IN_REPORT')
         if state=='POSITIVE_QUOTE':state='SCOPE_REVIEW' if conflicts or overlap<3 else 'CROSS_REPORT_CANDIDATE'
-        result.append({'市場':m,'股票代號':code,'交易日':d,'補證狀態':state,'一致重疊日':overlap,'衝突日數':len(conflicts),'來源':URLS[m],'限制':'月表與整日成交範圍未獨立證實；不注入H190；停牌及上市狀態需公告核實'})
+        result.append({'市場':m,'股票代號':code,'交易日':d,'補證狀態':state,'一致重疊日':overlap,'衝突日數':len(conflicts),'來源':URLS[m],'限制':'月表與整日成交範圍未獨立證實；不注入H190；停牌及上市狀態需公告核實',**audit.get(d,{})})
     return result,conflicts
 
 
@@ -120,11 +129,14 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
             # different set of dates cannot stand in for current gap evidence.
             # Record requested dates even for empty reports to avoid repeat loops.
             days=set(targets.get(k,{}).get('days',()))
+            # R21: a previously unrequested historical date is a distinct gap.
+            # Only bypass for explicitly recorded request scopes; no blanket legacy retry.
             requested=old.get('requested_days')
+            if isinstance(requested,list):days.update(ds)
             new_day=old['status']=='EVIDENCE_ONLY' and any(
                 d>at.date().isoformat() or (d==at.date().isoformat() and at.time()<time(18,15))
                 or (isinstance(requested,list) and d not in requested) for d in days)
-            hours=2 if days and old['status']=='ERROR' else 24 if old['status']=='ERROR' else 168
+            hours=2 if k in targets and old['status']=='ERROR' else 24 if old['status']=='ERROR' else 168
             if at+timedelta(hours=hours)>now and not new_day:continue
         except (ValueError,KeyError,TypeError):pass
         queues[k[0]].append((k,ds))

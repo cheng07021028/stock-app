@@ -11,6 +11,7 @@ import godpick_h190_market_archive as ar
 import godpick_h191_opportunity_engine as tech
 import godpick_h194_performance as perf
 VERSION='V191-H212-DATA-RECOVERY'
+R21='H259-R21'
 ROOT=Path(__file__).resolve().parent
 REL=Path('data/h212/repair.json')
 
@@ -18,7 +19,7 @@ REL=Path('data/h212/repair.json')
 def gaps(root,now,technical=None):
     root=Path(root);now=perf.stamp(now);p=root/'data/h190';t=technical if technical is not None else tech.run(root,now=now,top=100)
     cal,markets,rows,errors=ar._index(p,asof=now);day=t['asof'];expected=sorted({d for ds in cal.values() for d in ds if d<=day})[-60:]
-    u=tech.master_map(tech.read_json(root/'stock_master_cache.json',[]));diagnostics={(r['市場'],r['股票代號']):r for r in t['diagnostic']};detail=[];byday=Counter();near=Counter();two=Counter();counts=Counter();missing_days=[]
+    u=tech.master_map(tech.read_json(root/'stock_master_cache.json',[]));diagnostics={(r['市場'],r['股票代號']):r for r in t['diagnostic']};detail=[];byday=Counter();near=Counter();two=Counter();counts=Counter();missing_days=[];targets_by_day=defaultdict(set)
     # R19: distinguish raw-session completeness from technical validity. A
     # complete 60-day series can still fail the raw-price/corporate-action gate.
     # Current roster is only evidence for review, never a historical universe.
@@ -55,7 +56,7 @@ def gaps(root,now,technical=None):
         counts[m,kind]+=1
         for d in absent:
             if d in markets[m]:
-                byday[m,d]+=1
+                byday[m,d]+=1;targets_by_day[m,d].add(c)
                 # Ranking only; even a suspected listing-date issue remains
                 # visible and eligible for ordinary evidence recovery.
                 if len(expected)==60 and len(absent)==1:near[m,d]+=1
@@ -65,9 +66,79 @@ def gaps(root,now,technical=None):
     for m,rc in raw_counts.items():
         n=rc['universe'];valid=t.get('coverage',{}).get(m,{}).get('valid');minimum=ceil(n*.95)
         window[m]={**{k:rc[k] for k in ('universe','raw_complete','raw_missing','missing_stock_days','one_day_missing','two_days_missing','no_rows','calendar_pending','roster_absent','pre_listing_review')},'minimum_95':minimum,'technical_valid':valid,'technical_gap_to_95':max(0,minimum-valid) if type(valid) is int and 0<=valid<=n else None,'raw_gap_to_95':max(0,minimum-rc['raw_complete']) if len(expected)==60 and n else None}
-    queue=[{'市場':m,'交易日':d,'缺檔數':n,'補一日可完成原價視窗':near[m,d],'尚缺兩日股票':two[m,d]} for (m,d),n in sorted(byday.items(),key=lambda x:(-near[x[0]],-two[x[0]],-x[1],x[0]))]
+    queue=[{'市場':m,'交易日':d,'缺檔數':n,'補一日可完成原價視窗':near[m,d],'尚缺兩日股票':two[m,d],'缺價代號':sorted(targets_by_day[m,d])} for (m,d),n in sorted(byday.items(),key=lambda x:(-near[x[0]],-two[x[0]],-x[1],x[0]))]
     return {'day':day,'coverage':t['coverage'],'calendar_days':len(expected),'market_missing':missing_days,'archive_errors':errors,'stock_gaps':detail,'gap_summary':[{'市場':m,'原因':k,'檔數':v} for (m,k),v in sorted(counts.items())],'day_queue':queue,'technical_status':t['status'],'history_window':{'version':'H259-R19','scope':'RAW_SESSION_COMPLETENESS_NOT_TECHNICAL_APPROVAL','start':expected[0] if expected else None,'end':expected[-1] if expected else None,'calendar_days':len(expected),'markets':window,'roster_errors':roster_errors}}
 
+
+
+def daily_gap_audit(raw,market,day,observed,codes):
+    """Reconcile the exact missing codes with the *same* official daily report.
+    Evidence only: no replacement OHLC, no suspension inference, no universe edit.
+    Re-use parse_daily so rejected reports cannot supply qualified evidence.
+    """
+    fresh=ar._verify(ar.parse_daily(raw,market,day,observed_at=observed))
+    valid={r[0] for r in fresh['rows']};targets=set(codes);selected=[]
+    for table in raw.get('tables') or [raw]:
+        if not isinstance(table,dict):continue
+        fields=[ar._field(x) for x in (table.get('fields') or table.get('headers') or [])]
+        idx={k:next((fields.index(a) for a in aliases if a in fields),None) for k,aliases in ar.ALIASES.items()}
+        if all(idx[k] is not None for k in ('code','open','high','low','close','shares','amount')):selected.append((table,idx))
+    if len(selected)!=1:raise ValueError('daily evidence table ambiguous')
+    table,idx=selected[0];seen={};out=[]
+    for row in table.get('data',[]):
+        if not isinstance(row,(list,tuple)) or len(row)<=max(i for i in idx.values() if i is not None):continue
+        code=str(row[idx['code']]).strip()
+        if code in targets:seen[code]=row
+    for code in sorted(targets):
+        row=seen.get(code);v=a=n=None
+        if row is not None:
+            v,a=[ar._num(row[idx[k]]) for k in ('shares','amount')]
+            n=ar._num(row[idx['trades']]) if idx['trades'] is not None else None
+        if code in valid:status='DAILY_VALID_QUOTE'
+        elif row is None:status='DAILY_CODE_NOT_LISTED'
+        else:
+            prices=[ar._num(row[idx[k]]) for k in ('open','high','low','close')]
+            if v==0 and (a==0 and n==0):status='DAILY_REPORT_ZERO_ACTIVITY'
+            elif v==0:status='DAILY_ZERO_SHARES_SCOPE_REVIEW'
+            elif any(x is None or x<=0 for x in prices):status='DAILY_OHLC_UNAVAILABLE'
+            else:status='DAILY_INVALID_QUOTE_OR_UNITS'
+        out.append({'code':code,'status':status,'reported_shares':v,'reported_amount':a,'reported_trades':n})
+    return {'version':R21,'observed_at':observed,'market':market,'day':day,'session_scope':fresh.get('session_scope'),'report_sha256':ar._seal(raw)['sha256'],'counts':dict(Counter(r['status'] for r in out)),'rows':out,'scope':'SOURCE_REPORT_ONLY_NO_SUSPENSION_OR_AUTHORITY_CHANGE'}
+
+
+def evidence_gap_summary(gap,state,monthly_state,now):
+    """Count current missing stock-days only, matching dated evidence; do not promote.
+    A missing month entry, a source error and an explicit dated result are distinct.
+    """
+    counts={m:Counter() for m in ar.URLS};daily={m:Counter() for m in ar.URLS};roster={m:Counter() for m in ar.URLS}
+    observed={}
+    for k,v in monthly_state.items():
+        try:
+            at=perf.stamp(v['at'])
+            if at>now:continue
+            m,c,month=k.split(':');details={d['交易日']:d for d in v.get('detail',[]) if d.get('市場')==m and d.get('股票代號')==c and d.get('交易日','')[:7]==month}
+            for d,r in details.items():observed[m,c,d]=r.get('補證狀態','UNCLASSIFIED')
+            if v.get('status')=='ERROR':
+                for d in v.get('requested_days',[]):
+                    if d[:7]==month:observed.setdefault((m,c,d),'SOURCE_ERROR')
+        except (KeyError,TypeError,ValueError):continue
+    day_audits={}
+    for k,v in state.items():
+        try:
+            audit=v.get('daily_gap_audit',{});m,d=k.split(':')
+            if audit.get('version')!=R21 or audit.get('market')!=m or audit.get('day')!=d or perf.stamp(audit['observed_at'])>now:continue
+            day_audits[m,d]={r['code']:r['status'] for r in audit.get('rows',[])}
+        except (KeyError,TypeError,ValueError):continue
+    seen=set()
+    for r in gap.get('stock_gaps',[]):
+        m,c=r.get('市場'),r.get('股票代號')
+        if m not in counts or not c:continue
+        for d in r.get('缺日期','').split('、'):
+            if not d or (m,c,d) in seen:continue
+            seen.add((m,c,d));counts[m][observed.get((m,c,d),'NO_DATED_EVIDENCE')]+=1
+            daily[m][day_audits.get((m,d),{}).get(c,'NO_DATED_DAILY_AUDIT')]+=1
+            roster[m][r.get('名冊狀態','ROSTER_UNAVAILABLE')]+=1
+    return {'version':R21,'scope':'CURRENT_MISSING_STOCK_DAYS_ONLY_NO_DENOMINATOR_CHANGE','markets':{m:{'missing_stock_days':sum(counts[m].values()),'monthly_status_counts':dict(counts[m]),'daily_status_counts':dict(daily[m]),'roster_status_counts':dict(roster[m])} for m in ar.URLS}}
 
 def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
     """Re-fetch dated official batches; additions only; cooldown stops futile repeats.
@@ -89,11 +160,12 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
     qs={m:[] for m in ar.URLS}
     # H213 cross-report candidates prioritize a fresh full-market recheck once
     # per observation. Monthly evidence alone never changes the quote archive.
-    corroboration={}
+    corroboration={};monthly_state={}
     try:
         h=ar._read(root/'data/h213/monthly_health.json')
         if h.get('version')=='V191-H213-QUALITY-GATE' and perf.stamp(h['asof'])<=now:
-            for v in h['attempts'].values():
+            monthly_state=h['attempts']
+            for v in monthly_state.values():
                 at=perf.stamp(v['at'])
                 if at>now:continue
                 for x in v.get('detail',[]):
@@ -115,11 +187,13 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                     missing=v.get('缺價代號',{})
                     for day,key in ((market['day'],'當日缺價'),(market['previous_day'],'前日缺價')):
                         codes=missing.get(key,[])
-                        if codes:priority[(m,day)]={'市場':m,'交易日':day,'缺檔數':len(codes),'priority':'H206_LATEST_PAIR'}
+                        if codes:priority[(m,day)]={'市場':m,'交易日':day,'缺檔數':len(codes),'priority':'H206_LATEST_PAIR','缺價代號':sorted(set(codes))}
     except Exception as exc:priority_error=type(exc).__name__
     queue={(x['市場'],x['交易日']):x for x in before['day_queue']}
-    for key,row in priority.items():queue[key]={**queue.get(key,{}),**row}
-    cooldown_skips=[];history_skips=[];chain_skips=[]
+    for key,row in priority.items():
+        base=queue.get(key,{})
+        queue[key]={**base,**row,'缺價代號':sorted(set(base.get('缺價代號',[]))|set(row.get('缺價代號',[])))}
+    cooldown_skips=[];history_skips=[];chain_skips=[];legacy_audit_due=[]
     for row in sorted(queue.values(),key=lambda x:((x['市場'],x['交易日']) not in priority,not bool(corroboration.get(x['市場']+':'+x['交易日'])), -x.get('補一日可完成原價視窗',0),-x.get('尚缺兩日股票',0),-x['缺檔數'],x['市場'],x['交易日'])):
         m,d=row['市場'],row['交易日'];k=m+':'+d
         # R19: historical supplements are immutable but not final. Permit
@@ -135,6 +209,12 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
         # bounded recheck after six hours; retain seven days for historical
         # no-new-row attempts and one day for source errors/other outcomes.
         hours=6 if (m,d) in priority and prev.get('status')=='NO_NEW_VALID_ROWS' else 168 if prev.get('status')=='NO_NEW_VALID_ROWS' else 24
+        # One-time migration: re-observe a high-value historical day after 24h
+        # only when the previous successful report lacked per-code diagnostics.
+        # A recorded R21 attempt (even source failure) cannot reuse this exception.
+        if ((m,d) not in priority and prev.get('status')=='NO_NEW_VALID_ROWS' and not prev.get('r21_audit_attempted')
+            and row.get('缺價代號') and row.get('補一日可完成原價視窗',0)>0):
+            hours=24;legacy_audit_due.append({'市場':m,'交易日':d,'policy':'ONE_TIME_LEGACY_AUDIT_24H'})
         try:
             at=perf.stamp(prev['at']); next_at=at+timedelta(hours=hours); due=next_at<=now
         except (ValueError,KeyError,TypeError):due=True;next_at=None
@@ -154,11 +234,14 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                 obs=perf.stamp(datetime.now(ar.TZ)) if live else now
                 count=ar.save_supplement(p,m,d,raw,obs.isoformat());added+=count;fail[m]=0
                 v={'status':'ADDED' if count else 'NO_NEW_VALID_ROWS','added':count}
+                if x.get('缺價代號'):
+                    try:v['daily_gap_audit']=daily_gap_audit(raw,m,d,obs.isoformat(),x['缺價代號'])
+                    except Exception as exc:v['daily_gap_audit_error']=str(exc)[:180]
             except Exception as e:
                 fail[m]+=1;v={'status':'CONFLICT_OR_SOURCE_ERROR','added':0,'reason':str(e)[:180]}
-            state[k]={**v,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tried.append({**x,**state[k]})
+            state[k]={**v,'r21_audit_attempted':True,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tried.append({**x,**state[k]})
             wall.sleep(pause)
-    now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'h206_cooldown_skips':cooldown_skips,'history_cooldown_skips':history_skips,'history_chain_skips':chain_skips,'history_window_before':before.get('history_window',{}),'history_window_after':after.get('history_window',{}),'history_queue_count':len(queue),'trade_authority_changed':False}
+    now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'h206_cooldown_skips':cooldown_skips,'history_cooldown_skips':history_skips,'history_chain_skips':chain_skips,'history_window_before':before.get('history_window',{}),'history_window_after':after.get('history_window',{}),'history_queue_count':len(queue),'r21_legacy_audit_candidates':legacy_audit_due,'r21_gap_evidence':evidence_gap_summary(after,state,monthly_state,now),'trade_authority_changed':False}
     ar._write(root/REL,ar._seal(out));return out
 
 
