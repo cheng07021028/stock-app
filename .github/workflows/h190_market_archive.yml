@@ -104,6 +104,7 @@ jobs:
           fi
       - name: Verify published archive and warn on partial historical gaps
         env:
+          TODAY: ${{ steps.today.outcome }}
           COLLECT: ${{ steps.collect.outcome }}
           REPAIR: ${{ steps.repair.outcome }}
           PERFORMANCE_GAP: ${{ steps.performance_gap.outcome }}
@@ -112,6 +113,11 @@ jobs:
           if ! python tools/h190_market_archive.py check-calendar; then
             echo '::warning::H258 official calendar cutoff not verified; trackers must not claim success'
           fi
+          if [[ "$TODAY" != success ]]; then
+            echo '::warning::H190 current session first attempt incomplete; recheck after recovery'
+          fi
           if [[ "$COLLECT" != success || "$REPAIR" != success || "$PERFORMANCE_GAP" != success ]]; then
             echo '::warning::H190/H212 partial source recovery; downstream must independently verify same-day evidence'
           fi
+          # Fail closed only after all publication/recovery steps have finished.
+          python tools/h190_market_archive.py check-session
