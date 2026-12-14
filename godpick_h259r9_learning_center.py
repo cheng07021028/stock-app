@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R12'
+VERSION = 'H259-R13'
 LABELS = {
     'authority': '01｜核實 GitHub 權威推薦紀錄',
     'feedback': '02｜重建 AI 績效回饋',
@@ -19,6 +19,7 @@ LABELS = {
     'verify': '07｜核實 GitHub 永久保存',
     'sample_audit': '08｜深入檢查樣本為何是0（不寫模型）',
     'current_audit': '09｜即時到期與官方證據核對（唯讀）',
+    'archive_refresh': '10｜更新官方交易日曆及雙市場行情（本機）',
     'full': '一鍵執行 AI 績效回饋＋每日學習重建（完整範圍）',
 }
 REMOTE_FILES = ('godpick_learning_state.json', 'godpick_h83_news_cache.json',
@@ -71,6 +72,16 @@ def execute(action, *, maintenance_confirmed=False):
     try:
         _touch_lock('feedback_learning')
         from godpick_auto_update_tasks import _ensure_records_authority_safe, task_feedback_learning, BASE_DIR
+        if action == 'archive_refresh':
+            # Public market data only. No recommendation authority reads or model writes.
+            from godpick_h258_calendar import latest_quote_status, refresh
+            from godpick_h190_market_archive import TZ
+            before=latest_quote_status(BASE_DIR/'data/h190',datetime.now(TZ))
+            result=refresh(BASE_DIR,timeout=10,parallel_markets=True)
+            ready=result.get('paired_ready') is True and not result.get('errors')
+            return finish({'ok':True,'warning':not ready,
+                'message':'官方日曆與上市櫃封存'+('本機已核實' if ready else '尚待核實')+'；不寫模型、不補推薦績效、不宣稱遠端已保存。',
+                'details':{'archive_refresh':{'before':before,'after':result,'scope':'LOCAL_PUBLIC_ARCHIVE_ONLY','remote_persistence':'NOT_ATTEMPTED'}}})
         if action == 'full':
             # Exact central full-scope adapter; never forge Page17 completion keys.
             return finish(task_feedback_learning({'h258r21_full_scope':True}))
@@ -203,7 +214,7 @@ def _diagnostic_table(st, rows):
 
 
 def render(st):
-    with st.expander('H259-R12｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
+    with st.expander('H259-R13｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
         st.caption('08 模組專用｜共用中央執行核心；不修改 17 排程紀錄，不觸發 07 推薦。完整範圍對應 R21 五項工作，例行排程仍依原設定。')
         st.warning('寫入前須確認 GitHub Actions 及其他模組更新已結束，並暫停會重疊的排程。此頁只有本機排程鎖，不能跨雲端互斥。回讀核實不需暫停。')
         confirmed = st.checkbox('我已確認無其他更新執行中，且暫停重疊的雲端排程', key='h259r9_maintenance')
@@ -256,6 +267,13 @@ def render(st):
             st.caption('按行情基準交易日分組；H103按模擬目標日分組。日均值等權，重複股票日不重計；不同週期不可相加。未做樣本外驗證，不調整權重。')
             studies = [(f'T+{n} 官方原價',v) for n,v in (study.get('official_raw_by_horizon') or {}).items()] + [('H103 回放',study.get('stored_h103_t1') or {})]
             _diagnostic_table(st,[{'研究口徑':name,'樣本數':v.get('samples'),'有效日期數':v.get('distinct_anchor_days'),'等權日均報酬%':v.get('equal_day_mean_pct'),'正報酬日比例%':v.get('positive_day_pct'),'最大單日樣本占比%':v.get('max_day_share_pct')} for name,v in studies])
+        refresh_result=details.get('archive_refresh') or {}
+        if refresh_result:
+            st.markdown('**R13｜官方封存更新回執（本機）**')
+            before=refresh_result.get('before') or {}; after=refresh_result.get('after') or {}
+            st.write({'更新前交易日':before.get('latest'),'更新後交易日':after.get('latest'),'截止日':after.get('cutoff'),'日曆判定':after.get('reason'),'更新狀態':after.get('refresh'),'官方請求次數':after.get('requests'),'雙市場核實':after.get('paired_ready'),'來源錯誤':after.get('errors')})
+            _diagnostic_table(st,[{'市場':k,'狀態':v.get('status'),'行情筆數':v.get('rows'),'錯誤':v.get('error_type')} for k,v in (after.get('markets') or {}).items()])
+            st.caption('本機封存更新非 GitHub 永久保存；如需跨重啟保存請執行 H190 GitHub Actions，並確認發布成功。接續執行 09 與 10 模組正式 N 日績效。COOLDOWN 表示 20 分鐘內已嘗試，非新請求成功。')
         current = details.get('current_audit') or {}
         if current:
             st.markdown('**R12｜目前到期及證據核對**')
@@ -265,7 +283,7 @@ def render(st):
                 _diagnostic_table(st,[{'週期':n,'狀態':k,'筆數':v} for n,c in current['counts'].items() for k,v in c.items()])
                 with st.expander('最新逐筆基準日與到期日',expanded=False):
                     _diagnostic_table(st,current.get('rows',[]))
-            else: st.warning('官方交易日曆／行情封存尚未核實；不判定未到期或缺失。請先更新10模組。')
+            else: st.warning('官方交易日曆／行情封存尚未核實；不判定未到期或缺失。請先執行本中心 10 官方封存更新，或至 10 模組回補。')
             st.markdown('**H206／H251 封存研究對帳（非正式漏選）**')
             st.json(details.get('market_review') or {})
         evidence = details.get('evidence_audit') or {}
@@ -292,4 +310,4 @@ def render(st):
         st.caption('本頁各操作最新結果（本瀏覽工作階段；不是同一批次或排程回執）')
         _diagnostic_table(st, [{'工作':LABELS[k],'結果':status(v),'完成時間':v.get('finished_at'),'秒數':v.get('duration_seconds')} for k,v in results.items() if k in LABELS])
         if st.checkbox('顯示最近操作詳細回執', key='h259r9_show_detail'): st.json(last)
-        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R12_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
+        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R13_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')

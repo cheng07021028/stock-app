@@ -5,6 +5,7 @@ No synthetic sessions, recommendation writes, or guessed weekday holidays.
 from datetime import datetime, timedelta, time as clock
 from pathlib import Path
 import threading
+import re
 import time
 import godpick_h190_market_archive as ar
 
@@ -69,6 +70,30 @@ def status(root,now):
         return {**out,'ready':True,'reason':'VERIFIED'}
     except (OSError,ValueError,KeyError,TypeError):return out
 
+def latest_quote_status(root, now):
+    """Verify both local immutable partitions, not merely file existence."""
+    state=status(root,now); markets={}
+    for market in ar.URLS:
+        if not state['ready']:
+            markets[market]={'status':'CALENDAR_PENDING','rows':None}
+            continue
+        try:
+            rows=ar.quote_rows(root,market,state['latest'],now)
+            if not rows:raise ValueError('empty or future observation')
+            markets[market]={'status':'VERIFIED','rows':len(rows)}
+        except FileNotFoundError:
+            markets[market]={'status':'QUOTE_MISSING','rows':None}
+        except Exception as exc:
+            markets[market]={'status':'QUOTE_INVALID_OR_PENDING','rows':None,'error_type':type(exc).__name__}
+    return {**state,'markets':markets,'paired_ready':state['ready'] and all(v['status']=='VERIFIED' for v in markets.values())}
+
+
+def _source_error(exc):
+    # Only expose safe HTTP status or exception class, never arbitrary response bodies.
+    match=re.fullmatch(r'HTTP ([1-5][0-9]{2})',str(exc))
+    return 'HTTP_'+match.group(1) if match else type(exc).__name__
+
+
 def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
     """One bounded recovery attempt per process/cutoff per 20 minutes.
     Refresh only the required month and its unfinished immediate predecessor.
@@ -78,7 +103,7 @@ def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
     root=Path(project)/'data/h190';target=cutoff(now);m=target.isoformat()[:7]
     with _LOCK:
         key=(str(root.resolve()),target.isoformat());tick=time.monotonic()
-        if tick-_ATTEMPTS.get(key,-1e20)<COOLDOWN:return {**status(root,now),'refresh':'COOLDOWN','requests':0}
+        if tick-_ATTEMPTS.get(key,-1e20)<COOLDOWN:return {**latest_quote_status(root,now),'refresh':'COOLDOWN','requests':0,'errors':{}}
         _ATTEMPTS.clear();_ATTEMPTS[key]=tick
         own_http = http is None
         if own_http:
@@ -99,7 +124,7 @@ def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
             try:
                 requests+=1;raw=ar._get(http,ar.CAL_URL,{'date':month.replace('-','')+'01','response':'json'},timeout)
                 record(root,ar.parse_calendar(raw,month,observed_at=stamp().isoformat()))
-            except Exception as ex:errors['calendar:'+month]=type(ex).__name__
+            except Exception as ex:errors['calendar:'+month]=_source_error(ex)
         state=status(root,stamp())
         if state['ready'] and not errors:
             day=state['latest']
@@ -107,7 +132,9 @@ def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
                 attempted=0;client=http
                 try:
                     path=root/'daily'/market/(day+'.json.gz')
-                    if path.exists():return market,attempted,None
+                    if path.exists():
+                        if not ar.quote_rows(root,market,day,stamp()):raise ValueError('empty or future observation')
+                        return market,attempted,None
                     # Each parallel request uses its own Session in production.
                     if parallel_markets and own_http:client=_requests.Session()
                     attempted=1
@@ -115,7 +142,7 @@ def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
                     raw=ar._get(client,url,params,timeout)
                     ar.save_day(root,ar.parse_daily(raw,market,day,observed_at=stamp().isoformat()))
                     return market,attempted,None
-                except Exception as ex:return market,attempted,type(ex).__name__
+                except Exception as ex:return market,attempted,_source_error(ex)
                 finally:
                     if client is not http:client.close()
             if parallel_markets:
@@ -126,4 +153,6 @@ def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
             for market,n,error in results:
                 requests+=n
                 if error:errors[market]=error
-        return {**state,'refresh':'SOURCE_PENDING' if errors or not state['ready'] else 'VERIFIED','requests':requests,'errors':errors}
+        state=latest_quote_status(root,stamp())
+        if own_http:http.close()
+        return {**state,'refresh':'SOURCE_PENDING' if errors or not state['paired_ready'] else 'VERIFIED','requests':requests,'errors':errors}

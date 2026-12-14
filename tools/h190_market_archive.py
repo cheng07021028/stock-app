@@ -7,17 +7,28 @@ from godpick_h190_market_archive import collect,inspect,collect_session
 
 def main():
     p=argparse.ArgumentParser(description='H190 date-batch official history collector / read-only inspection')
-    p.add_argument('action',choices=('collect','inspect','today','check-calendar'))
+    p.add_argument('action',choices=('collect','inspect','today','check-calendar','check-session'))
     p.add_argument('--root',type=Path,default=ROOT/'data'/'h190')
     p.add_argument('--budget',type=int,default=24)
     args=p.parse_args()
-    if args.action=='check-calendar':
+    if args.action in ('check-calendar','check-session'):
         from datetime import datetime
         from godpick_h190_market_archive import TZ
-        from godpick_h258_calendar import status
-        result=status(args.root,datetime.now(TZ));print(json.dumps(result,ensure_ascii=False,indent=2));return 0 if result['ready'] else 2
+        from godpick_h258_calendar import status,latest_quote_status
+        result=(latest_quote_status if args.action=='check-session' else status)(args.root,datetime.now(TZ))
+        print(json.dumps(result,ensure_ascii=False,indent=2));return 0 if result['paired_ready' if args.action=='check-session' else 'ready'] else 2
     if args.action=='today':
-        result=collect_session(args.root);print(json.dumps(result,ensure_ascii=False,indent=2));return 2 if result['errors'] else 0
+        result=collect_session(args.root)
+        from datetime import datetime
+        from godpick_h190_market_archive import TZ
+        from godpick_h258_calendar import latest_quote_status
+        # Pre-capture is an intentional skip; after capture, missing weekday
+        # session or invalid/missing market data must never look successful.
+        if result['status']=='BEFORE_CAPTURE_WINDOW':
+            print(json.dumps(result,ensure_ascii=False,indent=2));return 0
+        proof=latest_quote_status(args.root,datetime.now(TZ));result['latest_session_proof']=proof
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        return 0 if proof['paired_ready'] and not result['errors'] else 2
     if args.action=='collect':
         result=collect(args.root,budget=args.budget)
         print(json.dumps(result,ensure_ascii=False,indent=2))
