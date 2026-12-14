@@ -1,0 +1,7 @@
+python -m pytest -q tests/test_h259_r8h1_weekend_quote.py
+..................... [100%]
+21 passed in 2.09s
+3 modified Python files compiled successfully.
+R8 manifest Git blob matched official main: b3c08176aa356c614b3b253143db17843d35d9b0
+Manifest verified 183 / 183; missing []
+Integration: real Page08 function extracted via AST, external quote/clock/data normalization and persistence not live. Full application regression and cloud deployment not performed.

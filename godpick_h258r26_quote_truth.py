@@ -2,7 +2,7 @@
 A historical close is never assigned today's date; market collisions fail closed.
 No network, no changes to historical recommendation identity or quote archives.
 """
-from datetime import datetime, time
+from datetime import date, datetime, time
 import math
 from pathlib import Path
 
@@ -57,12 +57,22 @@ def prefer_official(quote, official, today, *, now_time=""):
     return quote,False
 
 
-def quote_rejection(price,day,quote_time,old_day,old_time,rec_day,today,*,now_time=''):
+def quote_rejection(price,day,quote_time,old_day,old_time,rec_day,today,*,now_time='',verified_completed_day=''):
+    # R8-H1: only an independently verified latest completed close can
+    # distinguish a same-day weekend recommendation from a stale quote.
+    # Preserve all existing future/older-saved-price guards.
     if not valid_price(price):return 'NO_VALID_PRICE'
     if not day:return 'DATE_UNVERIFIED'
     if day>today or (day==today and now_time and quote_time and quote_time>now_time):return 'FUTURE_QUOTE'
     if old_day and day<old_day:return 'STALE_DATE'
     if rec_day and rec_day<today and day<=rec_day:return 'WAIT_NEW_TRADE'
-    if rec_day and day<rec_day:return 'STALE_DATE'
+    if rec_day and day<rec_day:
+        if rec_day==today and day==verified_completed_day:
+            try:
+                if date.fromisoformat(today).weekday()>=5:
+                    return 'WAIT_NEW_TRADE'
+            except (ValueError, TypeError):
+                pass
+        return 'STALE_DATE'
     if old_day==day and old_time and (not quote_time or quote_time<old_time):return 'STALE_TIME'
     return ''

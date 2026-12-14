@@ -245,8 +245,8 @@
       "sha256": "01221bba7925c5f56602668fafce31a9e6048d542c84eba670864c8486d1f284"
     },
     "godpick_h258r13_direct.py": {
-      "git_blob": "8514cef79410c3bba03876af32de509158a98930",
-      "sha256": "ec48feec098aff97910f3f03450ec93777ac4f0e51ca55b5cddff1ed190c8def"
+      "sha256": "ec0d7d2da3efda5e716795633cda3ce62a816f6330099c76afcd51eb83cc890b",
+      "git_blob": "6993c4d5c73930f5ab4538962f13e79b47ccd041"
     },
     "godpick_h258r19_market_scope.py": {
       "git_blob": "26d879f39fb654508d927af17d0fb02dbb4c444f",
@@ -269,8 +269,8 @@
       "sha256": "192a0790419251c8704cf593c0b7a5598125b7139f285f3debf7d6d85f8e6c6e"
     },
     "godpick_h258r26_quote_truth.py": {
-      "git_blob": "a5f82251ee81c51e8fb989f2db61a6e8c43d981f",
-      "sha256": "6c495124e6f3fa36e7fd39c63cd7c02f51127bc04687f175a118d3e365ed19aa"
+      "sha256": "acad16fd10c707c9fe2a7ea8df144e4b161705773c2d71e9037a5ac0d746752d",
+      "git_blob": "de72b2e2ba852e8d42f6a4e9e582dcb4fb4e6fa4"
     },
     "godpick_h258r27_evidence.py": {
       "git_blob": "533a9e7794ade9cf69791ac7a430bd35c019afdb",
@@ -409,8 +409,8 @@
       "sha256": "fb548f038af702b5325edca24e287bb2bf8a1ff363eefe9cc087cc4edc10b03a"
     },
     "pages/8_股神推薦紀錄.py": {
-      "git_blob": "1b3c980b96b72a1572c02665db6415aa8d1c4a4f",
-      "sha256": "a79e9803d001301891f612cdc68d6f23df79c8b06f83359411b874ec050408c3"
+      "sha256": "4c9bcf6e03f890178323be0aa42f31e5b89c082d093e64e2f88296acb46d67ee",
+      "git_blob": "79524ce72d14021dddc96801b1c38096a887b275"
     },
     "requirements.txt": {
       "git_blob": "9db58f5627183eacac57d74ed7916bdb715b1100",

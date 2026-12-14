@@ -4428,7 +4428,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
     if df is None or df.empty:
         out = _ensure_godpick_record_columns(pd.DataFrame())
         out.attrs["latest_refresh_summary"] = {
-            "target": 0, "success": 0, "fail": 0, "skipped": 0, "limited": 0, "batches": 0,
+            "target": 0, "success": 0, "fail": 0, "actual_failure": 0, "skipped": 0, "limited": 0, "batches": 0,
             "preserved_old_price": 0, "waiting_new_trade": 0, "stale_quote": 0,
             "unverified_date": 0, "pnl_calculated": 0, "missing_basis": 0, "unchanged_price": 0,
         }
@@ -4528,9 +4528,18 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
             source_key = _safe_str(price_src) or "UNKNOWN"
             source_counts[source_key] = source_counts.get(source_key, 0) + 1
 
+            # Bind the wait classification to the actual verified archive row.
+            # Never infer a holiday from the provider date alone. Preserve old
+            # price/date/source and do not mark the prior close as a new trade.
+            verified_completed_day = ""
+            official_row = archive_map.get(code)
+            if (used_archive and archive_status == "VERIFIED" and official_row
+                    and (latest, used_market, price_src, quote_date, quote_time) == official_row
+                    and used_market == _safe_str(payload.get("市場別"))):
+                verified_completed_day = quote_date
             reason = quote_rejection(latest, quote_date, quote_time, old_quote_date,
                 _normalize_quote_time_v176(payload.get("最新價資料時間")), rec_date, today_text,
-                now_time=_tw_now().strftime("%H:%M:%S"))
+                now_time=_tw_now().strftime("%H:%M:%S"), verified_completed_day=verified_completed_day)
             accept_quote = not reason
             status_text = ""
             if reason == "DATE_UNVERIFIED":
@@ -4613,6 +4622,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         "target": len(target_indexes),
         "success": success,
         "fail": fail,
+        "actual_failure": max(0, fail - waiting_new_trade),
         "skipped": skipped,
         "limited": 0,
         "batch_size": batch_size,
@@ -6543,7 +6553,7 @@ def main():
                 msg = (
                     f"V179 最新價／損益更新完成：符合條件 {summary.get('target', 0)} 筆，"
                     f"分 {summary.get('batches', 0)} 批；行情成功 {summary.get('success', 0)} 筆，"
-                    f"失敗或沒有新交易日 {summary.get('fail', 0)} 筆，保留舊價 {summary.get('preserved_old_price', 0)} 筆；"
+                    f"實際行情異常 {summary.get('actual_failure', summary.get('fail', 0))} 筆，未更新合計 {summary.get('fail', 0)} 筆，保留舊價 {summary.get('preserved_old_price', 0)} 筆；"
                     f"等待新交易日 {summary.get('waiting_new_trade', 0)} 筆，日期未驗證 {summary.get('unverified_date', 0)} 筆；"
                     f"已算出損益 {summary.get('pnl_calculated', 0)} 筆，缺少推薦基準價 {summary.get('missing_basis', 0)} 筆。"
                     f"{official_note}{auto_save_note}。"
