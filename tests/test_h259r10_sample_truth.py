@@ -85,3 +85,14 @@ def test_recommendation_snapshot_keeps_independent_rebuild(monkeypatch,tmp_path)
     assert ok and state['last_run_summary']['eligible_samples']==0
     assert state['daily_experience_profile']==prior['daily_experience_profile']
     assert l.learning_display_state(state)[0]['eligible_samples']==8
+
+
+def test_r12_research_day_study_persists_without_production_learning(monkeypatch,tmp_path):
+    monkeypatch.setattr(l,'load_learning_state',lambda **kw:{'last_run_summary':{'eligible_samples':9}})
+    state,_=l.refresh_learning_state_from_records(base_dir=tmp_path,persist_remote=False,records=[raw()])
+    p=state['daily_experience_profile'];q=p['research_profile']['independent_day_study']['official_raw_by_horizon']['1']
+    assert q['samples']==1 and q['distinct_anchor_days']==1 and q['equal_day_mean_pct']==3
+    assert p['eligible_samples']==0 and p['global_metrics']['adjustment']==0
+    assert state['last_run_summary']['eligible_samples']==9
+    saved=json.loads((tmp_path/l.LEARNING_STATE_FILE).read_text())
+    assert saved['daily_experience_profile']['research_profile']['independent_day_study']==p['research_profile']['independent_day_study']

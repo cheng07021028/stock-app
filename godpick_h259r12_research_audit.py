@@ -1,0 +1,120 @@
+"""R12: read-only fresh maturity audit and independent research-day statistics.
+No recommendation/weight/history/schedule writes; never fetch quotes in the UI.
+"""
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+from statistics import mean
+from godpick_h250r2_nday import TZ, PERIODS, identity, text
+from godpick_h250r9_evidence import effective_identity, saved_nday, resolve
+from godpick_h258r22_reference_audit import excluded_from_learning
+
+VERSION = 'H259-R12'
+
+
+def day_cohorts(groups):
+    """Each group is a unique market/code/evidence-anchor day, not an independent trade.
+    Equal-date average controls concentration; no forecast, no weight fitting.
+    """
+    by_day = defaultdict(list)
+    for key, vals in groups.items():
+        if len(vals) == 1:
+            by_day[key[2]].append(next(iter(vals)))
+    daily = [{'日期':d,'樣本數':len(v),'平均報酬%':round(mean(v),4),
+              '正報酬比例%':round(100*sum(x>0 for x in v)/len(v),2)}
+             for d,v in sorted(by_day.items())]
+    # Never treat correlated observations or a tiny number of dates as a model.
+    return {'samples':sum(map(len,by_day.values())), 'distinct_anchor_days':len(daily),
+            'equal_day_mean_pct':round(mean(mean(v) for v in by_day.values()),4) if daily else None,
+            'positive_day_pct':round(100*sum(mean(v)>0 for v in by_day.values())/len(daily),2) if daily else None,
+            'max_day_share_pct':round(100*max(map(len,by_day.values()))/sum(map(len,by_day.values())),2) if daily else None,
+            'state':'DESCRIPTIVE_ONLY' if daily else 'NO_EVIDENCE',
+            'daily':daily[-60:], 'daily_truncated':len(daily)>60}
+
+
+def current_audit(rows, root, *, now=None, archive=None):
+    """Fresh *local* official archive validation; a stale calendar never certifies NOT_DUE.
+    Uses existing official identity resolution, including closed publication days.
+    Does not make network calls or write evidence. A saved proof is not a fresh proof.
+    """
+    from godpick_h250r7_tracking import load_archive
+    from godpick_h250r10_recovery import period_audit
+    from godpick_h258_calendar import status
+    now=now or datetime.now(TZ); root=Path(root)
+    result={'version':VERSION,'scope':'READ_ONLY_LOCAL_OFFICIAL_ARCHIVE', 'asof':now.isoformat(),
+            'input_count':len(rows),'calendar':{},'status':'ARCHIVE_PENDING', 'counts':{},'rows':[],
+            'due_missing_periods':None,'not_due_periods':None,'trade_authority_changed':False}
+    if archive is None:
+        calstate=status(root/'data/h190',now);result['calendar']=calstate
+        if not calstate.get('ready'):return result
+        try:archive=load_archive(root,now)
+        except Exception as exc:
+            result['archive_error_type']=type(exc).__name__;return result
+        if archive.latest!=calstate.get('latest'):
+            result['archive_error_type']='CALENDAR_LATEST_MISMATCH';return result
+    else:
+        # Explicitly injected archive only for deterministic tests / trusted caller.
+        result['calendar']={'ready':True,'latest':archive.latest,'source':'INJECTED_ARCHIVE'}
+    if not archive.latest:return result
+    ids=Counter(text(r.get('record_id')) for r in rows if isinstance(r,dict)); counts={str(n):Counter() for n in PERIODS}
+    due=not_due=0; errors=0
+    for i,row in enumerate(rows,1):
+        row=row if isinstance(row,dict) else {}; orig=identity(row,now)
+        detail={'序號':i,'股票代號':orig[2] if orig else '', '推薦發布日':orig[3] if orig else '', '行情基準日':'','有效市場':''}
+        reason=None; periods={}; effective=None
+        if not orig or ids[orig[0]]!=1:reason='IDENTITY_PENDING'
+        elif excluded_from_learning(row):reason='STALE_REFERENCE'
+        elif text(row.get('資料來源')) in ('本輪推薦清單','最新推薦快照','godpick_recommend_list.json'):reason='PROJECTION_EXCLUDED'
+        else:
+            try:
+                eff,mapping,why=resolve(row,archive)
+                if why:reason=why
+                else:
+                    effective=identity(eff,now)
+                    if not effective:reason='IDENTITY_PENDING'
+                    elif effective[3] not in archive.cal.dayset:reason=archive.cal.reason(effective[3])
+                    else:
+                        detail.update(行情基準日=effective[3],有效市場=effective[1])
+                        periods=period_audit(eff,archive,effective)
+                        # A mapping inferred from today's archive is not yet a saved receipt.
+                        # Verify against the original publication identity too.
+            except Exception as exc:
+                reason='ROW_AUDIT_ERROR';detail['錯誤類型']=type(exc).__name__;errors+=1
+        for n in PERIODS:
+            span=archive.cal.span(effective[3],n) if effective and not reason else None
+            if reason:state=reason
+            elif not span:state=periods.get(str(n),'CALENDAR_GAP')
+            elif span[-1]<=orig[3]:state='TARGET_NOT_AFTER_PUBLICATION'
+            else:
+                state=periods.get(str(n),'PROOF_PENDING')
+                if state=='VERIFIED':
+                    try:
+                        if effective_identity(row,now)!=effective or saved_nday(row,n,now) is None:state='PROOF_PENDING'
+                    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):state='PROOF_PENDING'
+                if state in ('BASE_PENDING','QUOTE_PENDING','PROOF_PENDING'):due+=1
+            if state=='NOT_DUE':not_due+=1
+            counts[str(n)][state]+=1;detail[f'T+{n}']=state
+            detail[f'T+{n}目標日']=span[-1] if span else ''
+        if len(result['rows'])<500:result['rows'].append(detail)
+    unknown=sum(v for c in counts.values() for k,v in c.items() if k not in ('VERIFIED','NOT_DUE','BASE_PENDING','QUOTE_PENDING','PROOF_PENDING'))
+    result.update(status='AUDIT_PARTIAL' if errors else 'AUDITED',unknown_periods=unknown,counts={n:dict(c) for n,c in counts.items()},due_missing_periods=due,not_due_periods=not_due,displayed_rows=len(result['rows']),truncated=len(rows)>len(result['rows']))
+    return result
+
+
+def market_review(root, *, now=None, latest=None):
+    """Consume existing H206 sealed snapshot only; never rebuild or infer formal misses.
+    If stale, do not present yesterday's comparison as today's research.
+    """
+    from godpick_h206_market_gap import load
+    now=now or datetime.now(TZ)
+    try:b=load(root,now)
+    except Exception:return {'status':'SOURCE_PENDING'}
+    if not latest or not b or b.get('day')!=latest or b.get('status')!='MARKET_READY':
+        return {'status':'STALE_OR_PENDING','snapshot_day':b.get('day') if b else None,'expected_day':latest}
+    coverage=b.get('coverage') or {}; prior=b.get('prior_research') or {}
+    if set(coverage)!= {'TWSE','TPEX'} or any(not isinstance(v,dict) or (v.get('雙日覆蓋率%') or 0)<95 for v in coverage.values()):
+        return {'status':'COVERAGE_PENDING','snapshot_day':latest}
+    summary=b.get('h251_summary') or {}
+    return {'status':'SEALED_RESEARCH_ONLY','snapshot_day':latest,'coverage':coverage,'prior_research':prior,
+            'h251_status':summary.get('status','NOT_AVAILABLE'),'h251_counts':summary.get('counts',{}),
+            'notice':'前日研究封存與市場強勢股比較，非正式漏選；H251為同一H206封存的影子審查摘要，不調整正式權重。'}

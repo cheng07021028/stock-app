@@ -57,7 +57,7 @@ def test_full_render_preserves_receipt_and_all_seven_tables():
     assert research['平均原價報酬%'].iloc[0]==0 and pd.isna(research['平均原價報酬%'].iloc[1])
     assert r==before
     assert json.loads(st.download['data'])['results']['full']==before
-    assert st.download['file_name']=='H259R11_AI_Learning_Diag.json'
+    assert st.download['file_name']=='H259R12_AI_Learning_Diag.json'
 
 
 def test_verify_render_preserves_unknown_and_false():
@@ -116,3 +116,14 @@ def test_r11_evidence_tables_safe():
     assert len(st.tables)==10
     assert list(next(x for x in st.tables if '股票代號' in x)['股票代號'])==['2330','2317']
     assert json.loads(st.download['data'])['results']['full']==r
+
+
+def test_r12_current_audit_tables_and_download():
+    r={'action':'current_audit','ok':True,'warning':True,'details':{'authority_count':14,'current_audit':{'status':'AUDITED','calendar':{'latest':'2026-12-14'},'due_missing_periods':1,'not_due_periods':1,'unknown_periods':0,'counts':{'5':{'PROOF_PENDING':1,'NOT_DUE':1}},'rows':[{'股票代號':'2330','T+5目標日':'2026-12-14','T+5':'PROOF_PENDING'},{'股票代號':'2317','T+5目標日':'','T+5':'NOT_DUE'}]},'market_review':{'status':'STALE_OR_PENDING'}}}
+    st=FakeStreamlit(r);c.render(st)
+    assert len(st.tables)==3 and st.jsons[0]['status']=='STALE_OR_PENDING'
+    assert json.loads(st.download['data'])['results']['current_audit']==r
+    r2=full_receipt();r2['details']['learning']['learning_summary']['研究樣本分流']['independent_day_study']={'official_raw_by_horizon':{'1':{'samples':1,'distinct_anchor_days':1,'equal_day_mean_pct':0.0}},'stored_h103_t1':{'samples':0,'distinct_anchor_days':0}}
+    st=FakeStreamlit(r2);c.render(st)
+    study=next(df for df in st.tables if '等權日均報酬%' in df)
+    assert study.iloc[0]['等權日均報酬%']==0 and pd.isna(study.iloc[1]['等權日均報酬%'])
