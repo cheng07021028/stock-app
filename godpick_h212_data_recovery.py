@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, time
 from math import ceil
 from pathlib import Path
 import io, math, time as wall
+import unicodedata
+from datetime import date
 import godpick_h190_market_archive as ar
 import godpick_h191_opportunity_engine as tech
 import godpick_h194_performance as perf
@@ -17,10 +19,31 @@ ROOT=Path(__file__).resolve().parent
 REL=Path('data/h212/repair.json')
 
 
+def other_market_review(rosters,market,code,name,missing,now):
+    """Current roster identity is not a historical membership ledger. Only
+    rank missing days on/after the other market's verified listing date lower;
+    do not remove the stock, shift a quote, or assert a transfer event.
+    """
+    other='TPEX' if market=='TWSE' else 'TWSE'
+    current=rosters.get(market);opposite=rosters.get(other)
+    if current is None or opposite is None or code in current:return None
+    item=opposite.get(code,{})
+    norm=lambda x:''.join(unicodedata.normalize('NFKC',str(x or '')).split())
+    if not norm(name) or norm(name)!=norm(item.get('name')) or not item.get('isin'):return None
+    day=item.get('listing_day')
+    try:
+        if date.fromisoformat(day).isoformat()!=day or day>perf.stamp(now).date().isoformat():return None
+    except (ValueError,TypeError):return None
+    ds=sorted(set(d for d in missing if d>=day))
+    if not ds:return None
+    return {'market':other,'listing_day':day,'isin':item['isin'],'days':ds,
+            'status':'OTHER_MARKET_CURRENT_IDENTITY_REVIEW_ONLY'}
+
+
 def gaps(root,now,technical=None):
     root=Path(root);now=perf.stamp(now);p=root/'data/h190';t=technical if technical is not None else tech.run(root,now=now,top=100)
     cal,markets,rows,errors=ar._index(p,asof=now);day=t['asof'];expected=sorted({d for ds in cal.values() for d in ds if d<=day})[-60:]
-    u=tech.master_map(tech.read_json(root/'stock_master_cache.json',[]));diagnostics={(r['市場'],r['股票代號']):r for r in t['diagnostic']};detail=[];byday=Counter();near=Counter();two=Counter();counts=Counter();missing_days=[];targets_by_day=defaultdict(set)
+    u=tech.master_map(tech.read_json(root/'stock_master_cache.json',[]));diagnostics={(r['市場'],r['股票代號']):r for r in t['diagnostic']};detail=[];byday=Counter();near=Counter();two=Counter();counts=Counter();missing_days=[];targets_by_day=defaultdict(set);route_by_day=defaultdict(set)
     # R19: distinguish raw-session completeness from technical validity. A
     # complete 60-day series can still fail the raw-price/corporate-action gate.
     # Current roster is only evidence for review, never a historical universe.
@@ -51,6 +74,8 @@ def gaps(root,now,technical=None):
         elif absent and available==set(expected[expected.index(min(available)):]):kind='期初連續缺口／上市狀態待核'
         elif absent:kind='個股缺日／無成交或來源漏列待核'
         rr=rosters.get(m);listing=(rr or {}).get(c,{}).get('listing_day');roster_status='ROSTER_UNAVAILABLE' if rr is None else 'PRESENT_CURRENT_ROSTER' if c in rr else 'ABSENT_CURRENT_ROSTER_NOT_DELIST_PROOF'
+        route=other_market_review(rosters,m,c,r.get('股票名稱'),absent,now)
+        route_days=set(route['days']) if route else set()
         before_listing=sum(1 for d in absent if listing and d<listing)
         if absent:
             rc['roster_absent']+=int(roster_status=='ABSENT_CURRENT_ROSTER_NOT_DELIST_PROOF');rc['pre_listing_review']+=int(bool(before_listing))
@@ -58,16 +83,17 @@ def gaps(root,now,technical=None):
         for d in absent:
             if d in markets[m]:
                 byday[m,d]+=1;targets_by_day[m,d].add(c)
+                if d in route_days:route_by_day[m,d].add(c)
                 # Ranking only; even a suspected listing-date issue remains
                 # visible and eligible for ordinary evidence recovery.
                 if len(expected)==60 and len(absent)==1:near[m,d]+=1
                 elif len(expected)==60 and len(absent)==2:two[m,d]+=1
-        detail.append({**r,'資料日':day,'原診斷':reason,'缺口類型':kind,'有效日數':len(available),'缺日數':len(absent),'缺日期':'、'.join(absent),'名冊狀態':roster_status,'名冊上市日':listing,'名冊上市日前缺日數':before_listing})
+        detail.append({**r,'資料日':day,'原診斷':reason,'缺口類型':kind,'有效日數':len(available),'缺日數':len(absent),'缺日期':'、'.join(absent),'名冊狀態':roster_status,'名冊上市日':listing,'名冊上市日前缺日數':before_listing,'r27_other_market_review':route})
     window={}
     for m,rc in raw_counts.items():
         n=rc['universe'];valid=t.get('coverage',{}).get(m,{}).get('valid');minimum=ceil(n*.95)
         window[m]={**{k:rc[k] for k in ('universe','raw_complete','raw_missing','missing_stock_days','one_day_missing','two_days_missing','no_rows','calendar_pending','roster_absent','pre_listing_review')},'minimum_95':minimum,'technical_valid':valid,'technical_gap_to_95':max(0,minimum-valid) if type(valid) is int and 0<=valid<=n else None,'raw_gap_to_95':max(0,minimum-rc['raw_complete']) if len(expected)==60 and n else None}
-    queue=[{'市場':m,'交易日':d,'缺檔數':n,'補一日可完成原價視窗':near[m,d],'尚缺兩日股票':two[m,d],'缺價代號':sorted(targets_by_day[m,d])} for (m,d),n in sorted(byday.items(),key=lambda x:(-near[x[0]],-two[x[0]],-x[1],x[0]))]
+    queue=[{'市場':m,'交易日':d,'缺檔數':n,'補一日可完成原價視窗':near[m,d],'尚缺兩日股票':two[m,d],'缺價代號':sorted(targets_by_day[m,d]),'r27_other_market_review_codes':sorted(route_by_day[m,d])} for (m,d),n in sorted(byday.items(),key=lambda x:(-near[x[0]],-two[x[0]],-x[1],x[0]))]
     return {'expected_sessions':expected,'day':day,'coverage':t['coverage'],'calendar_days':len(expected),'market_missing':missing_days,'archive_errors':errors,'stock_gaps':detail,'gap_summary':[{'市場':m,'原因':k,'檔數':v} for (m,k),v in sorted(counts.items())],'day_queue':queue,'technical_status':t['status'],'history_window':{'version':'H259-R19','scope':'RAW_SESSION_COMPLETENESS_NOT_TECHNICAL_APPROVAL','start':expected[0] if expected else None,'end':expected[-1] if expected else None,'calendar_days':len(expected),'markets':window,'roster_errors':roster_errors}}
 
 
@@ -141,6 +167,28 @@ def evidence_gap_summary(gap,state,monthly_state,now):
             roster[m][r.get('名冊狀態','ROSTER_UNAVAILABLE')]+=1
     return {'version':R21,'scope':'CURRENT_MISSING_STOCK_DAYS_ONLY_NO_DENOMINATOR_CHANGE','markets':{m:{'missing_stock_days':sum(counts[m].values()),'monthly_status_counts':dict(counts[m]),'daily_status_counts':dict(daily[m]),'roster_status_counts':dict(roster[m])} for m in ar.URLS}}
 
+def targeted_monthly_candidates(queue,monthly_state,now):
+    """Only source-matched, dated corroboration for a currently missing code.
+
+    This is a recheck priority, never authority to import a monthly quote.
+    R22 retains the original per-day observation across subsequent errors.
+    """
+    from godpick_h213_quality_gate import URLS as monthly_urls
+    now=perf.stamp(now);out=defaultdict(dict)
+    if not isinstance(monthly_state,dict):return {}
+    for key,entry in monthly_state.items():
+        try:m,c,_=key.split(':')
+        except (ValueError,AttributeError):continue
+        for day,record in scope22.monthly_evidence(key,entry,now).items():
+            row=record['detail'];target=queue.get((m,day),{})
+            if c not in target.get('缺價代號',[]):continue
+            if row.get('補證狀態')!='CROSS_REPORT_CANDIDATE' or row.get('來源')!=monthly_urls.get(m):continue
+            overlap=row.get('一致重疊日');conflict=row.get('衝突日數')
+            if type(overlap) is not int or overlap<3 or type(conflict) is not int or conflict!=0:continue
+            out[m,day][c]=perf.stamp(record['at'])
+    return dict(out)
+
+
 def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
     """Re-fetch dated official batches; additions only; cooldown stops futile repeats.
     Missing whole dates remain H190's responsibility; corrupt original files require manual audit.
@@ -159,19 +207,14 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
     tried=[];added=0;fail=Counter();n=0
     # Round-robin market queues to avoid one market consuming the entire budget.
     qs={m:[] for m in ar.URLS}
-    # H213 cross-report candidates prioritize a fresh full-market recheck once
-    # per observation. Monthly evidence alone never changes the quote archive.
-    corroboration={};monthly_state={}
+    # R27: preserve the original observation time and stock identity. A
+    # newer monthly receipt for an unrelated or already repaired stock must
+    # never bypass a whole market day's cooldown.
+    monthly_state={}
     try:
         h=ar._read(root/'data/h213/monthly_health.json')
         if h.get('version')=='V191-H213-QUALITY-GATE' and perf.stamp(h['asof'])<=now:
-            monthly_state=h['attempts']
-            for v in monthly_state.values():
-                at=perf.stamp(v['at'])
-                if at>now:continue
-                for x in v.get('detail',[]):
-                    if x.get('補證狀態')=='CROSS_REPORT_CANDIDATE':
-                        k=x['市場']+':'+x['交易日'];corroboration[k]=max(at.isoformat(),corroboration.get(k,''))
+            if isinstance(h.get('attempts'),dict):monthly_state=h['attempts']
     except (OSError,ValueError,TypeError,KeyError):pass
     # R15: reserve priority inside the existing bounded queue for the latest
     # paired-session H206 coverage deficit; no new worker or extra budget.
@@ -194,8 +237,9 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
     for key,row in priority.items():
         base=queue.get(key,{})
         queue[key]={**base,**row,'缺價代號':sorted(set(base.get('缺價代號',[]))|set(row.get('缺價代號',[])))}
+    evidence=targeted_monthly_candidates(queue,monthly_state,now)
     cooldown_skips=[];history_skips=[];chain_skips=[];legacy_audit_due=[]
-    for row in sorted(queue.values(),key=lambda x:((x['市場'],x['交易日']) not in priority,not bool(corroboration.get(x['市場']+':'+x['交易日'])), -x.get('補一日可完成原價視窗',0),-x.get('尚缺兩日股票',0),-x['缺檔數'],x['市場'],x['交易日'])):
+    for row in sorted(queue.values(),key=lambda x:((x['市場'],x['交易日']) not in priority,-len(evidence.get((x['市場'],x['交易日']),{})), -x.get('補一日可完成原價視窗',0),-x.get('尚缺兩日股票',0),-(x['缺檔數']-len(x.get('r27_other_market_review_codes',[]))),-x['缺檔數'],x['市場'],x['交易日'])):
         m,d=row['市場'],row['交易日'];k=m+':'+d
         # R19: historical supplements are immutable but not final. Permit
         # additional official full-day observations through the existing chain.
@@ -219,7 +263,16 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
         try:
             at=perf.stamp(prev['at']); next_at=at+timedelta(hours=hours); due=next_at<=now
         except (ValueError,KeyError,TypeError):due=True;next_at=None
-        if due or (corroboration.get(k,'')>prev.get('at','') and prev.get('status')=='NO_NEW_VALID_ROWS'):qs[m].append(row)
+        fresh_codes=[]
+        if prev.get('status')=='NO_NEW_VALID_ROWS':
+            try:
+                last=perf.stamp(prev['at'])
+                fresh_codes=sorted(c for c,at in evidence.get((m,d),{}).items() if at>last)
+            except (ValueError,KeyError,TypeError):pass
+        if due or fresh_codes:
+            qs[m].append({**row,'r27_cross_report_codes':sorted(evidence.get((m,d),{})),
+                          'r27_fresh_cross_report_codes':fresh_codes,
+                          'r27_cooldown_bypass':bool(not due and fresh_codes)})
         else:
             skip={**row,'last_status':prev.get('status'),'next_retry_at':next_at.isoformat() if next_at else None,'cooldown_hours':hours}
             (cooldown_skips if (m,d) in priority else history_skips).append(skip)
@@ -249,6 +302,13 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
             state[k]={**v,'r21_audit_attempted':True,'at':stamp.isoformat()};tried.append({**x,**state[k]})
             wall.sleep(pause)
     now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'h206_cooldown_skips':cooldown_skips,'history_cooldown_skips':history_skips,'history_chain_skips':chain_skips,'history_window_before':before.get('history_window',{}),'history_window_after':after.get('history_window',{}),'history_queue_count':len(queue),'r21_legacy_audit_candidates':legacy_audit_due,'r21_gap_evidence':evidence_gap_summary(after,state,monthly_state,now),'trade_authority_changed':False}
+    out['r27_recovery_focus']={'version':'H259-R27','scope':'EXACT_CURRENT_MISSING_STOCK_DAY_MONTHLY_EVIDENCE_ONLY',
+        'targeted_stock_days':sum(len(v) for v in evidence.values()),'targeted_market_days':len(evidence),
+        'other_market_identity_reviews':[{'source_market':r['市場'],'code':r['股票代號'],**r['r27_other_market_review']} for r in after.get('stock_gaps',[]) if r.get('r27_other_market_review')],
+        'excluded_from_formal_universe':0,
+        'cross_report_requests':sum(bool(x.get('r27_cross_report_codes')) for x in tried),
+        'fresh_evidence_bypasses':sum(bool(x.get('r27_cooldown_bypass')) for x in tried),
+        'formal_acceptance_changed':False}
     out['r22_scope_governance']=scope22.build(after,state,monthly_state,now)
     try:
         from godpick_h259r23_market_events import build as event_review

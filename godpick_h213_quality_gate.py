@@ -100,12 +100,13 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
         if old['version']==VERSION and perf.stamp(old['asof'])<=now:state=old['attempts']
     except (OSError,ValueError,KeyError,TypeError):pass
     state={k:v for k,v in state.items() if k.split(':')[-1]>=(now.date()-timedelta(days=120)).isoformat()[:7]}
-    near={}
+    near={};route_days=defaultdict(set)
     for r in g['stock_gaps']:
         for d in r['缺日期'].split('、'):
             if d:
                 key=(r['市場'],r['股票代號'],d[:7]);q[key].add(d)
                 if g.get('calendar_days')==60 and r.get('缺日數') in (1,2):near[key]=r['缺日數']
+                if d in (r.get('r27_other_market_review') or {}).get('days',[]):route_days[key].add(d)
     # R16: use the existing monthly request budget to prioritize actual H206
     # paired-session gaps, single missing day first; preserve other queue work.
     targets={};priority_error=None
@@ -122,7 +123,14 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
     except Exception as exc:priority_error=type(exc).__name__
     # Reserve two thirds for TPEX initially, but never starve TWSE.
     queues={m:[] for m in URLS}
-    for k,ds in sorted(q.items(),key=lambda x:(targets.get(x[0],{}).get('priority',3),near.get(x[0],3),-len(x[1]),x[0])):
+    def evidence_priority(k,ds):
+        # Rank current gaps without dated evidence above repeated known
+        # no-quote reports, within the existing H206 priority class.
+        known=scope22.monthly_evidence(':'.join(k),state.get(':'.join(k),{}),now)
+        unseen=sum(d not in known for d in ds)
+        positive=sum(known.get(d,{}).get('detail',{}).get('補證狀態') in ('CROSS_REPORT_CANDIDATE','SCOPE_REVIEW') for d in ds)
+        return (bool(ds and set(ds)<=route_days.get(k,set())),0 if unseen else 1 if positive else 2, -unseen)
+    for k,ds in sorted(q.items(),key=lambda x:(targets.get(x[0],{}).get('priority',3),*evidence_priority(x[0],x[1]),near.get(x[0],3),-len(x[1]),x[0])):
         old=state.get(':'.join(k),{})
         try:
             at=perf.stamp(old['at'])
@@ -170,7 +178,7 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
             tries.append({'market':m,'code':c,'month':month,'h206_pair_priority':(m,c,month) in targets,'history_near_complete_days':near.get((m,c,month)),**{key:val for key,val in current.items() if key!='r22_dated_evidence'}});wall.sleep(pause)
     final_keys={(x['market'],x['code'],x['month']) for x in tries}
     unresolved=[{'market':mk,'code':co,'month':mo,'reason':state[':'.join((mk,co,mo))].get('reason')} for mk,co,mo in sorted(final_keys) if state[':'.join((mk,co,mo))]['status']=='ERROR']
-    result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'r22_timeout_requeues':len(retried),'r25_timeout_retry_policy':'NEXT_SAME_MARKET_TURN_WITHIN_BUDGET','r25_timeout_retry_attempted':sum(max(0,sum((y['market'],y['code'],y['month'])==key for y in tries)-1) for key in final_keys),'r22_unresolved_errors':unresolved,'h206_priority_requests':sum(x['h206_pair_priority'] for x in tries),'h206_priority_targets':len(targets),'h206_priority_error':priority_error,'history_near_complete_requests':sum(x['history_near_complete_days'] in (1,2) for x in tries),'history_near_complete_targets':len(near),'trade_authority_changed':False}
+    result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'r22_timeout_requeues':len(retried),'r27_queue_policy':'H206_PRIORITY_THEN_SAME_MARKET_AND_DATED_EVIDENCE','r25_timeout_retry_policy':'NEXT_SAME_MARKET_TURN_WITHIN_BUDGET','r25_timeout_retry_attempted':sum(max(0,sum((y['market'],y['code'],y['month'])==key for y in tries)-1) for key in final_keys),'r22_unresolved_errors':unresolved,'h206_priority_requests':sum(x['h206_pair_priority'] for x in tries),'h206_priority_targets':len(targets),'h206_priority_error':priority_error,'history_near_complete_requests':sum(x['history_near_complete_days'] in (1,2) for x in tries),'history_near_complete_targets':len(near),'trade_authority_changed':False}
     ar._write(p,ar._seal(result));return result
 
 
