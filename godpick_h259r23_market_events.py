@@ -41,7 +41,8 @@ def parse_csv(text,source):
         f=[_norm(x) for x in row];indexes={k:[j for j,x in enumerate(f) if x in a] for k,a in wanted.items()}
         if all(len(v)==1 for v in indexes.values()):headers.append((i,{k:v[0] for k,v in indexes.items()}))
     if len(headers)!=1:raise ValueError('missing or ambiguous official CSV headers')
-    i,idx=headers[0];out=[];seen=set()
+    i,idx=headers[0];out=[];seen=set();split_events=defaultdict(set)
+    split_layout=source=='TPEX_HALT' and ('資料日期' in [_norm(x) for x in data[i]] or any(len(x)>max(idx.values()) and CODE.fullmatch(_norm(x[idx['code']])) and not _norm(x[idx['start']]) and _norm(x[idx['end']]) for x in data[i+1:]))
     for row in data[i+1:]:
         if not any(_norm(x) for x in row):continue
         if len(row)<=max(idx.values()):
@@ -52,6 +53,18 @@ def parse_csv(text,source):
         if not CODE.fullmatch(c):continue
         name=row[idx['name']].strip()
         if not name:raise ValueError('missing security name')
+        # TPEx publishes separate halt and resume rows (same security/name).
+        # Keep combined rows compatible with R23. Never infer a missing date.
+        if split_layout:
+            a,b=_norm(row[idx['start']]),_norm(row[idx['end']])
+            blank=('','--','---','-','尚未恢復','未恢復','N/A')
+            if a in blank:
+                if b in blank:raise ValueError('event has neither date')
+                split_events[c,name].add(('resume',_day(b),row[idx['end_time']].strip()))
+                continue
+            if b in blank:
+                split_events[c,name].add(('halt',_day(a),row[idx['start_time']].strip()))
+                continue
         start=_day(row[idx['start']]);end=None
         if kind=='HALT':
             raw_end=_norm(row[idx['end']])
@@ -60,7 +73,28 @@ def parse_csv(text,source):
         rec={'market':market,'code':c,'name':name,'kind':kind,'start_day':start,'end_day':end,'start_time':row[idx['start_time']].strip() if kind=='HALT' else None,'end_time':row[idx['end_time']].strip() if kind=='HALT' else None}
         k=tuple(rec.values())
         if k not in seen:out.append(rec);seen.add(k)
+    # Pair only an unambiguous chronological halt/resume sequence for the
+    # same identity. Ambiguous rows cannot establish a suspension interval.
+    for (c,name),items in sorted(split_events.items()):
+        if any(r['code']==c for r in out):raise ValueError('mixed split and combined event encoding for security')
+        pending=None
+        for typ,day,clock in sorted(items,key=lambda x:(x[1],_event_clock(x[2]),0 if x[0]=='halt' else 1)):
+            if typ=='halt':
+                if pending:raise ValueError('overlapping halt notices')
+                pending=(day,clock)
+            else:
+                if pending is None:raise ValueError('unmatched resume notice')
+                if (day,_event_clock(clock))<=(pending[0],_event_clock(pending[1])):raise ValueError('nonpositive halt interval')
+                out.append(dict(market=market,code=c,name=name,kind=kind,start_day=pending[0],end_day=day,start_time=pending[1],end_time=clock));pending=None
+        if pending:
+            out.append(dict(market=market,code=c,name=name,kind=kind,start_day=pending[0],end_day=None,start_time=pending[1],end_time=''))
     return out
+
+def _event_clock(value):
+    v=_norm(value).replace(':','')
+    if re.fullmatch(r'\d{4}',v):v+='00'
+    if not re.fullmatch(r'\d{6}',v) or int(v[:2])>23 or int(v[2:4])>59 or int(v[4:])>59:raise ValueError('invalid split event clock')
+    return v
 
 def _download(http,url):
     # bounded response, no redirects to an unverified host; do not use request date as event date
@@ -120,9 +154,14 @@ def load(root,now):
             try:v=read_snapshot(p,key,now)
             except (OSError,ValueError,KeyError,TypeError) as e:errors.append({'file':p.name,'reason':str(e)[:160]});continue
             if latest is None:latest=v
-            if v['status'] not in ('PARSED_NOTICE_ROWS','PARSED_EMPTY_NOT_COVERAGE_PROOF'):continue
+            if v['status'] not in ('PARSED_NOTICE_ROWS','PARSED_EMPTY_NOT_COVERAGE_PROOF'):
+                if key!='TPEX_HALT' or not isinstance(v.get('raw'),str):continue
+                try: recovered=parse_csv(v['raw'],key)
+                except (ValueError,TypeError,csv.Error):continue
+                if not recovered:continue
+                selected={**v,'rows':recovered,'r24_reparsed_original':True};break
             selected=v;break
-        health[key]={'latest_status':latest['status'] if latest else 'NO_VERIFIED_SNAPSHOT','latest_reason':latest.get('reason') if latest else None,'selected_observed_at':selected['observed_at'] if selected else None,'selected_rows':len(selected['rows']) if selected else None,'older_evidence_retained':bool(selected and latest and selected!=latest),'errors':errors,'coverage':'UNKNOWN_NOT_A_COMPLETE_HISTORICAL_STATUS_LEDGER'}
+        health[key]={'latest_status':latest['status'] if latest else 'NO_VERIFIED_SNAPSHOT','latest_reason':latest.get('reason') if latest else None,'selected_observed_at':selected['observed_at'] if selected else None,'selected_rows':len(selected['rows']) if selected else None,'older_evidence_retained':bool(selected and latest and selected['observed_at']!=latest['observed_at']),'r24_reparsed_original':bool(selected and selected.get('r24_reparsed_original')),'errors':errors,'coverage':'UNKNOWN_NOT_A_COMPLETE_HISTORICAL_STATUS_LEDGER'}
         if selected:
             for row in selected['rows']:
                 if row['start_day']<=now.date().isoformat():events[row['market'],row['code']].append({**row,'source_key':key,'source_url':selected['source_url'],'observed_at':selected['observed_at'],'raw_sha256':selected['raw_sha256']})

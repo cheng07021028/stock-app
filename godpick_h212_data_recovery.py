@@ -68,7 +68,7 @@ def gaps(root,now,technical=None):
         n=rc['universe'];valid=t.get('coverage',{}).get(m,{}).get('valid');minimum=ceil(n*.95)
         window[m]={**{k:rc[k] for k in ('universe','raw_complete','raw_missing','missing_stock_days','one_day_missing','two_days_missing','no_rows','calendar_pending','roster_absent','pre_listing_review')},'minimum_95':minimum,'technical_valid':valid,'technical_gap_to_95':max(0,minimum-valid) if type(valid) is int and 0<=valid<=n else None,'raw_gap_to_95':max(0,minimum-rc['raw_complete']) if len(expected)==60 and n else None}
     queue=[{'市場':m,'交易日':d,'缺檔數':n,'補一日可完成原價視窗':near[m,d],'尚缺兩日股票':two[m,d],'缺價代號':sorted(targets_by_day[m,d])} for (m,d),n in sorted(byday.items(),key=lambda x:(-near[x[0]],-two[x[0]],-x[1],x[0]))]
-    return {'day':day,'coverage':t['coverage'],'calendar_days':len(expected),'market_missing':missing_days,'archive_errors':errors,'stock_gaps':detail,'gap_summary':[{'市場':m,'原因':k,'檔數':v} for (m,k),v in sorted(counts.items())],'day_queue':queue,'technical_status':t['status'],'history_window':{'version':'H259-R19','scope':'RAW_SESSION_COMPLETENESS_NOT_TECHNICAL_APPROVAL','start':expected[0] if expected else None,'end':expected[-1] if expected else None,'calendar_days':len(expected),'markets':window,'roster_errors':roster_errors}}
+    return {'expected_sessions':expected,'day':day,'coverage':t['coverage'],'calendar_days':len(expected),'market_missing':missing_days,'archive_errors':errors,'stock_gaps':detail,'gap_summary':[{'市場':m,'原因':k,'檔數':v} for (m,k),v in sorted(counts.items())],'day_queue':queue,'technical_status':t['status'],'history_window':{'version':'H259-R19','scope':'RAW_SESSION_COMPLETENESS_NOT_TECHNICAL_APPROVAL','start':expected[0] if expected else None,'end':expected[-1] if expected else None,'calendar_days':len(expected),'markets':window,'roster_errors':roster_errors}}
 
 
 
@@ -255,6 +255,11 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
         out['r23_event_governance']=event_review(root,after,out['r22_scope_governance'],now)
     except Exception as exc:
         out['r23_event_governance']={'version':'H259-R23','status':'AUDIT_PENDING','reason':type(exc).__name__+': '+str(exc)[:150],'formal_acceptance_changed':False}
+    try:
+        from godpick_h259r24_session_review import build as session_review
+        out['r24_session_review']=session_review(after,out['r22_scope_governance'],out['r23_event_governance'],now)
+    except Exception as exc:
+        out['r24_session_review']={'version':'H259-R24','status':'AUDIT_PENDING','reason':type(exc).__name__+': '+str(exc)[:150],'formal_acceptance_changed':False}
     ar._write(root/REL,ar._seal(out));return out
 
 

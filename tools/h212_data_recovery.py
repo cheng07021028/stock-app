@@ -9,7 +9,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('action',choices=('repair','report'));p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--budget',type=int,default=8);p.add_argument('--out',type=Path,default=Path('h212_output'));a=p.parse_args()
     if a.action=='repair':
         r=repair(a.root,budget=a.budget);summary={k:v for k,v in r.items() if k!='attempts'}
-        for key,field in (('r22_scope_governance','rows'),('r23_event_governance','linked_and_roster_rows')):
+        for key,field in (('r22_scope_governance','rows'),('r23_event_governance','linked_and_roster_rows'),('r24_session_review','stock_reviews')):
             if isinstance(summary.get(key),dict) and field in summary[key]:
                 summary[key]={k:v for k,v in summary[key].items() if k!=field};summary[key][field+'_saved_count']=len(r[key][field]);summary[key]['details_path']='data/h212/repair.json'
         print(json.dumps(summary,ensure_ascii=False));return 2 if r['archive_errors'] else 0

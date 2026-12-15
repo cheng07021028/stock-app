@@ -1,0 +1,7 @@
+H259-R24 | Session review and TPEx event parsing
+Prerequisite: deployed H259-R23 (four existing production files checked against GitHub).
+Apply only the five production paths listed in SHA256SUMS; tests and README are optional, no historical data included.
+Actual archived TPEx CSV from 2026-12-15 08:57:49 +08:00: 38 ordinary stock event rows, 19 paired intervals, 18 securities. Original compressed snapshot preserved byte-for-byte. Reparse only verified prior failed raw TPEX_HALT snapshots, retain original observation time and source digest.
+20/40/60 fixed-window raw coverage and per-stock contiguous history cohorts are diagnostic only; no quote synthesis, denominator adjustment, trade authority or model weight changes. Same-code market/name identity and observation time checks for event review; start/resume boundaries not full-day suspension proof. TWSE roster still unavailable, TPEx delist query still pending.
+129 targeted/regression tests passed, syntax and YAML verified. No cloud deployment or fresh exchange HTTP request performed. Original archive read-only replay (as of 2026-12-12 15:00, through Dec 11): TWSE raw 20/40/60 counts 1049/1030/1016 of 1083, TPEX 724/678/661 of 883.
+Deploy: backup five production paths, commit all at once; H190 push trigger; inspect data/h212/repair.json r24_session_review, r23_event_governance.sources.TPEX_HALT. A historical failed snapshot retains latest_status and original error; r24_reparsed_original true with selected_rows indicates recovered parsing. Do not rerun every red workflow.
