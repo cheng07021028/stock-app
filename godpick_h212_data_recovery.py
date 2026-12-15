@@ -10,6 +10,7 @@ import io, math, time as wall
 import godpick_h190_market_archive as ar
 import godpick_h191_opportunity_engine as tech
 import godpick_h194_performance as perf
+import godpick_h259r22_scope_governance as scope22
 VERSION='V191-H212-DATA-RECOVERY'
 R21='H259-R21'
 ROOT=Path(__file__).resolve().parent
@@ -239,9 +240,21 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                     except Exception as exc:v['daily_gap_audit_error']=str(exc)[:180]
             except Exception as e:
                 fail[m]+=1;v={'status':'CONFLICT_OR_SOURCE_ERROR','added':0,'reason':str(e)[:180]}
-            state[k]={**v,'r21_audit_attempted':True,'at':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat()};tried.append({**x,**state[k]})
+            # Preserve a previously verified dated audit on failed re-observation.
+            # Its original observation time is never advanced by the error.
+            previous_audit=state.get(k,{}).get('daily_gap_audit')
+            stamp=perf.stamp(datetime.now(ar.TZ)) if live else now
+            if 'daily_gap_audit' not in v and scope22.valid_daily(k,previous_audit,stamp):
+                v['daily_gap_audit']=previous_audit;v['r22_prior_audit_retained']=True
+            state[k]={**v,'r21_audit_attempted':True,'at':stamp.isoformat()};tried.append({**x,**state[k]})
             wall.sleep(pause)
     now=perf.stamp(datetime.now(ar.TZ)) if live else now;after=gaps(root,now);out={'version':VERSION,'asof':now.isoformat(),'before_coverage':before['coverage'],'after_coverage':after['coverage'],'new_valid_rows':added,'requests':n,'attempts':state,'tried':tried,'archive_errors':after['archive_errors'],'h206_priority_days':list(priority.values()),'h206_priority_error':priority_error,'h206_cooldown_skips':cooldown_skips,'history_cooldown_skips':history_skips,'history_chain_skips':chain_skips,'history_window_before':before.get('history_window',{}),'history_window_after':after.get('history_window',{}),'history_queue_count':len(queue),'r21_legacy_audit_candidates':legacy_audit_due,'r21_gap_evidence':evidence_gap_summary(after,state,monthly_state,now),'trade_authority_changed':False}
+    out['r22_scope_governance']=scope22.build(after,state,monthly_state,now)
+    try:
+        from godpick_h259r23_market_events import build as event_review
+        out['r23_event_governance']=event_review(root,after,out['r22_scope_governance'],now)
+    except Exception as exc:
+        out['r23_event_governance']={'version':'H259-R23','status':'AUDIT_PENDING','reason':type(exc).__name__+': '+str(exc)[:150],'formal_acceptance_changed':False}
     ar._write(root/REL,ar._seal(out));return out
 
 
