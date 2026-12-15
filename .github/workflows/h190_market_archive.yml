@@ -8,6 +8,8 @@ on:
       - 'godpick_h258_calendar.py'
       - 'tools/h190_market_archive.py'
       - 'godpick_h212_data_recovery.py'
+      - 'godpick_h259r22_scope_governance.py'
+      - 'godpick_h259r23_market_events.py'
       - 'godpick_h259r16_gap_triage.py'
       - 'tools/h212_data_recovery.py'
       - 'tools/h250r10_gap_repair.py'
@@ -86,6 +88,10 @@ jobs:
         id: monthly
         continue-on-error: true
         run: python tools/h213_quality.py collect --budget 6
+      - name: R23 bounded official trading status notices (research only)
+        id: event_notices
+        continue-on-error: true
+        run: python godpick_h259r23_market_events.py
       - name: H212 bounded individual gap recovery
         id: repair
         continue-on-error: true
@@ -99,6 +105,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [[ -d data/h190 ]]; then git add -f -- data/h190/; fi
           if [[ -f data/h212/repair.json ]]; then git add -f -- data/h212/repair.json; fi
+          if [[ -d data/h212/r23_events ]]; then git add -f -- data/h212/r23_events/; fi
           if [[ -d data/h213 ]]; then git add -f -- data/h213/; fi
           if ! git diff --cached --quiet; then
             git commit -m 'data(H190): official date-batch history and coverage'
