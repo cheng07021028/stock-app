@@ -158,9 +158,9 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
             except Exception as e:
                 v={'status':'ERROR','reason':str(e)[:160],'detail':[]};fail[m]+=1
                 # At most one timeout retry per stock-month per invocation, at
-                # queue tail and inside the original HTTP request budget.
+                # next same-market turn, inside the original HTTP request budget.
                 if scope22.is_timeout(e) and state.get(k,{}).get('status')!='ERROR' and k not in retried and n<budget and fail[m]<2:
-                    queues[m].append(((m,c,month),ds));retried.add(k);v['r22_timeout_retry_queued']=True
+                    queues[m].insert(0,((m,c,month),ds));retried.add(k);v['r22_timeout_retry_queued']=True
             stamp=perf.stamp(datetime.now(ar.TZ)) if live else now
             previous=scope22.monthly_evidence(k,state.get(k,{}),stamp)
             current={**v,'requested_days':sorted(ds),'at':stamp.isoformat(),'r22_dated_evidence':previous}
@@ -170,7 +170,7 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
             tries.append({'market':m,'code':c,'month':month,'h206_pair_priority':(m,c,month) in targets,'history_near_complete_days':near.get((m,c,month)),**{key:val for key,val in current.items() if key!='r22_dated_evidence'}});wall.sleep(pause)
     final_keys={(x['market'],x['code'],x['month']) for x in tries}
     unresolved=[{'market':mk,'code':co,'month':mo,'reason':state[':'.join((mk,co,mo))].get('reason')} for mk,co,mo in sorted(final_keys) if state[':'.join((mk,co,mo))]['status']=='ERROR']
-    result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'r22_timeout_requeues':len(retried),'r22_unresolved_errors':unresolved,'h206_priority_requests':sum(x['h206_pair_priority'] for x in tries),'h206_priority_targets':len(targets),'h206_priority_error':priority_error,'history_near_complete_requests':sum(x['history_near_complete_days'] in (1,2) for x in tries),'history_near_complete_targets':len(near),'trade_authority_changed':False}
+    result={'version':VERSION,'asof':(perf.stamp(datetime.now(ar.TZ)) if live else now).isoformat(),'requests':n,'attempts':state,'tried':tries,'promoted_rows':0,'r22_timeout_requeues':len(retried),'r25_timeout_retry_policy':'NEXT_SAME_MARKET_TURN_WITHIN_BUDGET','r25_timeout_retry_attempted':sum(max(0,sum((y['market'],y['code'],y['month'])==key for y in tries)-1) for key in final_keys),'r22_unresolved_errors':unresolved,'h206_priority_requests':sum(x['h206_pair_priority'] for x in tries),'h206_priority_targets':len(targets),'h206_priority_error':priority_error,'history_near_complete_requests':sum(x['history_near_complete_days'] in (1,2) for x in tries),'history_near_complete_targets':len(near),'trade_authority_changed':False}
     ar._write(p,ar._seal(result));return result
 
 

@@ -36,16 +36,10 @@ def parse_roster(html,market,now):
     return result
 
 def collect(root=ROOT,now=None,http=None):
-    import requests
-    root=Path(root);live=now is None;now=perf.stamp(now or datetime.now(ar.TZ));http=http or requests.Session();out={}
-    for m,url in URLS.items():
-        try:
-            res=http.get(url,timeout=15);res.raise_for_status();html=res.content.decode('cp950',errors='strict') if 'utf-8' not in res.headers.get('Content-Type','').lower() else res.content.decode('utf-8')
-            obs=perf.stamp(datetime.now(ar.TZ)) if live else now
-            rows=parse_roster(html,m,obs);p=root/REL/m/(obs.strftime('%Y%m%dT%H%M%S%f')+'.json.gz')
-            perf.immutable(p,{'version':VERSION,'market':m,'source':url,'observed_at':obs.isoformat(),'raw':html,'rows':rows});out[m]={'status':'SAVED','count':len(rows)}
-        except Exception as e:out[m]={'status':'PENDING','reason':str(e)[:180]}
-    return out
+    # R25: shared bounded collector, retaining H214 immutable schema and readers.
+    from godpick_h259r25_roster_governance import collect as roster_collect
+    return roster_collect(root,now,http)
+
 
 def load_rosters(root,now):
     result={};errors=[]

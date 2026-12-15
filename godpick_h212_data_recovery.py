@@ -260,6 +260,11 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
         out['r24_session_review']=session_review(after,out['r22_scope_governance'],out['r23_event_governance'],now)
     except Exception as exc:
         out['r24_session_review']={'version':'H259-R24','status':'AUDIT_PENDING','reason':type(exc).__name__+': '+str(exc)[:150],'formal_acceptance_changed':False}
+    try:
+        from godpick_h259r25_roster_governance import build as roster_review
+        out['r25_roster_governance']=roster_review(root,after,out['r24_session_review'],out['r23_event_governance'],now)
+    except Exception as exc:
+        out['r25_roster_governance']={'version':'H259-R25','status':'AUDIT_PENDING','reason':type(exc).__name__+': '+str(exc)[:150],'formal_acceptance_changed':False}
     ar._write(root/REL,ar._seal(out));return out
 
 
