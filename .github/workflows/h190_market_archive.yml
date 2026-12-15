@@ -10,6 +10,9 @@ on:
       - 'godpick_h212_data_recovery.py'
       - 'godpick_h259r22_scope_governance.py'
       - 'godpick_h259r23_market_events.py'
+      - 'godpick_h259r24_session_review.py'
+      - 'godpick_h259r25_roster_governance.py'
+      - 'godpick_h214_universe.py'
       - 'godpick_h259r16_gap_triage.py'
       - 'tools/h212_data_recovery.py'
       - 'tools/h250r10_gap_repair.py'
@@ -82,6 +85,10 @@ jobs:
         run: |
           git fetch --no-tags origin refs/heads/runtime-data
           python tools/h250r10_gap_repair.py --runtime-ref FETCH_HEAD --apply-local --budget 8
+      - name: R25 bounded official current roster reconciliation
+        id: roster
+        continue-on-error: true
+        run: python godpick_h259r25_roster_governance.py
       # R16: collect independent monthly evidence before the existing
       # full-market recheck, so fresh corroboration can be used in this run.
       - name: H213 bounded alternate official monthly evidence
@@ -107,6 +114,7 @@ jobs:
           if [[ -f data/h212/repair.json ]]; then git add -f -- data/h212/repair.json; fi
           if [[ -d data/h212/r23_events ]]; then git add -f -- data/h212/r23_events/; fi
           if [[ -d data/h213 ]]; then git add -f -- data/h213/; fi
+          if [[ -d data/h214/roster ]]; then git add -f -- data/h214/roster/; fi
           if ! git diff --cached --quiet; then
             git commit -m 'data(H190): official date-batch history and coverage'
             git pull --rebase origin main
