@@ -6,7 +6,7 @@ back-adjustment is a technical proxy, not total return or executable prices.
 from collections import Counter
 from datetime import datetime, date, time, timedelta
 from pathlib import Path
-import io, re, math
+import io, re, math, gzip, json, os, tempfile
 import numpy as np
 import pandas as pd
 import godpick_h190_market_archive as ar
@@ -19,21 +19,74 @@ ROOT=Path(__file__).resolve().parent
 URLS={'TWSE':'https://isin.twse.com.tw/isin/C_public.jsp?strMode=2','TPEX':'https://isin.twse.com.tw/isin/C_public.jsp?strMode=4'}
 REL=Path('data/h214/roster')
 
+# R26: only the ISIN roster gets a larger bound. H190's shared market
+# archive limits and all quote/coverage checks remain unchanged.
+ROSTER_DOWNLOAD_LIMIT={'TWSE':64_000_000,'TPEX':8_000_000}
+TWSE_ROSTER_COMPRESSED_LIMIT=32_000_000
+TWSE_ROSTER_EXPANDED_LIMIT=160_000_000
+
+
 def parse_roster(html,market,now):
+    from lxml import etree
     now=perf.stamp(now)
-    if market not in URLS or not isinstance(html,str) or len(html)>8_000_000:raise ValueError('roster input')
+    if market not in URLS or not isinstance(html,str) or not html or len(html)>ROSTER_DOWNLOAD_LIMIT[market]:raise ValueError('roster input')
     result={};expected='上市' if market=='TWSE' else '上櫃'
-    for t in pd.read_html(io.StringIO(html),header=None):
-        # Official table includes section headings and a combined code/name column.
-        for r in t.fillna('').astype(str).values.tolist():
-            if len(r)<7:continue
-            c=re.match(r'^([1-9]\d{3})[\s\u3000]+(.+)$',r[0].strip())
-            if not c or r[3].strip()!=expected or not re.fullmatch(r'ES[A-Z0-9]{4}',r[5].strip()) or not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{10}',r[1].strip()):continue
-            d=date.fromisoformat(r[2].strip().replace('/','-')).isoformat()
-            if d>now.date().isoformat() or c[1] in result:raise ValueError('future or duplicate roster row')
-            result[c[1]]={'name':c[2].strip(),'listing_day':d,'isin':r[1].strip(),'cfi':r[5].strip()}
+    # Large pages must reach a table terminator, not just a minimum count
+    # from a partially received securities table.
+    if len(html)>8_000_000:
+        tail=html[-8192:].lower()
+        if tail.rfind('</table>')<0 or tail.rfind('</table>')<tail.rfind('<tr'):
+            raise ValueError('large roster table termination missing')
+    # Stream table rows instead of materializing pandas DataFrames for tens
+    # of thousands of warrant rows. Keep the identical common-stock filters.
+    raw=html.encode('utf-8')
+    if len(raw)>2*ROSTER_DOWNLOAD_LIMIT[market]:raise ValueError('roster UTF8 expansion limit')
+    parser=etree.iterparse(io.BytesIO(raw),events=('end',),tag='tr',html=True,encoding='utf-8',no_network=True,huge_tree=False)
+    for _,tr in parser:
+        cells=tr.xpath('./td|./th')
+        if len(cells)>=7:
+            r=[''.join(c.itertext()).strip() for c in cells[:7]]
+            c=re.match(r'^([1-9]\d{3})[\s\u3000]+(.+)$',r[0])
+            if c and r[3]==expected and re.fullmatch(r'ES[A-Z0-9]{4}',r[5]) and re.fullmatch(r'[A-Z]{2}[A-Z0-9]{10}',r[1]):
+                d=date.fromisoformat(r[2].replace('/','-')).isoformat()
+                if d>now.date().isoformat() or c[1] in result:raise ValueError('future or duplicate roster row')
+                result[c[1]]={'name':c[2].strip(),'listing_day':d,'isin':r[1],'cfi':r[5]}
+        tr.clear()
+        while tr.getprevious() is not None:del tr.getparent()[0]
     if len(result)<ar.MIN_ROWS[market]:raise ValueError('partial official roster')
     return result
+
+
+def read_roster_snapshot(path,market):
+    """Bounded reader only for H214 TWSE ISIN .json.gz snapshots."""
+    path=Path(path)
+    if market!='TWSE':return ar._read(path)
+    if path.suffix!='.gz' or path.stat().st_size>TWSE_ROSTER_COMPRESSED_LIMIT:raise ValueError('TWSE roster archive too large')
+    with gzip.open(path,'rb') as f:blob=f.read(TWSE_ROSTER_EXPANDED_LIMIT+1)
+    if len(blob)>TWSE_ROSTER_EXPANDED_LIMIT:raise ValueError('TWSE roster archive expanded too large')
+    return ar._verify(json.loads(blob))
+
+
+def write_roster_snapshot(path,body):
+    """Check caps before publication; atomic no-replace write for TWSE."""
+    path=Path(path)
+    if body.get('market')!='TWSE':return perf.immutable(path,body)
+    if path.suffix!='.gz' or path.exists():raise ValueError('existing or invalid TWSE roster snapshot')
+    blob=ar._bytes(ar._seal(body))
+    if len(blob)>TWSE_ROSTER_EXPANDED_LIMIT:raise ValueError('TWSE roster archive expanded too large')
+    packed=gzip.compress(blob,mtime=0)
+    if len(packed)>TWSE_ROSTER_COMPRESSED_LIMIT:raise ValueError('TWSE roster archive too large')
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.gz',dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(packed);f.flush();os.fsync(f.fileno())
+        if read_roster_snapshot(tmp,'TWSE')!=body:raise ValueError('TWSE roster readback mismatch')
+        try:os.link(tmp,path)
+        except FileExistsError:raise ValueError('existing immutable TWSE roster snapshot')
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
 
 def collect(root=ROOT,now=None,http=None):
     # R25: shared bounded collector, retaining H214 immutable schema and readers.
@@ -46,7 +99,7 @@ def load_rosters(root,now):
     for m,url in URLS.items():
         for p in sorted((Path(root)/REL/m).glob('*.json.gz'),reverse=True):
             try:
-                v=ar._read(p);obs=perf.stamp(v['observed_at'])
+                v=read_roster_snapshot(p,m);obs=perf.stamp(v['observed_at'])
                 if obs>now:continue
                 if now-obs>timedelta(days=7):break
                 if v['version']!=VERSION or v['market']!=m or v['source']!=url or p.stem.split('.')[0]!=obs.strftime('%Y%m%dT%H%M%S%f') or parse_roster(v['raw'],m,obs)!=v['rows']:raise ValueError('roster provenance mismatch')
