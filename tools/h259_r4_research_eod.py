@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from godpick_h117_official_market_closure import (
     TZ, MARKET_URLS, fetch_sources, resolve_freshness, persist_official_daily,
-    verify_manifest, MIN_COUNTS, VERSION, valid_source_url, repair_partial_sources,
+    verify_manifest, MIN_COUNTS, VERSION, valid_source_url, repair_partial_sources, h260_reuse_archive, h260_source_diagnostics,
 )
 
 
@@ -79,7 +79,9 @@ def collect(root: Path, *, clock=None, fetch=fetch_sources, reuse_existing=False
             if observed.date() != now.date():
                 result['status'] = 'COLLECTION_DAY_CHANGED'
                 return result
+        batch = h260_reuse_archive(batch,archive_root=root/'data/h190',now=observed)
         quality = resolve_freshness(batch, now=observed)
+        result['source_diagnostics']=h260_source_diagnostics(batch,day)
         result['initial_days']=batch.get('initial_days',{})
         result['dated_attempts']=batch.get('dated_attempts',{})
         result['status'] = quality['status']

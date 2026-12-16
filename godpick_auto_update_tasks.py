@@ -797,6 +797,19 @@ def _page7_auto_universe(ns: dict[str,Any], master_df: pd.DataFrame, watchlist_m
     )
 
 
+def _h260_eod_diagnostic_text(eod):
+    import re
+    parts=[]
+    for src in ('TWSE','TPEX','TAIEX'):
+        d=(eod.get('source_diagnostics') or {}).get(src,{})
+        if not isinstance(d,dict) or not d:continue
+        vals=[str(d.get(k,'')) for k in ('status','day','dated','archive')]
+        safe='/'.join(v for v in vals if re.fullmatch(r'[A-Za-z0-9_-]{1,80}',v))
+        rows=d.get('rows'); suffix=' rows='+str(rows) if type(rows) is int and 0<=rows<=100000 else ''
+        parts.append(src+' '+safe+suffix)
+    return ('｜H260R2 '+ '；'.join(parts)) if parts else ''
+
+
 def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Invoke Page7's canonical automation runner; scheduler owns no pick logic.
 
@@ -812,6 +825,7 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         # R8: preflight official EOD before the scheduled final scan. A missing
         # source can be retried on a later wake because no scan or record write
         # has happened. Never replay a scan after an uncertain remote write.
+        preflight_eod={}
         slot_day=cfg.get("h259r8_eod_slot_day")
         if slot_day:
             from godpick_h138_unattended_bridge import verified_eod_with_recovery
@@ -819,12 +833,13 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
             if clock.date().isoformat()!=slot_day or clock.strftime("%H:%M")<"18:15" or clock.weekday()>=5:
                 return _report(False,"H259R8_PRE_SCAN_DATE_INVALID｜未執行推薦",started=t0)
             eod=verified_eod_with_recovery(BASE_DIR,clock.date(),now=clock)
+            preflight_eod=eod
             if eod.get("status")!="EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED":
                 import re
                 codes=[str(eod.get(k,"")) for k in ("status","missing","recovery_status")]
                 safe="/".join(v for v in codes if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
                 pending=eod.get("status") in ("EOD_NOT_VERIFIED","EOD_RECOVERY_PENDING") and "CLOCK_INVALID" not in safe
-                return _report(False,"H259R8_PRE_SCAN_EOD_PENDING｜"+safe+"｜未啟動選股或推薦紀錄寫入",details={"h259r8_pre_scan_eod_pending":pending,"scan_invoked":False,"eod_slot_day":slot_day},started=t0)
+                return _report(False,"H259R8_PRE_SCAN_EOD_PENDING｜"+safe+_h260_eod_diagnostic_text(eod)+"｜未啟動選股或推薦紀錄寫入",details={"h259r8_pre_scan_eod_pending":pending,"scan_invoked":False,"eod_slot_day":slot_day,"h260_eod_source_diagnostics":eod.get("source_diagnostics",{})},started=t0)
         authority_rows, authority_msgs, authority_restored = _ensure_records_authority_safe()
         if not authority_rows:
             return _report(
@@ -864,6 +879,7 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 if result["h138_auto_seal"].get("recovery_status")=="WAIT_FOR_OFFICIAL_EOD_1815":
                     msg += "｜H260R1 下午研究掃描已完成；正式盤後資料核實時間18:15（台灣），本輪尚未到門檻；不計正式封存"
                 seal=result["h138_auto_seal"]
+                msg += _h260_eod_diagnostic_text(seal)
                 # Only internal status identifiers; no token, path or arbitrary exception text.
                 import re
                 status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type","freshness","empty_audit_status")]
@@ -886,8 +902,13 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                                 msg += "｜"+label+" "+src+" "+v
 
 
+        if preflight_eod.get('source_diagnostics'):
+            result['h260_eod_source_diagnostics']=preflight_eod['source_diagnostics']
+            msg += _h260_eod_diagnostic_text(preflight_eod)
         if ok and result["h138_auto_seal"].get("confirmed"):
             msg += "｜H259-R7-H4 H138封存 REMOTE_CONFIRMED（非交易授權）"
+            if not preflight_eod.get('source_diagnostics'):
+                msg += _h260_eod_diagnostic_text(result['h138_auto_seal'])
         from godpick_h259_r8_completion import normal_empty_selection, sealed_decision
         seal_verified = bool(sealed_decision(result))
         if ok and result["h138_auto_seal"].get("confirmed") and not seal_verified:

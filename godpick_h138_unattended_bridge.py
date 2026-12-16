@@ -73,7 +73,7 @@ def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=No
         return state
     if now.astimezone(TW).time()<time(18,15):
         return {**state,'recovery_status':'WAIT_FOR_OFFICIAL_EOD_1815'}
-    from godpick_h117_official_market_closure import fetch_sources,resolve_freshness,persist_official_daily,repair_partial_sources
+    from godpick_h117_official_market_closure import fetch_sources,resolve_freshness,persist_official_daily,repair_partial_sources,h260_reuse_archive,h260_source_diagnostics
     try:
         fetched=fetch_sources(timeout=8,attempts=1)
         observed=(clock or (lambda: datetime.now(TW)))()
@@ -83,10 +83,13 @@ def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=No
         observed=(clock or (lambda:datetime.now(TW)))()
         if observed.tzinfo is None or observed<now or observed.astimezone(TW).date()!=day:
             return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_OBSERVATION_CLOCK_INVALID')
+        fetched=h260_reuse_archive(fetched,archive_root=Path(root)/'data/h190',now=observed)
         fresh=resolve_freshness(fetched,now=observed)
-        diagnostic={'source_days':{src:fetched.get('sources',{}).get(src,{}).get('day','MISSING') for src in MARKET_URLS},'initial_days':fetched.get('initial_days',{}),'dated_attempts':fetched.get('dated_attempts',{})}
+        source_diagnostics=h260_source_diagnostics(fetched,day.isoformat())
+        diagnostic={'source_days':{src:fetched.get('sources',{}).get(src,{}).get('day','MISSING') for src in MARKET_URLS},'initial_days':fetched.get('initial_days',{}),'dated_attempts':fetched.get('dated_attempts',{}),'source_diagnostics':source_diagnostics}
         if fresh.get('status')!='READY_FOR_IMMUTABLE_PUBLISH':
-            return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=fresh.get('status','UNKNOWN'),**diagnostic)
+            missing=','.join(src for src,v in source_diagnostics.items() if v['status']!='VERIFIED')
+            return _state('EOD_RECOVERY_PENDING',missing=missing,recovery_status=fresh.get('status','UNKNOWN'),**diagnostic)
         if any(len(fetched['sources'][src]['rows'])<MIN_COUNTS[src] for src in MARKET_URLS):
             return _state('EOD_RECOVERY_PENDING',recovery_status='EOD_COVERAGE_INSUFFICIENT')
         persist_official_daily(Path(root)/'data/h117/daily',fetched['sources'],collected_at=observed.isoformat(),require_day=day.isoformat())
@@ -172,7 +175,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
     if checker.get('status') != 'EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':
         return _state('MARKET_DAY_UNVERIFIED', eod_status=checker.get('status', 'UNKNOWN'),
                       missing=checker.get('missing',''),recovery_status=checker.get('recovery_status',''),
-                      source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}))
+                      source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}), source_diagnostics=checker.get('source_diagnostics',{}))
     if now is None:
         clock=datetime.now(TW)
         if clock.date()!=day or not 0<=(clock-start).total_seconds()<=3600:
@@ -230,6 +233,6 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                       run_id=ctx['run_id'], freshness=freshness, scan_ok=True, seal_required=True,
                       empty_scan_evidence=empty_proof,
                       source_type=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126',
-                      source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}))
+                      source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}), source_diagnostics=checker.get('source_diagnostics',{}))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return _state('H138_GUARDED_BUILD_FAILED', reason=type(exc).__name__)

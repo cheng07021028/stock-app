@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from godpick_h117_official_market_closure import (
     TZ, fetch_sources, resolve_freshness, repair_partial_sources, persist_official_daily,
-    export_verified_h116_csv, load_official_days,
+    export_verified_h116_csv, load_official_days, h260_reuse_archive, h260_source_diagnostics,
 )
 
 def main(argv=None):
@@ -43,9 +43,10 @@ def main(argv=None):
     observed=datetime.now(TZ)
     if observed.date()!=now.date(): return 2
     now=observed
+    result=h260_reuse_archive(result,archive_root=args.root.parent.parent/'h190',now=now)
     quality=resolve_freshness(result,now=now)
     if quality['status']!='READY_FOR_IMMUTABLE_PUBLISH':
-        print(json.dumps({'status':quality['status'],'errors':result['errors'],
+        print(json.dumps({'status':quality['status'],'source_diagnostics':h260_source_diagnostics(result,now.date().isoformat()),
                           'trading_dates':quality['details'],
                           'action':'RETRY_AFTER_ALL_SOURCES_RELEASE_OR_CHECK_TPEX_NETWORK;NOT_SAVED'},ensure_ascii=False))
         return 0 if quality['status']=='NO_NEW_MARKET_SESSION' else 2

@@ -213,6 +213,82 @@ def normalize_dated_official(source, raw, day, *, observed_at):
             'source_url':DATED_URLS[source], 'benchmark_kind':'TAIEX_PRICE_INDEX' if source=='TAIEX' else ''}
 
 
+
+def h260_verified_h190_source(archive_root, source, day, *, now):
+    """Reuse an exact-day, already observed official H190 base (never adjusted or synthetic).
+    Do not use the calendar's close as an OHLC benchmark. Local digest is not PIT attestation.
+    """
+    from godpick_h190_market_archive import _read, _seal, VERSION as H190_VERSION, MIN_ROWS, URLS
+    if source not in URLS or now.tzinfo is None or now.astimezone(TZ).date().isoformat()!=day or now.astimezone(TZ).time()<time(18,15) or now.astimezone(TZ).weekday()>=5:
+        raise ValueError('ARCHIVE_CLOCK_OR_SOURCE_INVALID')
+    root=Path(archive_root).resolve(); path=root/'daily'/source/(day+'.json.gz')
+    if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file():
+        raise FileNotFoundError('H190_DAILY_MISSING')
+    data=_read(path); observed=datetime.fromisoformat(data['observed_at'])
+    scope={'TWSE':'TWSE_MI_INDEX_ALLBUT0999','TPEX':'TPEX_ROUND_LOT_REPORT_EW'}[source]
+    rows=data['rows']; eligible=data['eligible_rows']; invalid=data['invalid_rows']
+    if (data.get('version')!=H190_VERSION or data.get('market')!=source or data.get('day')!=day
+            or data.get('source_url')!=URLS[source] or URLS[source]!=DATED_URLS[source]
+            or data.get('session_scope')!=scope or data.get('basis')!='RAW_UNADJUSTED_FIRST_OBSERVED_BACKFILL'
+            or observed.tzinfo is None or observed.astimezone(TZ).date().isoformat()!=day
+            or observed.astimezone(TZ).time()<time(18,15) or observed>now
+            or not isinstance(rows,list) or type(eligible) is not int or type(invalid) is not int
+            or invalid<0 or eligible!=len(rows)+invalid or data.get('row_count')!=len(rows)
+            or len(rows)<MIN_ROWS[source] or len(rows)<eligible*.85):
+        raise ValueError('ARCHIVE_PROVENANCE_INVALID')
+    cleaned=[];seen=set()
+    from godpick_h190_market_archive import CODE
+    for r in rows:
+        if not isinstance(r,list) or len(r)!=8 or not isinstance(r[0],str) or not CODE.fullmatch(r[0]) or r[0] in seen:
+            raise ValueError('ARCHIVE_ROW_IDENTITY_INVALID')
+        code,o,h,l,c,v,a,n=r;seen.add(code)
+        if (any(type(x) not in (int,float) or not math.isfinite(x) or x<=0 for x in (o,h,l,c,v,a))
+                or h<max(o,l,c) or l>min(o,h,c) or type(v) is not int or type(a) is not int
+                or not l*.5<=a/v<=h*2 or (n is not None and (type(n) is not int or n<0))):
+            raise ValueError('ARCHIVE_ROW_VALUE_INVALID')
+        if re.fullmatch(r'[1-9][0-9]{3}',code):
+            cleaned.append(dict(code=code,date=day,open=o,high=h,low=l,close=c,volume_shares=v,turnover_twd=a,exchange=source))
+    if len(cleaned)<MIN_COUNTS[source]: raise ValueError('ARCHIVE_COMMON_STOCK_COVERAGE_INSUFFICIENT')
+    return {'source':source,'day':day,'rows':sorted(cleaned,key=lambda r:r['code']),
+            'skipped':eligible-len(cleaned),'source_url':URLS[source],'benchmark_kind':'',
+            'archive_observed_at':observed.isoformat(),'archive_sha256':_seal(data)['sha256']}
+
+
+def h260_reuse_archive(fetched, *, archive_root, now):
+    """Repair only missing/stale stocks; retain original official-source failures for audit."""
+    if archive_root is None or now.tzinfo is None: return fetched
+    now=now.astimezone(TZ); day=now.date().isoformat()
+    if now.time()<time(18,15) or now.weekday()>=5: return fetched
+    sources=dict(fetched.get('sources',{})); errors=dict(fetched.get('errors',{}))
+    if any(v.get('day','')>day for v in sources.values()): return fetched
+    attempts=dict(fetched.get('archive_attempts',{}))
+    initial=fetched.get('initial_days') or {src:sources.get(src,{}).get('day','MISSING') for src in MARKET_URLS}
+    for source in ('TWSE','TPEX'):
+        if sources.get(source,{}).get('day')==day and source not in errors: continue
+        try:
+            sources[source]=h260_verified_h190_source(archive_root,source,day,now=now)
+            errors.pop(source,None);attempts[source]='H190_ARCHIVE_VERIFIED'
+        except FileNotFoundError: attempts[source]='H190_ARCHIVE_MISSING'
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,EOFError,OverflowError): attempts[source]='H190_ARCHIVE_REJECTED'
+    return {**fetched,'sources':sources,'errors':errors,'initial_days':initial,'archive_attempts':attempts}
+
+
+def h260_source_diagnostics(fetched, day):
+    """Stable, bounded public diagnostics. No raw response, URL, or exception text."""
+    errors=fetched.get('errors',{});sources=fetched.get('sources',{})
+    initial=fetched.get('initial_days',{}); dated=fetched.get('dated_attempts',{}); archive=fetched.get('archive_attempts',{})
+    out={}
+    for src in MARKET_URLS:
+        item=sources.get(src,{})
+        if src not in errors and item.get('day')==day: status='VERIFIED'
+        elif src in errors:
+            msg=str(errors[src]); match=re.search(r'\bHTTP ([1-5][0-9]{2})\b',msg)
+            status='HTTP_'+match[1] if match else ('COVERAGE_INSUFFICIENT' if '最低資料量' in msg else 'SOURCE_UNVERIFIED')
+        else:status='MISSING' if not item else 'DATE_NOT_CURRENT'
+        out[src]={'status':status,'day':item.get('day','MISSING'),'rows':len(item.get('rows',[])),
+                  'initial_day':initial.get(src,'MISSING'),'dated':dated.get(src,'NOT_ATTEMPTED'),'archive':archive.get(src,'NOT_ATTEMPTED')}
+    return out
+
 def repair_partial_sources(fetched, *, now, http=None, timeout=8, clock=None):
     """Only repair a partial/missing cohort, once per affected source.
     Never replace future-dated input or convert all-stale days into a holiday.
@@ -329,7 +405,17 @@ def persist_official_daily(root:Path, batch:Mapping[str,Any], *, collected_at:st
         if data['day']!=require_day:raise ValueError('交易日不一致')
         if data.get('source')!=src or not valid_source_url(src,data.get('source_url')):
             raise ValueError('OFFICIAL_SOURCE_IDENTITY_INVALID')
-        m=make_official_day_manifest(data,collected_at=collected_at)
+        source_collected=collected_at
+        if 'archive_observed_at' in data:
+            observed=datetime.fromisoformat(data['archive_observed_at']); current=datetime.fromisoformat(collected_at)
+            if (observed.tzinfo is None or current.tzinfo is None or observed>current
+                    or observed.astimezone(TZ).date().isoformat()!=require_day or observed.astimezone(TZ).time()<time(18,15)
+                    or not re.fullmatch(r'[0-9a-f]{64}',str(data.get('archive_sha256',''))) or src not in ('TWSE','TPEX')
+                    or data['source_url']!=DATED_URLS[src]): raise ValueError('H190_OBSERVATION_INVALID')
+            source_collected=observed.isoformat()
+        m=make_official_day_manifest(data,collected_at=source_collected)
+        if 'archive_observed_at' in data:
+            m.pop('content_sha256');m['h190_archive_sha256']=data['archive_sha256'];m['content_sha256']=_sha(_json_bytes(m))
         target=root/src/(require_day+'.json.gz')
         if target.exists():
             try:
