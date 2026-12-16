@@ -726,7 +726,9 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         from godpick_h259_r8_completion import sample_wait_only, apply_research_completion
         result = apply_research_completion(result)
         tracks = result["details"]["h259r29_learning_tracks"]
-        result["details"]["h259r7_readiness"]["warning_kind"] = ("RESEARCH_SUCCESS_FORMAL_WAIT" if tracks["sample_wait_only_resolved"] else "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE")
+        dependency = result["details"].get("h259r14_dependencies") or {}
+        issues = dependency.get("issues") or []
+        result["details"]["h259r7_readiness"]["warning_kind"] = ("RESEARCH_SUCCESS_FORMAL_WAIT" if tracks["sample_wait_only_resolved"] else "H206_PENDING" if "H206_PENDING" in issues and result.get("ok") is True and result.get("warning") else "DEPENDENCY_PENDING" if issues and result.get("warning") else "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE")
         return result
     except Exception as exc:
         return _report(False,f"AI績效回饋/每日學習重建失敗：{type(exc).__name__}: {exc}",started=t0)

@@ -153,7 +153,7 @@ def run_local(root):
         result=task_feedback_learning({'h258r21_full_scope':True,'h259r14_audit':True})
         ld=result.get('details') or {}
         steps.append({'step':'feedback_learning','status':'FAILED' if result.get('ok') is not True else 'WARNING' if result.get('warning') else 'SUCCESS','duration_seconds':result.get('duration_seconds')})
-        details.update({k:ld[k] for k in ('feedback','learning','r21_auxiliary','h259r7_readiness','h259r14_dependencies') if k in ld})
+        details.update({k:ld[k] for k in ('feedback','learning','r21_auxiliary','h259r7_readiness','h259r14_dependencies','h259r29_learning_tracks') if k in ld})
         warning=bool(result.get('warning') or any(s['status']!='SUCCESS' for s in steps) or audit.get('status')!='READY')
         return {'ok':result.get('ok') is True,'warning':warning,'message':'R14 一鍵回補及學習執行結束；逐項驗收，H206 遠端發布須獨立確認。','details':details}
     except Exception as exc:

@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = 'H259-R29'
+VERSION = 'H259-R30'
 LABELS = {
     'authority': '01｜核實 GitHub 權威推薦紀錄',
     'feedback': '02｜重建 AI 績效回饋',
@@ -20,6 +20,8 @@ LABELS = {
     'sample_audit': '08｜深入檢查樣本為何是0（不寫模型）',
     'current_audit': '09｜即時到期與官方證據核對（唯讀）',
     'archive_refresh': '10｜更新官方交易日曆及雙市場行情（本機）',
+    'remote_sync': '12｜核對遠端行情＋H206／必要時派送公共更新',
+    'remote_check': '13｜唯讀核對遠端行情與 H206（不派工）',
     'closed_loop': '11｜一鍵官方核實＋三項績效回補＋AI學習（依現行統計週期）',
     'full': '一鍵執行 AI 績效回饋＋每日學習重建（完整範圍）',
 }
@@ -64,6 +66,11 @@ def execute(action, *, maintenance_confirmed=False):
             return finish(verify_saved_models())
         except Exception as exc:
             return finish({'ok':False,'message':'回讀失敗','details':{'error_type':type(exc).__name__}})
+    if action == 'remote_check':
+        from godpick_auto_update_tasks import BASE_DIR
+        from godpick_h259r30_remote_sync import synchronize
+        result=synchronize(BASE_DIR,submit=False)
+        return finish({'ok':True,'warning':result['status']!='READY','message':'R30 遠端唯讀核對：'+result['status'],'details':{'r30_remote_sync':result}})
     if not maintenance_confirmed:
         return finish({'ok':False,'blocked':True,'message':'請先確認雲端及其他模組更新已暫停。'})
     from godpick_auto_scheduler import _acquire_lock, _touch_lock, _release_lock
@@ -73,6 +80,10 @@ def execute(action, *, maintenance_confirmed=False):
     try:
         _touch_lock('feedback_learning')
         from godpick_auto_update_tasks import _ensure_records_authority_safe, task_feedback_learning, BASE_DIR
+        if action == 'remote_sync':
+            from godpick_h259r30_remote_sync import synchronize
+            result=synchronize(BASE_DIR,submit=True)
+            return finish({'ok':True,'warning':result['status']!='READY','message':'R30 遠端公共行情同步：'+result['status']+'；派送受理不等於完成','details':{'r30_remote_sync':result}})
         if action == 'archive_refresh':
             # Public market data only. No recommendation authority reads or model writes.
             from godpick_h258_calendar import latest_quote_status, refresh
@@ -218,7 +229,7 @@ def _diagnostic_table(st, rows):
 
 
 def render(st):
-    with st.expander('H259-R16｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
+    with st.expander('H259-R30｜AI 績效回饋與每日學習獨立執行中心', expanded=True):
         st.caption('08 模組專用｜共用中央執行核心；不修改 17 排程紀錄，不觸發 07 推薦。完整範圍對應 R21 五項工作，例行排程仍依原設定。')
         st.warning('寫入前須確認 GitHub Actions 及其他模組更新已結束，並暫停會重疊的排程。此頁只有本機排程鎖，不能跨雲端互斥。回讀核實不需暫停。')
         confirmed = st.checkbox('我已確認無其他更新執行中，且暫停重疊的雲端排程', key='h259r9_maintenance')
@@ -226,7 +237,7 @@ def render(st):
         columns = st.columns(2)
         action = None
         for i,key in enumerate(k for k in LABELS if k!='full'):
-            if columns[i%2].button(LABELS[key], key='h259r9_'+key, use_container_width=True, disabled=key!='verify' and not confirmed):
+            if columns[i%2].button(LABELS[key], key='h259r9_'+key, use_container_width=True, disabled=key not in ('verify','remote_check') and not confirmed):
                 action = key
         if st.button(LABELS['full'], key='h259r9_full', type='primary', use_container_width=True, disabled=not confirmed):
             action = 'full'
@@ -299,6 +310,13 @@ def render(st):
         if details.get('h259r14_dependencies'):
             dep=details['h259r14_dependencies']
             st.write({'R14依賴狀態':dep.get('status'),'統計範圍':dep.get('scope'),'原價證據核實':dep.get('raw_ready'),'H206同日核實':dep.get('market_ready'),'待核原因':dep.get('issues')})
+        remote_sync=details.get('r30_remote_sync')
+        if remote_sync:
+            st.markdown('**R30｜GitHub 遠端公共行情核對與派送回執**')
+            st.caption('只在遠端雙市場原始封存核實且 H206 通過原門檻時匯入；派送成功不是研究成功。未修改模型或推薦權重。')
+            st.json(remote_sync)
+        if details.get('h259r7_readiness'):
+            st.write({'本次警示類型':details['h259r7_readiness'].get('warning_kind')})
         refresh_result=details.get('archive_refresh') or {}
         if refresh_result:
             st.markdown('**R13｜官方封存更新回執（本機）**')
@@ -342,4 +360,4 @@ def render(st):
         st.caption('本頁各操作最新結果（本瀏覽工作階段；不是同一批次或排程回執）')
         _diagnostic_table(st, [{'工作':LABELS[k],'結果':status(v),'完成時間':v.get('finished_at'),'秒數':v.get('duration_seconds')} for k,v in results.items() if k in LABELS])
         if st.checkbox('顯示最近操作詳細回執', key='h259r9_show_detail'): st.json(last)
-        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R29_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
+        st.download_button('下載 AI 學習診斷 JSON', data=json.dumps({'version':VERSION,'results':results},ensure_ascii=False,indent=2,default=str), file_name='H259R30_AI_Learning_Diag.json',mime='application/json',key='h259r9_download')
