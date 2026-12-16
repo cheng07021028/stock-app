@@ -17,7 +17,7 @@ from typing import Any
 
 import pandas as pd
 from godpick_h117_official_market_closure import MARKET_URLS, MIN_COUNTS, verify_manifest, valid_source_url
-from godpick_h134_decision_vault import build_snapshot, archive_once
+from godpick_h134_decision_vault import build_snapshot, archive_once, EMPTY_FRESHNESS, valid_empty_evidence
 from godpick_h126_authority_report import attach_authority
 
 VERSION = 'V191-H258-R26'
@@ -93,6 +93,32 @@ def verified_eod_with_recovery(root: Path, day: date, *, now: datetime, clock=No
         return {**verified_eod(root,day,now=observed),**diagnostic}
     except Exception as exc:
         return _state('EOD_RECOVERY_PENDING',missing=state.get('missing',''),recovery_status=type(exc).__name__)
+
+
+def empty_scan_proof(result, tables, authority, day):
+    """Bind a true no-qualified H126 placeholder to dated H97 audit evidence.
+    No synthesized stock, date, ranking or buy authority. Missing dates fail closed.
+    """
+    if not (len(authority)==1 and not str(authority.iloc[0].get('股票代號') or '').strip()
+            and authority.iloc[0].get('H126認證資格')=='NO_QUALIFIED'
+            and result.get('record_integrity_failure') is False
+            and type(result.get('display_count')) is int and result['display_count']==0
+            and type(result.get('record_added')) is int and result['record_added']==0):
+        return None
+    cols=['股票代號','H110行情交易日','H110研究資訊截止日','H110研究模式']
+    for name in ('audit','h112_audit_radar'):
+        audit=tables.get(name)
+        if not isinstance(audit,pd.DataFrame) or audit.empty or not set(cols).issubset(audit.columns):
+            continue
+        if audit[cols].isna().any().any(): continue
+        if not audit['股票代號'].astype(str).str.fullmatch(r'\d{4}').all(): continue
+        if not audit['H110行情交易日'].astype(str).eq(day).all() or not audit['H110研究資訊截止日'].astype(str).eq(day).all(): continue
+        modes=set(audit['H110研究模式'].astype(str))
+        if len(modes)!=1: continue
+        proof={'schema':'H260-EMPTY-1','market_day':day,'research_day':day,'audit_count':int(audit['股票代號'].nunique()),
+               'candidate_count':result.get('candidate_count'),'universe_count':result.get('universe_count'),'mode':next(iter(modes))}
+        if valid_empty_evidence(proof,day): return proof
+    return None
 
 
 def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
@@ -183,11 +209,16 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         authority = attach_authority(tables).get('h126_authority')
         if not isinstance(authority, pd.DataFrame) or authority.empty:
             return _state('H126_NO_AUTHORITY')
+        empty_proof = empty_scan_proof(result, tables, authority, day.isoformat())
         bundle = build_snapshot(authority, research_day=day,
-                                source=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126', captured_at=clock)
+                                source=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126', captured_at=clock,
+                                empty_scan_evidence=empty_proof)
         freshness = bundle['payload']['freshness']
-        if freshness != 'REPORTED_DAY_MATCHES_UNVERIFIED':
-            return _state('H126_EVIDENCE_NOT_CURRENT', freshness=freshness)
+        if freshness not in ('REPORTED_DAY_MATCHES_UNVERIFIED', EMPTY_FRESHNESS):
+            rows = bundle['payload']['rows']
+            return _state('H126_EVIDENCE_NOT_CURRENT', freshness=freshness,
+                          evidence_rows=len(rows), evidence_missing=sum(not r.get('H126研究資訊截止日') for r in rows),
+                          empty_audit_status='NOT_PROVEN' if not rows else 'NOT_APPLICABLE')
         if transport is None:
             receipt = archive_once(bundle, config=config)
         else:
@@ -197,6 +228,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                       remote_status=receipt.get('status', ''), research_day=day.isoformat(),
                       research_count=int(bundle['payload']['summary'].get('研究股', 0)),
                       run_id=ctx['run_id'], freshness=freshness, scan_ok=True, seal_required=True,
+                      empty_scan_evidence=empty_proof,
                       source_type=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126',
                       source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:

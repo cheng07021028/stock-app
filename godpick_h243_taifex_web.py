@@ -135,7 +135,10 @@ def fallback(api, *, get, now=None, timeout=12):
                 diag.append(f'H258R4期交所官方網頁核實 {datekey}={day}｜{endpoint.rsplit("/",1)[-1]}')
                 break
             except Exception as exc:
-                failures.append(f'{endpoint.rsplit("/",1)[-1]}:{type(exc).__name__}')
+                response = getattr(exc, 'response', None)
+                code = getattr(response, 'status_code', None)
+                suffix = f'HTTP_{code}' if type(code) is int and 100 <= code <= 599 else type(exc).__name__
+                failures.append(f'{endpoint.rsplit("/",1)[-1]}:{suffix}')
         if datekey not in sources:
             diag.append(f'H258R4官方網頁備援未核實 {datekey} 目標{day}｜'+','.join(failures))
     if len(sources)==2 and 'OFFICIAL_HTML' in sources.values():

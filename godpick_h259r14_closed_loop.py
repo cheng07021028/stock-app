@@ -78,6 +78,24 @@ def apply_audit(result, audit):
         out['message'] = str(out.get('message','')) + '｜R14 前置證據待核：' + '、'.join(audit.get('issues') or ['UNKNOWN'])
     else:
         out['message'] = str(out.get('message','')) + '｜R14 同交易日原價績效／H206 已核實'
+    # H260-R1: expose the actual H206 coverage deficit without changing
+    # the denominator, guessing missing prices, or clearing AI warnings.
+    if 'H206_PENDING' in (audit.get('issues') or []):
+        from math import ceil
+        import re
+        market = audit.get('market_review') or {}
+        if isinstance(market,dict):
+            for key,label in (('snapshot_day','H206封存日'),('expected_day','應對齊日')):
+                day=market.get(key)
+                if isinstance(day,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',day): out['message']+='｜'+label+' '+day
+            cov=market.get('coverage') or {}
+            for m in ('TWSE','TPEX'):
+                v=cov.get(m) if isinstance(cov,dict) else None
+                if not isinstance(v,dict):continue
+                n,paired=v.get('主檔一般股'),v.get('雙日有價')
+                if type(n) is int and type(paired) is int and 0<=paired<=n<=100000 and n>0:
+                    need=max(0,ceil(n*95/100)-paired)
+                    out['message']+=f'｜H260R1 H206 {m} {paired}/{n} ({paired*100/n:.2f}%)／95%尚需 {need} 檔雙日行情'
     pending=(audit.get('current_audit') or {}).get('due_missing_periods')
     pending=str(pending) if type(pending) is int and pending>=0 else 'UNKNOWN'
     out['message']+='｜H259R14 DEP '+('READY' if audit.get('status')=='READY' else 'PENDING')+'／N日待補 '+pending+'／H206 '+('VERIFIED' if audit.get('market_ready') is True else 'PENDING')

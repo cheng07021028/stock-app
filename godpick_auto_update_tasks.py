@@ -862,12 +862,15 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
             else:
                 msg += "｜H138主管決策遠端封存尚未確認（與Page07掃描成功分開）"
                 if result["h138_auto_seal"].get("recovery_status")=="WAIT_FOR_OFFICIAL_EOD_1815":
-                    msg += "｜正式盤後資料核實時間18:15（台灣），本輪尚未到門檻；不計正式封存"
+                    msg += "｜H260R1 下午研究掃描已完成；正式盤後資料核實時間18:15（台灣），本輪尚未到門檻；不計正式封存"
                 seal=result["h138_auto_seal"]
                 # Only internal status identifiers; no token, path or arbitrary exception text.
                 import re
-                status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type")]
+                status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type","freshness","empty_audit_status")]
                 msg += "｜H259-R7-H4封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                if seal.get('status')=='H126_EVIDENCE_NOT_CURRENT':
+                    for k,label in (('evidence_rows','H126證據列'),('evidence_missing','缺日期')):
+                        if type(seal.get(k)) is int and seal[k]>=0: msg += '｜'+label+' '+str(seal[k])
                 # H97 rejection category is useful; arbitrary exception text or
                 # prior run IDs must not leak into the scheduler message.
                 if seal.get("status") == "H97_CURRENT_CORE_REJECTED":
@@ -892,6 +895,8 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         empty_verified = normal_empty_selection(result)
         if empty_verified:
             msg += "｜H259-R8 已核實空榜：推薦程序完成，沒有買進股票"
+            if result["h138_auto_seal"].get("freshness")=="H260_EMPTY_CURRENT_AUDIT_NOT_PIT":
+                msg += "｜H260R1 當輪空榜稽核證據已封存並讀回（非交易授權）"
         return _report(
             ok, msg, details=result,
             changed_files=list(result.get("changed_files") or [

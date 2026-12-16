@@ -42,6 +42,13 @@ def sealed_decision(details):
     trigger = ctx.get('trigger')
     source = {'V191中央自動排程':'SCHEDULED_PAGE07_H126','H258-R21獨立人工14項':'DIRECT_MANUAL_PAGE07_H126'}.get(trigger)
     path = str(s.get('path') or '')
+    from godpick_h134_decision_vault import EMPTY_FRESHNESS, valid_empty_evidence
+    fresh = s.get('freshness') == 'REPORTED_DAY_MATCHES_UNVERIFIED' or (
+        s.get('freshness')==EMPTY_FRESHNESS and valid_empty_evidence(s.get('empty_scan_evidence'),day)
+        and s.get('research_count')==0 and type(d.get('display_count')) is int and d['display_count']==0
+        and type(d.get('record_added')) is int and d['record_added']==0
+        and d.get('candidate_count')==s['empty_scan_evidence']['candidate_count']
+        and d.get('universe_count')==s['empty_scan_evidence']['universe_count'])
     if not (d.get('ok') is True and d.get('record_integrity_failure') is False
             and d.get('execution_owner') == 'pages/7_股神推薦.py'
             and ctx.get('owner') == '07_股神推薦' and source
@@ -49,7 +56,7 @@ def sealed_decision(details):
             and re.fullmatch(r'[A-Za-z0-9_-]{1,150}', run)
             and s.get('source_type') == source and s.get('status') == 'REMOTE_CONFIRMED'
             and s.get('confirmed') is True and s.get('scan_ok') is True and s.get('seal_required') is True
-            and s.get('freshness') == 'REPORTED_DAY_MATCHES_UNVERIFIED'
+            and fresh
             and s.get('remote_status') in ('REMOTE_WRITE_READBACK_CONFIRMED','ALREADY_CONFIRMED')
             and re.fullmatch(r'godpick_h134_decision_vault/H134_'+day.replace('-','')+r'_[a-f0-9]{32}\.json',path)):
         return {}

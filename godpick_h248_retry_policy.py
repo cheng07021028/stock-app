@@ -50,6 +50,21 @@ def _out(code):
     return {'version':VERSION,'code':code,'label':label,'action':action}
 
 
+def superai_source_retry(message):
+    """Only the known TAIFEX read failure; no persistence or permission waiver."""
+    import re
+    text = str(message or '')
+    if 'H258R4官方網頁備援未核實' not in text or not any(k in text for k in ('TAIFEX期貨資料日期','TAIFEX_PCR資料日期')):
+        return False
+    codes = re.findall(r'(?:futContractsDate(?:Excel)?|pcRatio(?:Excel)?):([A-Za-z0-9_]+)', text)
+    allowed = {'HTTPError','Timeout','ReadTimeout','ConnectTimeout','ConnectionError',
+               'HTTP_408','HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504'}
+    # Unknown legacy HTTPError is eligible for bounded READ-only recheck;
+    # explicit 4xx denial or data/schema mismatch must not be retried here.
+    return bool(codes and all(c in allowed for c in codes) and
+                not any(k in text for k in ('持久化=', '遠端未確認','權限不足','憑證失效')))
+
+
 def classify(job, result, *, status=None):
     """Precedence: explicit authority/permission/code/evidence before retry hints.
     Only inspect known diagnostic fields; never copy provider tokens or raw payloads.
@@ -87,6 +102,8 @@ def classify(job, result, *, status=None):
     # H258: only pre-calculation calendar failures are safe to retry, bounded by H248.
     if job in {'recommend_list_performance','recommend_list_n_day','recommend_list_hits'} and _any(msg,('h258_calendar_refresh_pending','h190_calendar_stale','h190_calendar_pending','h190_calendar_month_unfinalized','h190_today_calendar_not_confirmed')):
         return _out('TRANSIENT')
+    if job=='super_ai_context' and superai_source_retry(r.get('message')):
+        return _out('TRANSIENT')
     if _any(msg,('隔離待補證','缺原始推薦日期','原始推薦日期缺失','缺有效身分','缺推薦日期','缺少原始證據','待補證','evidence_pending','market_day_unverified','wait_for_h117','官方資料尚未','官方因子未對齊','官方日期未','覆蓋不足','來源日期落後','未達完整標準')) or _any(eod,('WAIT','NOT_VERIFIED','UNVERIFIED','INVALID','READ_FAILED')) or seal.get('status')=='MARKET_DAY_UNVERIFIED':
         return _out('EVIDENCE_PENDING')
     if status=='BLOCKED' and _any(msg,('前置尚未','h28最終推薦閘門等待','h155','前置未通過','前置尚未成功')):
@@ -115,6 +132,15 @@ def slot_record(row, slot):
         # Invalid/missing state cannot silently reset a used retry budget.
         if (rec.get('code') not in LABELS or type(rec.get('attempts')) is not int or rec['attempts']<0):
             return {'slot':tag,'code':'UNKNOWN','attempts':MAX_ATTEMPTS,'at':rec.get('at','')}
+        # Migrate only the exact recorded SuperAI read-only failure. H249 also
+        # uses slot_record, so its durable journal sees the same retry class.
+        if (rec.get('code')=='DEGRADED' and str(row.get('label','')).startswith('17｜SuperAI ') and row.get('last_slot')==tag
+                and row.get('last_status')=='WARNING'
+                and _map(row.get('h248_diagnostic')).get('force') is False
+                and bool(rec.get('batch_id'))
+                and _map(row.get('h248_diagnostic')).get('batch_id')==rec.get('batch_id')
+                and superai_source_retry(row.get('last_message'))):
+            return {**rec,'code':'TRANSIENT'}
         return rec
     if row.get('last_slot')!=tag:return None
     # A newer FORCE row tagged by H248 must not be mistaken for scheduled history.

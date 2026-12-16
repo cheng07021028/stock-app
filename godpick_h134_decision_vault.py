@@ -78,8 +78,32 @@ def _day(value: Any) -> date | None:
         return None
 
 
+EMPTY_FRESHNESS = 'H260_EMPTY_CURRENT_AUDIT_NOT_PIT'
+
+
+def valid_empty_evidence(proof, day):
+    return bool(isinstance(proof, dict) and set(proof)=={'schema','market_day','research_day','audit_count','candidate_count','universe_count','mode'}
+                and proof['schema']=='H260-EMPTY-1' and proof['market_day']==proof['research_day']==day
+                and all(type(proof[k]) is int and 0 < proof[k] <= 100000 for k in ('audit_count','candidate_count','universe_count'))
+                and proof['audit_count'] <= proof['candidate_count'] <= proof['universe_count']
+                and proof['mode'] in ('LIVE_EXPLICIT','LIVE_SAME_DAY','LIVE_DATED_METADATA'))
+
+
+def stable_fields(payload):
+    stable = {key: payload.get(key) for key in ('schema','research_day','source_type','rows','summary','freshness')}
+    if 'empty_scan_evidence' in payload:
+        stable['empty_scan_evidence'] = payload['empty_scan_evidence']
+    if stable['freshness']==EMPTY_FRESHNESS or 'empty_scan_evidence' in stable:
+        if not (stable['freshness']==EMPTY_FRESHNESS and stable['rows']==[]
+                and stable['summary']==summarize(pd.DataFrame())
+                and stable['source_type'] in ('SCHEDULED_PAGE07_H126','DIRECT_MANUAL_PAGE07_H126')
+                and valid_empty_evidence(stable.get('empty_scan_evidence'),stable['research_day'])):
+            raise ValueError('INVALID_EMPTY_SCAN_EVIDENCE')
+    return stable
+
+
 def build_snapshot(frame: pd.DataFrame, *, research_day: date, source: str,
-                   captured_at: datetime | None = None) -> dict[str, Any]:
+                   captured_at: datetime | None = None, empty_scan_evidence: dict | None = None) -> dict[str, Any]:
     """Make bounded deterministic content and untrusted-origin metadata.
 
     Fingerprint excludes captured_at: clicking twice cannot generate a different
@@ -136,6 +160,11 @@ def build_snapshot(frame: pd.DataFrame, *, research_day: date, source: str,
     summary = summarize(pd.DataFrame(rows))
     stable = {'schema': 'H134-1', 'research_day': research_day.isoformat(),
               'source_type': source, 'rows': rows, 'summary': summary, 'freshness': freshness}
+    if empty_scan_evidence is not None:
+        if rows or len(frame)!=1 or str(frame.iloc[0].get('H126認證資格'))!='NO_QUALIFIED' or research_day!=now_tw.date():
+            raise ValueError('INVALID_EMPTY_SCAN_EVIDENCE')
+        stable.update(freshness=EMPTY_FRESHNESS, empty_scan_evidence=empty_scan_evidence)
+        stable_fields(stable)
     fingerprint = _sha(_json_bytes(stable))
     path = f'{REMOTE_DIRECTORY}/H134_{research_day:%Y%m%d}_{fingerprint[:32]}.json'
     pit_status = ('USER_BACKFILL_NOT_PIT' if source == 'UPLOADED_H126_UNVERIFIED'
@@ -213,7 +242,7 @@ def _download(path: str, *, cfg: dict, transport: Any) -> tuple[dict | None, str
         if not isinstance(payload, dict) or _json_bytes(payload) != data:
             return None, 'REMOTE_CANONICAL_MISMATCH'
         fingerprint = payload.get('decision_fingerprint_sha256')
-        stable = {key: payload.get(key) for key in ('schema', 'research_day', 'source_type', 'rows', 'summary', 'freshness')}
+        stable = stable_fields(payload)
         if fingerprint != _sha(_json_bytes(stable)):
             return None, 'REMOTE_FINGERPRINT_MISMATCH'
         if f'_{fingerprint[:32]}.json' not in path:

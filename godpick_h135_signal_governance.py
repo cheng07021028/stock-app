@@ -14,7 +14,7 @@ import re
 
 import pandas as pd
 
-from godpick_h134_decision_vault import _json_bytes, _valid_code, REMOTE_DIRECTORY
+from godpick_h134_decision_vault import _json_bytes, _valid_code, REMOTE_DIRECTORY, stable_fields
 from godpick_h133_blackhorse_validation import evaluate_blackhorse
 
 VERSION = 'V191-H135.0'
@@ -59,7 +59,7 @@ def _archive_integrity(payload: Any) -> tuple[date | None, str, dict[str, dict] 
         day = _day(payload.get('research_day'))
         if not day or day.weekday() >= 5 or day < date(2020, 1, 1):
             return day, 'INVALID_RESEARCH_SESSION', None
-        stable = {k: payload.get(k) for k in ('schema', 'research_day', 'source_type', 'rows', 'summary', 'freshness')}
+        stable = stable_fields(payload)
         expected = hashlib.sha256(_json_bytes(stable)).hexdigest()
         if payload.get('decision_fingerprint_sha256') != expected:
             return day, 'FINGERPRINT_MISMATCH', None
