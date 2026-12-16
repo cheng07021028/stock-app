@@ -92,6 +92,12 @@ def safe_tracking_message(job,message):
             result=(result+'｜' if result else '')+'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
         r14=re.search(r'｜H259R14 DEP (READY|PENDING)／N日待補 (\d{1,8}|UNKNOWN)／H206 (VERIFIED|PENDING)(?=｜|$)',text)
         if r14:result+=(('｜' if result else '')+'H259R14｜前置 '+r14[1]+'／N日待補 '+r14[2]+'／H206 '+r14[3])
+        r29=re.search(r'｜H259R29 RESULT (SUCCESS|WARNING|FAILED|BLOCKED)／RESEARCH (AVAILABLE|NO_EVIDENCE)／T1 (\d{1,8})／T3 (\d{1,8})／T5 (\d{1,8})／T10 (\d{1,8})／T20 (\d{1,8})／H103 (\d{1,8})／SHADOW (WAIT_TRAINING_EVIDENCE|WAIT_WALK_FORWARD_EVIDENCE|SHADOW_BEATS_BASELINE|SHADOW_NOT_BETTER)／FORMAL (WAIT|SAMPLES_AVAILABLE)(?=｜|$)',text)
+        if r29:
+            result+=('｜' if result else '')+'R29｜執行 '+r29[1]+'／研究 '+r29[2]+'／T+1 '+r29[3]+'／T+3 '+r29[4]+'／T+5 '+r29[5]+'／T+10 '+r29[6]+'／T+20 '+r29[7]+'／H103 '+r29[8]+'／影子 '+r29[9]+'／正式模型 '+('等待樣本' if r29[10]=='WAIT' else '有樣本')
+        else:
+            pending=re.search(r'｜H259R29 RESULT (SUCCESS|WARNING|FAILED|BLOCKED)／RESEARCH PENDING(?=｜|$)',text)
+            if pending:result+=('｜' if result else '')+'R29｜執行 '+pending[1]+'／研究回執待核'
         return result
     if job not in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
         return ''

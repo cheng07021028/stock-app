@@ -723,8 +723,10 @@ def task_feedback_learning(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         if cfg.get("h259r14_audit") is True:
             from godpick_h259r14_closed_loop import central_audit, apply_audit
             result = apply_audit(result, central_audit(rows, BASE_DIR))
-        from godpick_h259_r8_completion import sample_wait_only
-        result["details"]["h259r7_readiness"]["warning_kind"] = "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE"
+        from godpick_h259_r8_completion import sample_wait_only, apply_research_completion
+        result = apply_research_completion(result)
+        tracks = result["details"]["h259r29_learning_tracks"]
+        result["details"]["h259r7_readiness"]["warning_kind"] = ("RESEARCH_SUCCESS_FORMAL_WAIT" if tracks["sample_wait_only_resolved"] else "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE")
         return result
     except Exception as exc:
         return _report(False,f"AI績效回饋/每日學習重建失敗：{type(exc).__name__}: {exc}",started=t0)

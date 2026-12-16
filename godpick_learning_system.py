@@ -535,7 +535,7 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
     global_stats = _stats(all_outcomes)
     global_stats["brier_score"] = round(sum(brier_values) / len(brier_values), 4) if brier_values else None
     global_stats["probability_samples"] = len(brier_values)
-    return _plain_json_value({
+    profile = {
         "version": LEARNING_SYSTEM_VERSION,
         "built_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "eligible_samples": total,
@@ -546,7 +546,10 @@ def build_experience_profile(records: list[dict[str, Any]] | pd.DataFrame | None
         "route_stats": {k: _stats(v) for k, v in groups.items()},
         "regime_stats": {k: _stats(v) for k, v in regimes.items()},
         "error_taxonomy": dict(sorted(error_taxonomy.items(), key=lambda kv: (-kv[1], kv[0]))),
-    })
+    }
+    from godpick_h259_r8_completion import research_tracks
+    profile["r29_research_tracks"] = research_tracks(profile)
+    return _plain_json_value(profile)
 
 
 def _experience_adjustment(row: pd.Series | dict[str, Any], profile: dict[str, Any]) -> tuple[float, int]:
