@@ -222,7 +222,7 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                 seal=(result.get('details') or {}).get('h138_auto_seal') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(seal,dict) and seal:
                     codes.append('H259-R7-H3')
-                    for k in ('status','eod_status','remote_status','recovery_status','error_type'):
+                    for k in ('status','eod_status','remote_status','recovery_status','error_type','freshness','empty_audit_status'):
                         v=str(seal.get(k,'') or '')
                         if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)
                     for key,label in (('source_days','行情日'),('initial_days','原來源日'),('dated_attempts','補證')):
@@ -232,6 +232,13 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                                 v=str(values.get(src,''))
                                 if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}|MISSING|DATED_VERIFIED|HTTP_[1-5][0-9]{2}|OBSERVATION_CLOCK_INVALID|DATED_REJECTED_[A-Za-z0-9_]{1,60}',v):
                                     counts.append(label+' '+src+' '+v)
+                    if seal.get('status')=='H126_EVIDENCE_NOT_CURRENT':
+                        for k,label in (('expected_day','應核日'),('candidate_bar_latest','K線最新日')):
+                            v=str(seal.get(k,''))
+                            if re.fullmatch(r'\d{4}-\d{2}-\d{2}|UNKNOWN',v):counts.append(label+' '+v)
+                        for k,label in (('evidence_rows','證據列'),('evidence_current','同日'),('evidence_missing','缺日'),('evidence_old','舊日'),('evidence_future','未來日'),('candidate_bar_current','同日K線'),('candidate_bar_missing','缺日K線')):
+                            v=seal.get(k)
+                            if type(v) is int and 0<=v<=1000000:counts.append(label+' '+str(v))
                     counts.append('封存已確認 '+str(int(seal.get('confirmed') is True)))
                     if seal.get('seal_required') is False:counts.append('本輪非盤後封存')
                     if seal.get('scan_ok') is True:counts.append('掃描已返回 1')

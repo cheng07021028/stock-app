@@ -153,7 +153,9 @@ def build_snapshot(frame: pd.DataFrame, *, research_day: date, source: str,
         freshness = 'EVIDENCE_FROM_FUTURE_RECHECK'
     elif not dates:
         freshness = 'NO_EVIDENCE_DATE'
-    elif max(parsed_days) < research_day:
+    elif any(not r.get('H126研究資訊截止日') for r in rows):
+        freshness = 'MISSING_OR_INVALID_EVIDENCE_DATE'
+    elif any(v < research_day for v in parsed_days):
         freshness = 'EVIDENCE_OLDER_THAN_RESEARCH_DAY'
     else:
         freshness = 'REPORTED_DAY_MATCHES_UNVERIFIED'

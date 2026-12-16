@@ -124,6 +124,26 @@ def empty_scan_proof(result, tables, authority, day):
     return None
 
 
+def evidence_date_diagnostics(rows, candidate, day):
+    """Aggregate only dates/counts, never codes or arbitrary provider text."""
+    def parse(value):
+        try: return date.fromisoformat(str(value).strip()[:10])
+        except (ValueError, TypeError): return None
+    expected = date.fromisoformat(day)
+    dates = [parse(r.get('H126研究資訊截止日')) for r in rows]
+    bars = ([parse(v) for v in candidate['K線最後交易日']]
+            if isinstance(candidate,pd.DataFrame) and 'K線最後交易日' in candidate else [])
+    observed = [d for d in bars if d is not None]
+    return {'evidence_rows':len(rows), 'evidence_missing':sum(d is None for d in dates),
+            'evidence_old':sum(d is not None and d<expected for d in dates),
+            'evidence_future':sum(d is not None and d>expected for d in dates),
+            'evidence_current':sum(d==expected for d in dates),
+            'candidate_bar_current':sum(d==expected for d in bars),
+            'candidate_bar_missing':sum(d is None for d in bars),
+            'candidate_bar_latest':max(observed).isoformat() if observed else 'UNKNOWN',
+            'expected_day':day}
+
+
 def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                             now: datetime | None = None, root: Path | None = None,
                             config: dict | None = None, transport: Any = None,
@@ -219,8 +239,8 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         freshness = bundle['payload']['freshness']
         if freshness not in ('REPORTED_DAY_MATCHES_UNVERIFIED', EMPTY_FRESHNESS):
             rows = bundle['payload']['rows']
-            return _state('H126_EVIDENCE_NOT_CURRENT', freshness=freshness,
-                          evidence_rows=len(rows), evidence_missing=sum(not r.get('H126研究資訊截止日') for r in rows),
+            return _state('H126_EVIDENCE_NOT_CURRENT', freshness=freshness, scan_ok=True,
+                          **evidence_date_diagnostics(rows,candidate,day.isoformat()),
                           empty_audit_status='NOT_PROVEN' if not rows else 'NOT_APPLICABLE')
         if transport is None:
             receipt = archive_once(bundle, config=config)

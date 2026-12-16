@@ -829,7 +829,19 @@ def analyze_candidate(row: dict[str, Any] | pd.Series, *, sector_row: dict[str, 
 
 
 def _infer_market_day(candidate_df: pd.DataFrame | None, tables: dict[str, pd.DataFrame] | None = None) -> str:
-    keys = ["H106資料日", "H105資料日", "H99市場資料日", "市場資料日期", "最新K線日期", "推薦日期", "資料日", "market_date"]
+    # Page07 canonical scan fields. Prefer actual observed K-line dates over
+    # a derived market reference, recommendation publication or old overlays.
+    # A fresh macro date alone cannot make a stale stock scan current.
+    if isinstance(candidate_df, pd.DataFrame) and not candidate_df.empty:
+        if "K線最後交易日" in candidate_df.columns:
+            days = [h109_parse_day(v) for v in candidate_df["K線最後交易日"]]
+            observed = [d for d in days if d is not None]
+            return max(observed).isoformat() if observed else ""
+        if "本輪市場最新交易日" in candidate_df.columns:
+            # This field can be derived from macro alone; without actual stock
+            # observations it must not be used as proof of stock-market data.
+            return ""
+    keys = ["K線最後交易日", "H106資料日", "H105資料日", "H99市場資料日", "市場資料日期", "最新K線日期", "資料日", "market_date"]
     frames = []
     if isinstance(candidate_df, pd.DataFrame) and not candidate_df.empty:
         frames.append(candidate_df)
@@ -838,11 +850,13 @@ def _infer_market_day(candidate_df: pd.DataFrame | None, tables: dict[str, pd.Da
         if isinstance(df, pd.DataFrame) and not df.empty:
             frames.append(df)
     for df in frames:
-        for row in df.head(5).to_dict("records"):
-            for key in keys:
-                s = _text(row.get(key))[:10]
-                if len(s) == 10 and s[4:5] == "-" and s[7:8] == "-":
-                    return s
+        for key in keys:
+            if key not in df.columns:
+                continue
+            days = [h109_parse_day(v) for v in df[key]]
+            observed = [d for d in days if d is not None]
+            if observed:
+                return max(observed).isoformat()
     return ""
 
 
@@ -904,7 +918,11 @@ def _enrich_frame(frame: pd.DataFrame | None, *, pool: str, source_map: dict[str
         sector_row = sector_map.get(_text(merged.get("類別")), {})
         merged.update(analyze_candidate(merged, sector_row=sector_row, pool=pool))
         merged.update(h109_govern(merged, asof=h109_parse_day(info_asof or market_day)))
-        merged.update(h110_audit(merged, market_day=h109_parse_day(market_day),
+        # H110 stock bar date is distinct from the market-wide reference.
+        scan_row = source_map.get(code, {})
+        bar_day = (h109_parse_day(scan_row.get("K線最後交易日"))
+                   if "K線最後交易日" in scan_row else h109_parse_day(market_day))
+        merged.update(h110_audit(merged, market_day=bar_day,
                                  info_asof=h109_parse_day(info_asof or market_day),
                                  asof_mode=asof_mode, source_status=source_status))
         # H123_SAFE_PROVENANCE_BRIDGE_V1; OFF/MONITOR/STRICT never grants a Formal trade.
