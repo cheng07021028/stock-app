@@ -102,6 +102,24 @@ def master_identity_suffix(identity):
     return msg if re.fullmatch(_IDENTITY_PATTERN,msg) else ''
 
 
+# Effective-dated upcoming listings: only whitelisted codes and dates.
+_TRANSITION_PATTERN = r"｜H260R8 EFFECTIVE (TWSE|TPEX) future [0-9]{1,5} (?:[0-9]{4}@[0-9]{4}-[0-9]{2}-[0-9]{2})(?:,[0-9]{4}@[0-9]{4}-[0-9]{2}-[0-9]{2}){0,19}(?=｜|$)"
+
+
+def master_transition_suffix(transitions):
+    result = ""
+    for market in ("TWSE", "TPEX"):
+        info = obj(obj(transitions).get(market))
+        if not info: continue
+        rows = info.get("rows")
+        count = info.get("count")
+        if not isinstance(rows, list) or type(count) is not int or not 1 <= count <= 99999 or len(rows) != min(count, 20): continue
+        if not all(isinstance(r, dict) for r in rows): continue
+        msg = f"｜H260R8 EFFECTIVE {market} future {count} " + ",".join(f"{r.get('code')}@{r.get('effective_day')}" for r in rows)
+        if re.fullmatch(_TRANSITION_PATTERN, msg): result += msg
+    return result
+
+
 _SUPERAI_DAY=r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|UNKNOWN)"
 _SUPERAI_ERROR=r"(?:HTTP_[1-5][0-9]{2}|HTTPError|Timeout|ReadTimeout|ConnectTimeout|ConnectionError|TLS_ERROR|DATE_UNVERIFIED|SCHEMA|MISSING|NONE|RATE_LIMIT|PARSE)"
 _SUPERAI_PATTERN=(r"｜H260R7 SUPERAI (?:VERIFIED|PENDING) persist (?:REMOTE_CONFIRMED|REMOTE_UNCONFIRMED|FAILED|UNCHANGED|NOT_SAVED|UNKNOWN) retained [01] stocks [0-9]{1,7} tpex [0-9]{1,7} margin "+_SUPERAI_DAY+r" tpexday "+_SUPERAI_DAY+r" expected "+_SUPERAI_DAY+r" pcr "+_SUPERAI_DAY+r" futures "+_SUPERAI_DAY+r" taiexpected "+_SUPERAI_DAY+r" reasons (?:NONE|(?:MARGIN_COVERAGE|TPEX_COVERAGE|MARGIN_ALIGNMENT|TAIFEX_PROOF|MARGIN_DATE|PCR_DATE|FUTURES_DATE|OTHER)(?:,(?:MARGIN_COVERAGE|TPEX_COVERAGE|MARGIN_ALIGNMENT|TAIFEX_PROOF|MARGIN_DATE|PCR_DATE|FUTURES_DATE|OTHER)){0,7}) errors "+_SUPERAI_ERROR+r"(?:,"+_SUPERAI_ERROR+r"){0,7}(?=｜|$)")
@@ -143,7 +161,7 @@ def safe_tracking_message(job,message):
     if job=='stock_master':
         match=re.match(r'^H259R7H2 MASTER (VERIFIED|OFFICIAL_MARKET_MISSING|OFFICIAL_BASE_INCOMPLETE|OFFICIAL_BASE_ERROR|NAME_MARKET_ERROR|SEED_REVIEW_ERROR|YAHOO_CLASSIFY_ERROR|OVERRIDE_REVIEW_ERROR|DIAGNOSTICS_ERROR|IDENTITY_CONFLICT|LOCAL_SAVE_FAILED|REMOTE_UNVERIFIED|SAVE_ERROR|ADAPTER_ERROR|LOCAL_OR_QUEUED|UNPROVEN)｜rows (\d{1,7})｜TWSE (\d{1,7})｜TPEX (\d{1,7})｜ESB (\d{1,7})(?=｜|$)',str(message or ''))
         if not match:return ''
-        return 'H259-R7-H2｜主檔 '+match[1]+'｜筆數 '+match[2]+'｜上市 '+match[3]+'｜上櫃 '+match[4]+'｜興櫃 '+match[5]+''.join(m.group(0) for m in re.finditer(_MASTER_SOURCE_PATTERN,str(message or '')) )+''.join(m.group(0) for m in re.finditer(_IDENTITY_PATTERN,str(message or '')))
+        return 'H259-R7-H2｜主檔 '+match[1]+'｜筆數 '+match[2]+'｜上市 '+match[3]+'｜上櫃 '+match[4]+'｜興櫃 '+match[5]+''.join(m.group(0) for m in re.finditer(_MASTER_SOURCE_PATTERN,str(message or '')) )+''.join(m.group(0) for m in re.finditer(_IDENTITY_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_TRANSITION_PATTERN,str(message or '')))
     if job=='feedback_learning':
         text=str(message or '')
         core=re.search(r'｜H259-R7 可信回饋 (\d{1,7}) 筆／經驗樣本 (\d{1,7}) 筆／GitHub保存 (VERIFIED|PENDING|UNPROVEN)(?=｜|$)',text)
