@@ -185,7 +185,14 @@ def fetch_taifex_openapi(*, timeout: int = 12, http_get: Any = None, now: dateti
             else:
                 diagnostics.append(f"TAIFEX OpenAPI {label}：缺少新鮮可驗證欄位，保留未知（{len(rows)}筆）")
         except Exception as exc:
-            diagnostics.append(f"TAIFEX OpenAPI {label} 失敗：{type(exc).__name__}: {exc}")
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            if type(code) is int and 100 <= code <= 599:
+                error = f"HTTP_{code}"
+            elif isinstance(exc, requests.exceptions.SSLError): error = "TLS_ERROR"
+            elif isinstance(exc, (requests.exceptions.Timeout, TimeoutError)): error = "Timeout"
+            elif isinstance(exc, requests.exceptions.ConnectionError): error = "ConnectionError"
+            else: error = "PARSE"
+            diagnostics.append(f"TAIFEX OpenAPI {label} 失敗：{error}")
     if (result.get("TAIFEX_PCR資料日期") and result.get("TAIFEX期貨資料日期")
             and all(k in result for k in ("PCR成交量比%", "PCR未平倉量比%", "外資臺指期未平倉淨口數"))):
         result["來源"] = "TAIFEX_OPENAPI_VERIFIED"

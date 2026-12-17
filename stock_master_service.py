@@ -560,7 +560,7 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
         return txt
 
     try:
-        html_text = _http_get_text(url, timeout=40)
+        html_text = _master_read(url)
     except Exception as e:
         diag["error"] = f"{type(e).__name__}: {e}"
         return empty_master_df(), diag
@@ -575,32 +575,13 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
         if len(cells) < 5:
             continue
 
-        code, name = _split_code_name(cells[0])
-        code = _normalize_code(code)
-        if not re.fullmatch(r"\d{4}", code or ""):
+        # ISIN table has fixed identity columns; do not infer market from
+        # arbitrary cell text or strip digits from non-stock identifiers.
+        match = re.fullmatch(r"([0-9]{4})\s+(.+)", cells[0])
+        if not match or len(cells) < 7 or cells[3] != "上市":
             continue
-
-        market = ""
-        market_idx = -1
-        for i, c in enumerate(cells):
-            if "上市" in c or "上櫃" in c or "興櫃" in c:
-                market = c
-                market_idx = i
-                break
-        if market and "上市" not in market:
-            continue
-        if not market:
-            market = "上市"
-
-        official_raw = ""
-        if market_idx >= 0 and market_idx + 1 < len(cells):
-            official_raw = _safe_str(cells[market_idx + 1])
-        if not official_raw:
-            for c in cells[1:]:
-                c2 = _safe_str(c)
-                if any(k in c2 for k in ["工業", "業", "保險", "銀行", "證券", "其他電子", "半導體", "光電", "通信網路", "電子零組件", "電腦及週邊設備", "資訊服務", "貿易百貨", "生技醫療", "油電燃氣", "建材營造", "觀光餐旅", "航運"]):
-                    official_raw = c2
-                    break
+        code, name = match.group(1), match.group(2)
+        official_raw = _safe_str(cells[4])
 
         official = _official_industry_name(official_raw)
         theme = _yahoo_industry_to_theme(official, name)
@@ -628,7 +609,7 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
 
 # H260-R6: official company rosters, never derive the universe from prices or a
 # stale local cache. Explicit refreshes must not cache an empty provider result.
-_MASTER_MIN = {"上櫃": 700, "興櫃": 250}
+_MASTER_MIN = {"上市": 850, "上櫃": 700, "興櫃": 250}
 _MASTER_TRANSIENT = frozenset({"HTTP_408", "HTTP_429", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504", "TIMEOUT", "CONNECTION"})
 
 class _RosterRejected(ValueError):
@@ -734,7 +715,7 @@ def _parse_tpex_roster(text, mode, *, csv_source=False, today=None):
                 raise _RosterRejected("DATE_MISSING")
             days.add(_master_roster_day(r[day_col]))
         market = _safe_str(r.get("市場別") or r.get("Market"))
-        if market and market not in ({"上櫃", "TPEx", "TPEX", "OTC"} if mode == "上櫃" else {"興櫃", "ESB"}):
+        if market and market not in {"上市": {"上市", "TWSE"}, "上櫃": {"上櫃", "TPEx", "TPEX", "OTC"}, "興櫃": {"興櫃", "ESB"}}[mode]:
             raise _RosterRejected("MARKET_MISMATCH")
         official_raw = _safe_str(r.get(industry_col)); official = _official_industry_name(official_raw)
         theme = _yahoo_industry_to_theme(official, name)
@@ -832,14 +813,97 @@ def _apply_aux_name_market(master_df: pd.DataFrame) -> pd.DataFrame:
     return _normalize_master_df(work.drop(columns=["name_aux", "market_aux"], errors="ignore"))
 
 
+def _identity_conflicts(frame):
+    if frame.empty:
+        return []
+    return sorted(str(k) for k, n in frame.groupby("code")["market"].nunique().items() if n > 1)
+
+
+def _reconcile_market_rosters(base, conflicts):
+    """Read-only, all-or-nothing tie break with 3 same-day official rosters.
+    Only resolve known cross-market overlaps. Never invent, drop, or add codes.
+    If evidence is still ambiguous, keep the previous published master intact.
+    """
+    from zoneinfo import ZoneInfo
+    import unicodedata
+    today = dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+    diag = {"stage": "BASE", "status": "UNRESOLVED", "count": len(conflicts),
+            "codes": conflicts[:20], "resolved": 0, "day": today.isoformat(), "sources": {}}
+    if not conflicts:
+        return base, diag
+    # Do not let a partial primary market be rescued by removing an overlap.
+    counts = _master_counts(base)
+    if any(counts[m] < _MASTER_MIN[m] for m in _MASTER_MIN):
+        diag["status"] = "PRIMARY_INCOMPLETE"
+        return base, diag
+    def fetch(item):
+        market, suffix = item
+        try:
+            frame, day, _ = _parse_tpex_roster(_master_read(f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv"), market, csv_source=True, today=today)
+            if day != today.isoformat():
+                return market, None, "DATE_NOT_CURRENT"
+            if len(frame)*100 < counts[market]*95 or len(frame)*100 > counts[market]*105:
+                return market, None, "COUNT_MISMATCH"
+            return market, frame, "VERIFIED"
+        except Exception as exc:
+            return market, None, _master_source_error(exc)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        checked = list(pool.map(fetch, (("上市", "L"), ("上櫃", "O"), ("興櫃", "R"))))
+    frames = []
+    for market, frame, code in checked:
+        diag["sources"][market] = code
+        if frame is not None:
+            frames.append(frame)
+    if len(frames) != 3:
+        diag["status"] = "EVIDENCE_PENDING"
+        return base, diag
+    proof = pd.concat(frames, ignore_index=True)
+    if proof["code"].duplicated().any():
+        diag["status"] = "PROOF_CONFLICT"
+        return base, diag
+    # The three secondary rosters must cover the same non-overlapping
+    # primary company identities whenever they report those codes. Disagreement
+    # outside the affected set is not evidence for an automatic correction.
+    primary = base[~base["code"].isin(conflicts)]
+    shared = primary[["code", "market"]].merge(proof[["code", "market"]], on="code", suffixes=("_base", "_proof"))
+    if (shared["market_base"] != shared["market_proof"]).any():
+        diag["status"] = "PROOF_CONFLICT"
+        return base, diag
+    def norm_name(x):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(x)))
+    selected = []
+    for code in conflicts:
+        matches = proof[proof["code"] == code]
+        if len(matches) != 1:
+            return base, diag
+        row = matches.iloc[0]
+        candidates = base[(base["code"] == code) & (base["market"] == row["market"])]
+        if len(candidates) != 1 or norm_name(candidates.iloc[0]["name"]) != norm_name(row["name"]):
+            return base, diag
+        selected.append(candidates)
+    result = pd.concat([primary, *selected], ignore_index=True)
+    if set(result["code"]) != set(base["code"]) or result["code"].duplicated().any():
+        return base, diag
+    diag.update(status="VERIFIED", resolved=len(conflicts))
+    return result, diag
+
+
 def _build_formal_base_master() -> tuple[pd.DataFrame, dict[str, Any]]:
     twse_df, twse_info = _fetch_twse_isin_base()
     tpex_o_df, tpex_o_info = _fetch_tpex_base("上櫃")
     tpex_r_df, tpex_r_info = _fetch_tpex_base("興櫃")
     base = pd.concat([twse_df, tpex_o_df, tpex_r_df], ignore_index=True) if any(not x.empty for x in [twse_df, tpex_o_df, tpex_r_df]) else empty_master_df()
-    conflict = bool(not base.empty and base.groupby("code")["market"].nunique().gt(1).any())
-    base = _normalize_master_df(base).sort_values(["code"]).drop_duplicates("code", keep="first").reset_index(drop=True)
-    info = {"rows": len(base), "twse_info": twse_info, "tpex_o_info": tpex_o_info, "tpex_r_info": tpex_r_info, "identity_conflict": conflict}
+    conflicts = _identity_conflicts(base)
+    raw_counts = _master_counts(base)
+    identity = {}
+    if conflicts:
+        base, identity = _reconcile_market_rosters(base, conflicts)
+    conflict = bool(_identity_conflicts(base))
+    if not conflict:
+        base = _normalize_master_df(base).sort_values(["code"]).reset_index(drop=True)
+    # Retain raw conflicting rows for exact diagnostics; never normalize them
+    # into a misleading first-market winner before the conflict gate.
+    info = {"rows": len(base), "twse_info": twse_info, "tpex_o_info": tpex_o_info, "tpex_r_info": tpex_r_info, "identity_conflict": conflict, "identity": identity, "raw_counts": raw_counts}
     return base, info
 
 
@@ -1192,8 +1256,8 @@ def _build_master_diagnostics(base_info=None, yahoo_info=None, merged=None) -> l
     logs.append(f"TWSE ISIN：{_n(twse_info.get('rows'))} 筆 / 正式產業有值 {_n(twse_info.get('official_hit'))} 筆 / API: {_safe_str(twse_info.get('source_api')) or '-'}")
     logs.append(f"TPEX-上櫃：{_n(tpex_o_info.get('rows'))} 筆 / 正式產業有值 {_n(tpex_o_info.get('official_hit'))} 筆 / API: {_safe_str(tpex_o_info.get('source_api')) or '-'}")
     logs.append(f"TPEX-興櫃：{_n(tpex_r_info.get('rows'))} 筆 / 正式產業有值 {_n(tpex_r_info.get('official_hit'))} 筆 / API: {_safe_str(tpex_r_info.get('source_api')) or '-'}")
-    from godpick_h250r6_monitor import master_source_suffix
-    summary = master_source_suffix(_master_source_summary(base_info))
+    from godpick_h250r6_monitor import master_source_suffix, master_identity_suffix
+    summary = master_source_suffix(_master_source_summary(base_info)) + master_identity_suffix(base_info.get("identity"))
     if summary:
         logs.append(summary.lstrip("｜"))
     logs.append(f"Yahoo 主來源補值：{_n(yahoo_info.get('rows'))} 筆 / 處理 {_n(yahoo_info.get('processed'))} 筆 / 二次細分 {_n(yahoo_info.get('secondary_refine'))} 筆")
@@ -1239,13 +1303,17 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     base_df, base_info = _master_step("OFFICIAL_BASE_ERROR", _build_formal_base_master)
     counts = _master_counts(base_df)
     if base_info.get("identity_conflict"):
-        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), ["官方市場股票身分衝突；保留舊主檔。"], base_info, {}
+        from godpick_h250r6_monitor import master_identity_suffix
+        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), ["官方市場股票身分衝突；保留舊主檔。", master_identity_suffix(base_info.get("identity"))], base_info, {}
     if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")) or not all(counts.values()):
         return _master_result(empty_master_df(), "OFFICIAL_MARKET_MISSING", counts=counts), _build_master_diagnostics(base_info) + ["H259R3 官方市場底座缺漏，不啟動後續補值。"], base_info, {}
     # The central adapter has always required at least 1,000 rows. Enforce
     # that threshold before network enrichment / writes, not after publishing.
     if len(base_df) < 1000:
         return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=counts), _build_master_diagnostics(base_info) + ["官方底座未達既有千筆門檻，保留舊主檔。"], base_info, {}
+    # Snapshot accepted identities before any enrichment (including in-place changes).
+    identity_before = set(zip(base_df["code"].astype(str), base_df["market"].astype(str)))
+    count_before = len(base_df)
     stage("主檔名稱市場補值")
     base_df = _master_step("NAME_MARKET_ERROR", lambda: _apply_aux_name_market(base_df), counts=counts)
     try:
@@ -1271,8 +1339,11 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     # identity. Keep manual category overrides, but reject an inconsistent
     # live candidate rather than publishing a silently reduced universe.
     identity = lambda f: set(zip(f["code"].astype(str), f["market"].astype(str)))
-    if len(merged) != len(base_df) or identity(merged) != identity(base_df):
-        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=_master_counts(base_df)), logs + ["主檔分類後股票身分不一致，保留既有主檔。"], base_info, yahoo_info
+    if len(merged) != count_before or identity(merged) != identity_before:
+        diff = identity(merged).symmetric_difference(identity_before)
+        codes = sorted({code for code, _ in diff})
+        base_info["identity"] = {"stage": "ENRICHMENT", "status": "UNRESOLVED", "count": len(codes), "codes": codes[:20], "resolved": 0}
+        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), logs + ["主檔分類後股票身分不一致，保留既有主檔。"], base_info, yahoo_info
     return merged, logs, base_info, yahoo_info
 
 
@@ -1290,6 +1361,7 @@ def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = Fal
         if "h259_master_receipt" not in fresh_df.attrs:
             _master_result(fresh_df, "OFFICIAL_BASE_INCOMPLETE")
         fresh_df.attrs["h259_master_receipt"]["sources"] = _master_source_summary(base_info)
+        fresh_df.attrs["h259_master_receipt"]["identity"] = base_info.get("identity", {})
         return fresh_df, logs + ["主檔更新失敗：正式股票清單為空。"]
     # Never publish a partial official universe when any entire market is missing.
     if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")) or len(fresh_df)<1000 or not all(_master_counts(fresh_df).values()):
@@ -1310,6 +1382,7 @@ def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = Fal
     code = "VERIFIED" if ok and require_remote else "LOCAL_OR_QUEUED" if ok else msg if msg in {"LOCAL_SAVE_FAILED", "REMOTE_UNVERIFIED"} else "SAVE_ERROR"
     result = _master_result(fresh_df, code, verified=ok and require_remote)
     result.attrs["h259_master_receipt"]["sources"] = _master_source_summary(base_info)
+    result.attrs["h259_master_receipt"]["identity"] = base_info.get("identity", {})
     return result, logs
 
 

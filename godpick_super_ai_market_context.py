@@ -164,26 +164,41 @@ def _parse_twse_margin_payload(payload: dict[str, Any]) -> tuple[dict[str, dict[
     return stock_map, market
 
 
+def _official_read_error(exc):
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        return f"HTTP_{status}"
+    if isinstance(exc, requests.exceptions.SSLError): return "TLS_ERROR"
+    if isinstance(exc, (requests.exceptions.Timeout, TimeoutError)): return "Timeout"
+    if isinstance(exc, requests.exceptions.ConnectionError): return "ConnectionError"
+    return "PARSE"
+
+
 def fetch_twse_margin(date: datetime | None = None, *, timeout: int = 12) -> tuple[dict[str, dict[str, Any]], dict[str, Any], str]:
     d = date or _last_completed_trade_date()
-    try:
-        r = requests.get(TWSE_MARGIN_URL, params={"date": d.strftime("%Y%m%d"), "selectType": "STOCK", "response": "json"}, timeout=(5, timeout), headers={"User-Agent": "Mozilla/5.0"})
-        r.raise_for_status()
-        payload = r.json()
-        stock_map, market = _parse_twse_margin_payload(payload if isinstance(payload, dict) else {})
-        # Do not stamp a fresh market day on a source returning zero valid rows.
-        if stock_map:
-            from godpick_h190_market_archive import _date_evidence
-            expected=d.strftime("%Y-%m-%d")
-            seen=_date_evidence(payload,{})
-            if not seen:
-                for table in payload.get('tables') or []:
-                    if isinstance(table,dict):seen.update(_date_evidence(payload,table))
-            if seen!={expected}:return {},{},'TWSE margin response date not verified'
-            market["TWSE融資券資料日期"] = expected
-        return stock_map, market, f"TWSE margin {len(stock_map)}"
-    except Exception as exc:
-        return {}, {}, f"TWSE margin failed: {exc}"
+    for attempt in range(2):
+        try:
+            r = requests.get(TWSE_MARGIN_URL, params={"date": d.strftime("%Y%m%d"), "selectType": "STOCK", "response": "json"}, timeout=(5, timeout), headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            payload = r.json()
+            stock_map, market = _parse_twse_margin_payload(payload if isinstance(payload, dict) else {})
+            # Do not stamp a fresh market day on a source returning zero valid rows.
+            if stock_map:
+                from godpick_h190_market_archive import _date_evidence
+                expected=d.strftime("%Y-%m-%d")
+                seen=_date_evidence(payload,{})
+                if not seen:
+                    for table in payload.get('tables') or []:
+                        if isinstance(table,dict):seen.update(_date_evidence(payload,table))
+                if seen!={expected}:return {},{},'TWSE margin response DATE_UNVERIFIED'
+                market["TWSE融資券資料日期"] = expected
+            return stock_map, market, f"TWSE margin {len(stock_map)}"
+        except Exception as exc:
+            code = _official_read_error(exc)
+            if attempt == 0 and code in {"Timeout", "ConnectionError", "HTTP_408", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504"}:
+                continue
+            return {}, {}, f"TWSE margin failed: {code}"
+    return {}, {}, "TWSE margin failed: MISSING"
 
 
 def _parse_tpex_margin_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -269,7 +284,7 @@ def fetch_tpex_margin(*, timeout: int = 12, expected_day: str | None = None) -> 
             if attempt==0:continue
             diagnostics.append('OpenAPI timeout (2 bounded attempts)')
         except Exception as exc:
-            diagnostics.append('OpenAPI '+type(exc).__name__)
+            diagnostics.append('OpenAPI '+_official_read_error(exc))
             status=getattr(getattr(exc,'response',None),'status_code',None)
             if expected_day is None or status==429:return {},'TPEx margin failed: '+diagnostics[-1]
             break
@@ -281,7 +296,7 @@ def fetch_tpex_margin(*, timeout: int = 12, expected_day: str | None = None) -> 
         if len(fallback)>=30:return fallback,f'H258R7 TPEx官方指定日備援 {len(fallback)}檔／{expected_day}'
         diagnostics.append(f'指定日備援 {len(fallback)}檔，未通過日期／欄位／覆蓋核實')
     except Exception as exc:
-        diagnostics.append('指定日備援 '+type(exc).__name__)
+        diagnostics.append('指定日備援 '+_official_read_error(exc))
         if getattr(getattr(exc,'response',None),'status_code',None)==429:
             return {},'H258R7 TPEx margin rate limited｜'+'；'.join(diagnostics)
     # Government open-data CSV is a separate official representation. Date
@@ -301,7 +316,7 @@ def fetch_tpex_margin(*, timeout: int = 12, expected_day: str | None = None) -> 
         if _tpex_day(fallback)==expected_day and len(fallback)>=30:
             return {k:dict(v,來源='TPEX_OFFICIAL_DATED_MARGIN_CSV') for k,v in fallback.items()},f'H258R7 TPEx官方CSV備援 {len(fallback)}檔／{expected_day}'
         diagnostics.append(f'CSV備援 {len(fallback)}檔／日期 {_tpex_day(fallback) or "未核實"}')
-    except Exception as exc:diagnostics.append('CSV備援 '+type(exc).__name__)
+    except Exception as exc:diagnostics.append('CSV備援 '+_official_read_error(exc))
     if _tpex_day(out)==expected_day:return out,'H258R7 TPEx部分有效｜'+'；'.join(diagnostics)
     return {},'H258R7 TPEx margin failed｜'+'；'.join(diagnostics)
 

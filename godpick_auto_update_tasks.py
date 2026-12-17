@@ -47,8 +47,8 @@ def task_stock_master(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         n = len(df) if isinstance(df, pd.DataFrame) else 0
         ok = n >= 1000 and code == "VERIFIED" and receipt.get("github_verified") is True
         msg = f"H259R7H2 MASTER {code}｜rows {n}｜TWSE {int(counts.get('上市',0))}｜TPEX {int(counts.get('上櫃',0))}｜ESB {int(counts.get('興櫃',0))}"
-        from godpick_h250r6_monitor import master_source_suffix
-        msg += master_source_suffix(receipt.get("sources"))
+        from godpick_h250r6_monitor import master_source_suffix, master_identity_suffix
+        msg += master_source_suffix(receipt.get("sources")) + master_identity_suffix(receipt.get("identity"))
         return _report(ok, msg, details={"master_receipt": receipt}, changed_files=["stock_master_cache.json"] if ok else [], started=t0)
     except Exception as exc:
         return _report(False, "H259R7H2 MASTER ADAPTER_ERROR｜rows 0｜TWSE 0｜TPEX 0｜ESB 0", details={"error_type": type(exc).__name__}, started=t0)
@@ -193,6 +193,8 @@ def task_super_ai_context(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
             msg = "SuperAI融資券、期貨、PCR、ETF均未取得足夠資料；不覆蓋舊權威"
         if partial and not confirmed:
             msg += "｜持久化=" + (persisted or "未知")
+        from godpick_h250r6_monitor import superai_evidence_suffix
+        msg += superai_evidence_suffix(evidence, refresh, diagnostics)
         # Partial official evidence remains WARNING for the scheduler (not a
         # fully trusted SUCCESS dependency), but can be inspected/retried.
         meaningful = bool(partial and (confirmed or retained))
