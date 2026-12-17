@@ -4429,7 +4429,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         out = _ensure_godpick_record_columns(pd.DataFrame())
         out.attrs["latest_refresh_summary"] = {
             "target": 0, "success": 0, "fail": 0, "actual_failure": 0, "skipped": 0, "limited": 0, "batches": 0,
-            "preserved_old_price": 0, "waiting_new_trade": 0, "stale_quote": 0,
+            "preserved_old_price": 0, "waiting_new_trade": 0, "verified_waiting_new_trade": 0, "stale_quote": 0,
             "unverified_date": 0, "pnl_calculated": 0, "missing_basis": 0, "unchanged_price": 0,
         }
         return out
@@ -4459,6 +4459,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
     fail = 0
     preserved_old_price = 0
     waiting_new_trade = 0
+    verified_waiting_new_trade = 0
     stale_quote = 0
     unverified_date = 0
     pnl_calculated = 0
@@ -4469,6 +4470,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
     future_quote = stale_time = archive_fallback = 0
     quote_cache = {}
     from godpick_h258r26_quote_truth import official_backup, prefer_official, quote_rejection
+    from godpick_h260_r5_completion import verified_quote_wait
     try:
         archive_map, archive_status = official_backup(now=_tw_now())
     except Exception:
@@ -4540,6 +4542,12 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
             reason = quote_rejection(latest, quote_date, quote_time, old_quote_date,
                 _normalize_quote_time_v176(payload.get("最新價資料時間")), rec_date, today_text,
                 now_time=_tw_now().strftime("%H:%M:%S"), verified_completed_day=verified_completed_day)
+            verified_wait = verified_quote_wait(reason=reason, verified_day=verified_completed_day,
+                quote_day=quote_date, recommendation_day=rec_date, old_day=old_quote_date,
+                old_price=old_latest, now=_tw_now())
+            if verified_wait:
+                reason = "WAIT_NEW_TRADE"  # still reject quote; preserve original tuple
+                verified_waiting_new_trade += 1
             accept_quote = not reason
             status_text = ""
             if reason == "DATE_UNVERIFIED":
@@ -4629,6 +4637,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         "batches": batches,
         "preserved_old_price": preserved_old_price,
         "waiting_new_trade": waiting_new_trade,
+        "verified_waiting_new_trade": verified_waiting_new_trade,
         "stale_quote": stale_quote,
         "stale_time": stale_time,
         "future_quote": future_quote,

@@ -148,7 +148,8 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                             now: datetime | None = None, root: Path | None = None,
                             config: dict | None = None, transport: Any = None,
                             eod_checker: Any = verified_eod,
-                            allow_direct_manual: bool = False) -> dict[str, Any]:
+                            allow_direct_manual: bool = False,
+                            scheduled_research_day: str | None = None) -> dict[str, Any]:
     """Seal only the *same scheduled execution*, never a saved/previous scan.
 
     All closures and disk/remote clients may be injected for offline tests. A
@@ -177,7 +178,8 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
     elapsed = (clock - start).total_seconds()
     if elapsed < 0 or elapsed > 3600:
         return _state('RUN_NOT_CURRENT', elapsed_seconds=round(elapsed))
-    if manual:
+    scheduled_research = (not manual and scheduled_research_day == day.isoformat() and start.time() < time(18,15))
+    if manual or scheduled_research:
         # A label or previous scan alone cannot authorize the independent path.
         try:
             same = namespace['__headless_st__'].session_state.get(namespace['_k']('recommend_execution_context_v191'), {})
@@ -188,11 +190,21 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         # A scan that started before EOD must not become a final EOD decision
         # merely because the clock crossed the close during execution.
         if day.weekday() >= 5 or start.time() < time(15,0):
-            return _state('MANUAL_RESEARCH_SCAN_EOD_NOT_DUE', scan_ok=True, seal_required=False,
+            return _state('MANUAL_RESEARCH_SCAN_EOD_NOT_DUE' if manual else 'SCHEDULED_RESEARCH_SCAN_EOD_NOT_DUE', scan_ok=True, seal_required=False,
                           eod_status='CLOSED_WEEKEND' if day.weekday()>=5 else 'WAIT_FOR_MARKET_CLOSE',
                           run_id=ctx['run_id'], research_day=day.isoformat())
     checker = eod_checker(Path(root or Path(__file__).resolve().parent), day, now=clock)
     if checker.get('status') != 'EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':
+        # The official collector explicitly distinguishes normal publication
+        # delay from corrupt or missing-after-cutoff evidence. Do not waive the
+        # latter, even for an early research scan crossing the cutoff.
+        if ((manual or scheduled_research) and start.time()<time(18,15)
+                and clock.time()<time(18,15) and day.weekday()<5
+                and checker.get('status')=='EOD_NOT_VERIFIED'
+                and checker.get('recovery_status')=='WAIT_FOR_OFFICIAL_EOD_1815'):
+            return _state('MANUAL_RESEARCH_SCAN_EOD_NOT_DUE' if manual else 'SCHEDULED_RESEARCH_SCAN_EOD_NOT_DUE',
+                          scan_ok=True,seal_required=False,eod_status='WAIT_FOR_OFFICIAL_EOD_1815',
+                          run_id=ctx['run_id'],research_day=day.isoformat())
         return _state('MARKET_DAY_UNVERIFIED', eod_status=checker.get('status', 'UNKNOWN'),
                       missing=checker.get('missing',''),recovery_status=checker.get('recovery_status',''),
                       source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}), source_diagnostics=checker.get('source_diagnostics',{}))

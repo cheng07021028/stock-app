@@ -365,12 +365,19 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
     all_ok=bool(batch and state=='completed' and snap.get('conclusion')=='success' and obj(batch.get('validation')).get('all_success') is True and counts['SUCCESS']==len(plan) and len(plan)>0 and obj(batch.get('summary')).get('executed')==len(plan) and obj(batch.get('summary')).get('success')==len(plan) and obj(batch.get('summary')).get('in_progress') is False and all(obj(batch.get('summary')).get(k)==0 for k in ('warning','failed','blocked')))
     quality_pending=bool(batch and state=='completed' and snap.get('conclusion') in ('failure','success') and finished==len(plan)>0 and counts['WARNING']>0 and counts['FAILED']==counts['BLOCKED']==0 and obj(batch.get('summary')).get('in_progress') is False and obj(batch.get('summary')).get('executed')==len(plan) and all(obj(batch.get('summary')).get(k.lower())==v for k,v in counts.items()))
     if q.get('route')=='direct_r13' and q.get('owner')==ident and q.get('plan_owner')==ident and q.get('state')=='VERIFIED' and q.get('verification')=='DIRECT_REMOTE_VERIFIER_PASS' and q.get('_direct_verified') is True and q.get('execution_ok') is True and known and state=='completed' and snap.get('conclusion')=='success' and valid_plan(qp,labels) and plan==qp and counts['SUCCESS']==len(plan):all_ok=True
+    # Only use the verified current direct receipt, not stale progress text.
+    formal_seal_status='UNKNOWN'
+    if q.get('_direct_verified') is True and q.get('owner')==ident:
+        for item in arr(obj(q.get('_direct_result')).get('results')):
+            if isinstance(item,dict) and item.get('job')=='godpick_recommendation' and item.get('formal_seal_status') in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
+                formal_seal_status=item['formal_seal_status']
     if state in ACTIVE-{'in_progress'}: title='排隊中：等待專用 Worker 或安全寫入鎖，不代表已執行'
     elif state=='in_progress' and not rows and snap.get('prep_status') in ACTIVE and snap.get('writer_status')!='in_progress':title='R24 公開行情預抓／初始化中；14項尚未開始'
     elif state=='in_progress' and not rows and snap.get('prep_status')=='completed' and snap.get('writer_status')!='in_progress':title='R24 預抓階段已結束；正式 Worker 等待啟動／安全寫入鎖（0項已返回）'
     elif state=='in_progress':title='執行中：'+(snap.get('phase') or ('逐項回報中' if rows else '等待本輪進度'))
     elif quality_pending:title='本輪工作皆已返回，品質證據仍待補；嚴格批次驗收未通過（非全部執行失敗）'
     elif terminal_partial and finished<len(plan):title=f'批次已終止（{snap.get("conclusion")}）；{finished}/{len(plan)} 項已返回，未返回工作待查核，不再執行'
+    elif state=='completed' and all_ok and formal_seal_status=='NOT_DUE':title=f'本輪{len(plan)}項執行驗收通過；07研究完成，正式盤後封存尚未到期（非交易授權）'
     elif state=='completed':title='全部工作已通過遠端驗收' if all_ok else ('批次已結束，存在警示／失敗或未取得完整遠端驗收' if snap.get('conclusion')=='success' else '批次未通過：'+str(snap.get('conclusion') or 'unknown'))
     else:title='已取得本輪永久回執；Actions 狀態未核實' if origin=='本輪永久計畫／回執' else '尚無可確認的本輪狀態'
     updated=q.get('updated_at') if origin=='本輪永久計畫／回執' else p.get('updated_at') if origin=='本輪遠端進度' else obj(batch).get('finished_at')
@@ -379,7 +386,7 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
             a=datetime.fromisoformat(str(updated).replace('Z','+00:00'));b=datetime.fromisoformat(str(q.get('updated_at')).replace('Z','+00:00'))
             if b>a:updated=q['updated_at'];origin='本輪遠端進度＋永久履歷'
         except (TypeError,ValueError):pass
-    return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'state':state,'batch':batch,'updated':updated}
+    return {'title':title,'plan':plan,'origin':origin,'rows':rows,'counts':counts,'finished':finished,'all_ok':all_ok,'quality_pending':quality_pending,'formal_seal_status':formal_seal_status,'state':state,'batch':batch,'updated':updated}
 
 def credential_config(st, *, retry=False):
     # Same resolver as H162, against the actual page's live Secrets object.
@@ -495,6 +502,7 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
         if full_scope:
             from godpick_h258r21_full_scope import full_plan
             plan=full_plan()
+            st.caption('H260-R5：正常等待新交易與真實行情故障分開；07研究執行成功不代表正式盤後封存。中央晚間正式排程仍須啟用並獨立核實。')
             st.caption('固定14項，不依中央設定、啟用勾選、日期、時段、例行冷卻或舊批次狀態。公開行情先行預抓；若已有未認領的完整派工，預設合併追蹤，仍可明確新增批次。正式寫入安全排隊。07保留核心資料及正式交易品質門檻。')
         else:
             try:plan=plan_enabled(config,labels)

@@ -1195,6 +1195,11 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                                 # Only the real scheduled EOD slot, not research scans
                                 # or manual force; bind preflight to the due date.
                                 invoke_cfg = {**job_cfg,"options":{**(job_cfg.get("options") or {}),"h259r8_eod_slot_day":slot.strftime("%Y-%m-%d")}}
+                            elif job == "godpick_recommendation" and not force_all_enabled:
+                                # The afternoon slot is research only if the
+                                # same-day official publication is not yet due.
+                                # Never apply this allowance to an evening slot.
+                                invoke_cfg = {**job_cfg,"options":{**(job_cfg.get("options") or {}),"h260r5_research_slot_day":slot.strftime("%Y-%m-%d")}}
                             raw_result = _execute_one(job,invoke_cfg,{**cfg,"_h248_single_attempt":_r5_manual or not force_all_enabled})
                             # Classify BEFORE H249 stores the return; UI and journal must agree.
                             return add_advisory(raw_result, _h158_advisory_warning)
@@ -1219,6 +1224,10 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                 if not simulate and job == "feedback_learning":
                     js["h259r8_warning_kind"] = "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE"
                 record_scheduled_seal(js,result,row,force=force_all_enabled,simulate=simulate)
+                if not simulate and job == 'godpick_recommendation':
+                    detail=result.get('details') if isinstance(result.get('details'),dict) else {}
+                    scope=detail.get('h260r5_formal_seal_status')
+                    js['h260r5_formal_seal_status']=scope if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED') else 'UNCONFIRMED'
                 if not simulate:
                     row["h248_diagnostic"]=dict(js.get("h248_diagnostic") or {})
                 executed.append(row); history.append({k:v for k,v in row.items() if k != "details"})

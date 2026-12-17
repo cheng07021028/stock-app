@@ -303,9 +303,18 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
         waiting_only = bool(target > 0 and waiting == target and fail == target and success == 0 and int(summary.get("preserved_old_price", 0) or 0) == target)
         if waiting_only and save_ok:
             ok = True  # completed safe check; no new quote, still WARNING
-        # Existing partial-save semantics are retained but no longer reported
-        # as unconditional SUCCESS. Expected maturity waits remain visible.
-        return _report(ok, f"H259R3 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}", details={"summary": summary, "load_messages": load_msgs[-10:]}, changed_files=["godpick_records.json"], started=t0, warning=fail > 0)
+        from godpick_h260_r5_completion import quote_wait_only
+        safe_wait = bool(save_ok and quote_wait_only(summary))
+        if safe_wait:
+            ok = True
+        # Legacy/incomplete evidence keeps the old warning; only a verified
+        # normal wait can change the execution status. The counts are retained.
+        msg = f"H259R3 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}"
+        if safe_wait:
+            msg += "｜H260R5 QUOTE_WAIT_VERIFIED｜正常等待新交易，保留舊價，不計執行故障"
+        return _report(ok, msg, details={"summary": summary, "load_messages": load_msgs[-10:],
+            "h260r5_quote_wait_verified": safe_wait}, changed_files=["godpick_records.json"], started=t0,
+            warning=fail > 0 and not safe_wait)
     except Exception as exc:
         return _report(False, f"推薦紀錄最新價更新失敗：{type(exc).__name__}: {exc}", started=t0)
 
@@ -863,7 +872,7 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         # The scan's own success MUST NOT imply H134 remote durability.
         try:
             from godpick_h138_unattended_bridge import seal_scheduled_decision, verified_eod_with_recovery
-            result["h138_auto_seal"] = seal_scheduled_decision(result, ns, root=BASE_DIR, eod_checker=verified_eod_with_recovery, allow_direct_manual=run_cfg.get("h258r21_full_scope") is True)
+            result["h138_auto_seal"] = seal_scheduled_decision(result, ns, root=BASE_DIR, eod_checker=verified_eod_with_recovery, allow_direct_manual=run_cfg.get("h258r21_full_scope") is True, scheduled_research_day=run_cfg.get("h260r5_research_slot_day"))
         except Exception as _h138_exc:
             result["h138_auto_seal"] = {"status": "H138_BRIDGE_EXCEPTION", "confirmed": False,
                                           "error_type": type(_h138_exc).__name__}
@@ -923,12 +932,21 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
             msg += "｜H259-R8 已核實空榜：推薦程序完成，沒有買進股票"
             if result["h138_auto_seal"].get("freshness")=="H260_EMPTY_CURRENT_AUDIT_NOT_PIT":
                 msg += "｜H260R1 當輪空榜稽核證據已封存並讀回（非交易授權）"
+        from godpick_h260_r5_completion import research_wait
+        research_verified = bool(ok and not seal_verified and research_wait(result))
+        if research_verified:
+            result['h260r5_formal_seal_status'] = 'NOT_DUE'
+            msg += '｜H260R5 RESEARCH_COMPLETED｜FORMAL_SEAL_NOT_DUE｜正式封存未確認，須依晚間正式排程'
+        elif seal_verified:
+            result['h260r5_formal_seal_status'] = 'CONFIRMED'
+        else:
+            result['h260r5_formal_seal_status'] = 'UNCONFIRMED'
         return _report(
             ok, msg, details=result,
             changed_files=list(result.get("changed_files") or [
                 "godpick_latest_recommendations.json","godpick_latest_run_anchor.json","godpick_records.json",
                 "godpick_rotation_history.json","godpick_learning_state.json"
-            ]), started=t0, warning=bool((result.get("warning") and not empty_verified) or (ok and not seal_verified))
+            ]), started=t0, warning=bool(not research_verified and ((result.get("warning") and not empty_verified) or (ok and not seal_verified)))
         )
     except Exception as exc:
         return _report(False,f"07股神推薦模組自動執行失敗：{type(exc).__name__}: {exc}",started=t0)

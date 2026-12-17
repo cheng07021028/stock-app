@@ -74,6 +74,7 @@ def validate_result(doc,row):
     if [r.get('job') for r in results]!=plan or set(jobs)!=set(plan):return False
     for r in results:
         k=r['job'];v=jobs[k];key=str(r.get('run_key') or '')
+        if r.get('formal_seal_status')!=v.get('formal_seal_status') or r.get('formal_seal_status') not in (None,'NOT_DUE','CONFIRMED'):return False
         if r.get('status')!='SUCCESS' or v.get('state')!='RETURNED' or v.get('status')!='SUCCESS' or v.get('invoked') is not True or not key.startswith(k+'|FORCE|') or not key.endswith('|'+identity):return False
     return doc.get('all_success') is True
 
@@ -249,11 +250,20 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
             if job=='record_latest_price':
                 summary=(result.get('details') or {}).get('summary') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(summary,dict):
-                    for k in ('target','success','fail','actual_failure','waiting_new_trade','stale_quote','unverified_date','stale_time','future_quote','archive_fallback','unique_quote_queries','preserved_old_price'):
+                    for k in ('target','success','fail','actual_failure','waiting_new_trade','verified_waiting_new_trade','stale_quote','unverified_date','stale_time','future_quote','archive_fallback','unique_quote_queries','preserved_old_price'):
                         if type(summary.get(k)) is int and 0<=summary[k]<=1000000:counts.append(k+' '+str(summary[k]))
             safe='｜'.join([state,*dict.fromkeys(codes),*counts])[:500]
             if safe==state:safe+='｜詳細資料請核對該模組的資料驗收'
+        # Safe, fixed enums only. Keep execution success separate from the
+        # business evidence of a final after-close decision.
+        detail=result.get('details') if isinstance(result.get('details'),dict) else {}
+        scope=detail.get('h260r5_formal_seal_status') if job==REC else None
+        if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
+            safe=('H260R5 FORMAL_SEAL_'+scope+'｜'+safe)[:500]
+        if job=='record_latest_price' and detail.get('h260r5_quote_wait_verified') is True:
+            safe=('H260R5 QUOTE_WAIT_VERIFIED｜'+safe)[:500]
         row={'job':job,'status':state,'run_key':job+'|FORCE|'+started+'|'+identity,'seconds':round(time.monotonic()-t,3),'message':safe}
+        if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):row['formal_seal_status']=scope
         rows.append(row)
         print('H258-R13 result '+job+' '+state+' '+str(row['seconds'])+'s',flush=True)
         progress({'event':'job_complete','job':job,'status':state,'message':str(result.get('message') or ''),'direct_message':safe,'finished_at':q.stamp(),'duration_seconds':row['seconds'],'index':i,'total_jobs':len(plan),'completed_jobs':i})

@@ -248,6 +248,10 @@ def note_job(store,rid,identity,job,state,*,result=None,event_id=None):
         if event_id is not None:entry['event_id']=event_id
         if state=='RETURNED' and isinstance(result,dict):
             entry['status']='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
+            details=result.get('details') if isinstance(result.get('details'),dict) else {}
+            scope=details.get('h260r5_formal_seal_status') if job=='godpick_recommendation' else None
+            if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
+                entry['formal_seal_status']=scope
             # Do not put raw provider messages or credentials in telemetry.
             duration=result.get('duration_seconds')
             if type(duration) in (int,float) and 0<=duration<86400:entry['seconds']=round(duration,1)
