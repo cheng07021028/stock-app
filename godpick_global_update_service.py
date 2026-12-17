@@ -721,8 +721,10 @@ def step_stock_master(base: Path, *, force: bool = False) -> dict[str, Any]:
         except TypeError:
             df, logs = svc.refresh_stock_master()
     row_count = int(len(df)) if df is not None else 0
-    ok = row_count >= 100
-    return {"ok": ok, "message": f"股票主檔更新完成：{row_count} 筆" if ok else f"股票主檔更新異常：{row_count} 筆", "logs": logs[-20:] if isinstance(logs, list) else logs, "row_count": row_count, "skipped": False}
+    ok = svc.master_refresh_accepted(df)
+    receipt = df.attrs.get("h259_master_receipt", {}) if hasattr(df, "attrs") else {}
+    code = receipt.get("code", "UNPROVEN")
+    return {"ok": ok, "message": f"股票主檔更新{'完成（本機／遠端待核）' if ok else '異常'}：{row_count} 筆｜{code}", "logs": logs[-20:] if isinstance(logs, list) else logs, "row_count": row_count, "skipped": False}
 
 
 def step_macro(base: Path, *, force: bool = False, max_runtime_seconds: int = 35) -> dict[str, Any]:

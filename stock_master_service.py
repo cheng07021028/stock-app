@@ -626,45 +626,167 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
     return out, diag
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def _fetch_tpex_base(mode: str) -> tuple[pd.DataFrame, dict[str, Any]]:
-    url = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O" if mode == "上櫃" else "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_R"
-    diag = {"rows": 0, "official_hit": 0, "raw_cols": [], "source_api": f"tpex_{mode}", "error": ""}
-    try:
-        raw = json.loads(_http_get_text(url, timeout=30))
-        df = pd.DataFrame(raw)
-    except Exception as e:
-        diag["error"] = f"{type(e).__name__}: {e}"
-        return empty_master_df(), diag
+# H260-R6: official company rosters, never derive the universe from prices or a
+# stale local cache. Explicit refreshes must not cache an empty provider result.
+_MASTER_MIN = {"上櫃": 700, "興櫃": 250}
+_MASTER_TRANSIENT = frozenset({"HTTP_408", "HTTP_429", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504", "TIMEOUT", "CONNECTION"})
 
-    rows = []
-    diag["raw_cols"] = list(df.columns)
-    for _, r in df.iterrows():
-        code = _normalize_code(r.get("SecuritiesCompanyCode"))
-        if not code:
+class _RosterRejected(ValueError):
+    pass
+
+
+def _master_read(url):
+    # No TLS bypass, no off-host redirects, no raw exception/payload in receipts.
+    response = requests.get(url, timeout=(5, 20), headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"}, allow_redirects=False)
+    if response.status_code != 200:
+        raise _RosterRejected("HTTP_" + str(response.status_code))
+    raw = response.content
+    if not raw or len(raw) > 12_000_000:
+        raise _RosterRejected("EMPTY_OR_OVERSIZE")
+    for encoding in ("utf-8-sig", "cp950"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            pass
+    raise _RosterRejected("ENCODING")
+
+
+def _master_source_error(exc):
+    if isinstance(exc, _RosterRejected):
+        code = str(exc)
+        if re.fullmatch(r"HTTP_[1-5][0-9]{2}|EMPTY_OR_OVERSIZE|ENCODING|SCHEMA|BAD_ROWS|DUPLICATE|DATE_MISSING|DATE_INVALID|DATE_STALE|DATE_FUTURE|MARKET_MISMATCH|LOW_COUNT|PARSE", code):
+            return code
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "TLS_ERROR"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "TIMEOUT"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "CONNECTION"
+    return "PARSE"
+
+
+def _master_roster_day(value):
+    text = _safe_str(value)
+    if not re.fullmatch(r"(?:[0-9]{7,8}|[0-9]{3,4}[-/][0-9]{1,2}[-/][0-9]{1,2})", text):
+        raise _RosterRejected("DATE_INVALID")
+    try:
+        if "-" in text or "/" in text:
+            y, m, d = map(int, re.split(r"[-/]", text))
+        else:
+            y, m, d = int(text[:-4]), int(text[-4:-2]), int(text[-2:])
+        return dt.date(y + 1911 if y < 1911 else y, m, d)
+    except (ValueError, OverflowError):
+        raise _RosterRejected("DATE_INVALID") from None
+
+
+def _parse_tpex_roster(text, mode, *, csv_source=False, today=None):
+    from zoneinfo import ZoneInfo
+    import csv
+    import io
+    today = today or dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+    try:
+        if csv_source:
+            reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+            cols = reader.fieldnames or []
+            if len(cols) != len(set(cols)):
+                raise _RosterRejected("SCHEMA")
+            records = list(reader)
+        else:
+            records = json.loads(text)
+            if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+                raise _RosterRejected("SCHEMA")
+            cols = list(records[0]) if records else []
+    except _RosterRejected:
+        raise
+    except (ValueError, TypeError, csv.Error):
+        raise _RosterRejected("PARSE") from None
+    if not records:
+        raise _RosterRejected("LOW_COUNT")
+    def column(aliases, required=True):
+        matches = [c for c in aliases if c in cols]
+        if len(matches) != 1:
+            if not matches and not required:
+                return None
+            raise _RosterRejected("SCHEMA")
+        return matches[0]
+    code_col = column(("SecuritiesCompanyCode", "公司代號"))
+    name_col = column(("CompanyAbbreviation", "公司簡稱"))
+    industry_col = column(("SecuritiesIndustryCode", "產業別"))
+    day_col = column(("Date", "出表日期", "ReportDate"), required=csv_source)
+    # Report date is mandatory for the official CSV fallback. Accept at most
+    # the previous three calendar days to allow a weekend publication gap.
+    # Never substitute request time for a missing report date.
+    days = set()
+    seen = set(); rows = []
+    for r in records:
+        if csv_source and not any(_safe_str(v) for v in r.values()):
             continue
-        name = _safe_str(r.get("CompanyAbbreviation"))
-        official_raw = _safe_str(r.get("SecuritiesIndustryCode"))
-        official = _official_industry_name(official_raw)
+        if None in r or any(c not in r for c in (code_col, name_col, industry_col)):
+            raise _RosterRejected("BAD_ROWS")
+        code = _safe_str(r.get(code_col)); name = html.unescape(_safe_str(r.get(name_col)))
+        if not re.fullmatch(r"[0-9]{4}", code) or not name:
+            raise _RosterRejected("BAD_ROWS")
+        if code in seen:
+            raise _RosterRejected("DUPLICATE")
+        seen.add(code)
+        if day_col:
+            if not _safe_str(r.get(day_col)):
+                raise _RosterRejected("DATE_MISSING")
+            days.add(_master_roster_day(r[day_col]))
+        market = _safe_str(r.get("市場別") or r.get("Market"))
+        if market and market not in ({"上櫃", "TPEx", "TPEX", "OTC"} if mode == "上櫃" else {"興櫃", "ESB"}):
+            raise _RosterRejected("MARKET_MISMATCH")
+        official_raw = _safe_str(r.get(industry_col)); official = _official_industry_name(official_raw)
         theme = _yahoo_industry_to_theme(official, name)
-        rows.append({
-            "code": code,
-            "name": name or code,
-            "market": mode,
-            "official_industry_raw": official_raw,
-            "official_industry_raw_col": "SecuritiesIndustryCode",
-            "official_industry": official,
-            "theme_category": theme,
-            "category": theme,
-            "source": f"tpex_{mode}_base",
-            "source_api": f"tpex_{mode}",
-            "source_rank": 3,
-            "待修原因": "" if official else "Yahoo / 官方產業待補",
-        })
-    out = _normalize_master_df(pd.DataFrame(rows))
-    diag["rows"] = len(out)
-    diag["official_hit"] = int(out["official_industry"].fillna("").astype(str).str.strip().ne("").sum()) if not out.empty else 0
-    return out, diag
+        rows.append({"code": code, "name": name, "market": mode,
+            "official_industry_raw": official_raw, "official_industry_raw_col": industry_col,
+            "official_industry": official, "theme_category": theme, "category": theme,
+            "source": f"tpex_{mode}_base", "source_api": "mops_csv" if csv_source else f"tpex_{mode}",
+            "source_rank": 3, "待修原因": "" if official else "Yahoo / 官方產業待補"})
+    if days:
+        if len(days) != 1: raise _RosterRejected("DATE_INVALID")
+        if any(day > today for day in days): raise _RosterRejected("DATE_FUTURE")
+        if any((today-day).days > 3 for day in days): raise _RosterRejected("DATE_STALE")
+    if len(rows) < _MASTER_MIN[mode]:
+        raise _RosterRejected("LOW_COUNT")
+    return _normalize_master_df(pd.DataFrame(rows)), min(days).isoformat() if days else "UNKNOWN", cols
+
+
+def _fetch_tpex_base(mode: str) -> tuple[pd.DataFrame, dict[str, Any]]:
+    suffix = {"上櫃": "O", "興櫃": "R"}[mode]
+    sources = [("OPENAPI", f"https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_{suffix}"),
+               ("MOPS_CSV", f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv")]
+    diag = {"rows": 0, "official_hit": 0, "raw_cols": [], "source_api": f"tpex_{mode}", "error": "", "attempts": {}, "selected": "NONE", "report_day": "UNKNOWN"}
+    for round_no in range(2):
+        for source, url in sources:
+            try:
+                out, day, cols = _parse_tpex_roster(_master_read(url), mode, csv_source=source == "MOPS_CSV")
+            except Exception as exc:
+                diag["attempts"][source] = _master_source_error(exc)
+                continue
+            diag.update(rows=len(out), official_hit=int(out["official_industry"].ne("").sum()), raw_cols=cols,
+                        selected=source, report_day=day, source_api=f"tpex_{mode}" if source == "OPENAPI" else "mops_csv")
+            diag["attempts"][source] = "VERIFIED"
+            return out, diag
+        # One extra READ-only round if both sources explicitly reported a
+        # transient error. Never repeat the subsequent save transaction here.
+        if round_no or not all(c in _MASTER_TRANSIENT for c in diag["attempts"].values()):
+            break
+        import time
+        time.sleep(2)
+    diag["error"] = "OFFICIAL_ROSTER_UNAVAILABLE"
+    return empty_master_df(), diag
+
+
+def _master_source_summary(base_info):
+    """Bounded machine-only receipt shared by manual and scheduled execution."""
+    result = {}
+    for market, key in (("TPEX", "tpex_o_info"), ("ESB", "tpex_r_info")):
+        info = base_info.get(key, {})
+        if not isinstance(info, dict) or not info.get("attempts"):
+            continue
+        result[market] = {k: info[k] for k in ("selected", "report_day", "attempts")}
+    return result
 
 
 def _build_utils_name_aux() -> pd.DataFrame:
@@ -715,8 +837,9 @@ def _build_formal_base_master() -> tuple[pd.DataFrame, dict[str, Any]]:
     tpex_o_df, tpex_o_info = _fetch_tpex_base("上櫃")
     tpex_r_df, tpex_r_info = _fetch_tpex_base("興櫃")
     base = pd.concat([twse_df, tpex_o_df, tpex_r_df], ignore_index=True) if any(not x.empty for x in [twse_df, tpex_o_df, tpex_r_df]) else empty_master_df()
+    conflict = bool(not base.empty and base.groupby("code")["market"].nunique().gt(1).any())
     base = _normalize_master_df(base).sort_values(["code"]).drop_duplicates("code", keep="first").reset_index(drop=True)
-    info = {"rows": len(base), "twse_info": twse_info, "tpex_o_info": tpex_o_info, "tpex_r_info": tpex_r_info}
+    info = {"rows": len(base), "twse_info": twse_info, "tpex_o_info": tpex_o_info, "tpex_r_info": tpex_r_info, "identity_conflict": conflict}
     return base, info
 
 
@@ -1069,6 +1192,10 @@ def _build_master_diagnostics(base_info=None, yahoo_info=None, merged=None) -> l
     logs.append(f"TWSE ISIN：{_n(twse_info.get('rows'))} 筆 / 正式產業有值 {_n(twse_info.get('official_hit'))} 筆 / API: {_safe_str(twse_info.get('source_api')) or '-'}")
     logs.append(f"TPEX-上櫃：{_n(tpex_o_info.get('rows'))} 筆 / 正式產業有值 {_n(tpex_o_info.get('official_hit'))} 筆 / API: {_safe_str(tpex_o_info.get('source_api')) or '-'}")
     logs.append(f"TPEX-興櫃：{_n(tpex_r_info.get('rows'))} 筆 / 正式產業有值 {_n(tpex_r_info.get('official_hit'))} 筆 / API: {_safe_str(tpex_r_info.get('source_api')) or '-'}")
+    from godpick_h250r6_monitor import master_source_suffix
+    summary = master_source_suffix(_master_source_summary(base_info))
+    if summary:
+        logs.append(summary.lstrip("｜"))
     logs.append(f"Yahoo 主來源補值：{_n(yahoo_info.get('rows'))} 筆 / 處理 {_n(yahoo_info.get('processed'))} 筆 / 二次細分 {_n(yahoo_info.get('secondary_refine'))} 筆")
     if not merged_df.empty:
         hit = int(merged_df["official_industry"].fillna("").astype(str).str.strip().ne("").sum())
@@ -1111,6 +1238,8 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     stage("主檔官方底座")
     base_df, base_info = _master_step("OFFICIAL_BASE_ERROR", _build_formal_base_master)
     counts = _master_counts(base_df)
+    if base_info.get("identity_conflict"):
+        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), ["官方市場股票身分衝突；保留舊主檔。"], base_info, {}
     if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")) or not all(counts.values()):
         return _master_result(empty_master_df(), "OFFICIAL_MARKET_MISSING", counts=counts), _build_master_diagnostics(base_info) + ["H259R3 官方市場底座缺漏，不啟動後續補值。"], base_info, {}
     # The central adapter has always required at least 1,000 rows. Enforce
@@ -1124,6 +1253,11 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     except Exception:
         repo_seed_df = empty_master_df()
 
+    # A previous complete roster is a sanity reference only, never a data
+    # substitute. A sudden market-wide drop must be reviewed before any write.
+    prior_counts = _master_counts(repo_seed_df)
+    if len(repo_seed_df) >= 1000 and all(prior_counts.values()) and any(counts[m] * 100 < prior_counts[m] * 95 for m in counts):
+        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=counts), _build_master_diagnostics(base_info) + ["H260R6 市場筆數較既有完整主檔下降超過5%，待核實異動，不覆蓋。"], base_info, {}
     stage("主檔歷史分類核對")
     base_df, reused_count = _master_step("SEED_REVIEW_ERROR", lambda: _overlay_repo_seed(base_df, repo_seed_df), counts=counts)
     stage("主檔Yahoo待補分類")
@@ -1143,7 +1277,7 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
 
 
 def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = False) -> tuple[pd.DataFrame, list[str]]:
-    for fn in (_fetch_yahoo_profile_fill, _build_live_master_df, load_stock_master):
+    for fn in (_fetch_twse_isin_base, _fetch_tpex_base, _fetch_yahoo_profile_fill, _build_live_master_df, load_stock_master):
         try:
             fn.clear()
         except Exception:
@@ -1155,6 +1289,7 @@ def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = Fal
     if fresh_df.empty:
         if "h259_master_receipt" not in fresh_df.attrs:
             _master_result(fresh_df, "OFFICIAL_BASE_INCOMPLETE")
+        fresh_df.attrs["h259_master_receipt"]["sources"] = _master_source_summary(base_info)
         return fresh_df, logs + ["主檔更新失敗：正式股票清單為空。"]
     # Never publish a partial official universe when any entire market is missing.
     if not all(int(base_info.get(k, {}).get("rows", 0) or 0)>0 for k in ("twse_info", "tpex_o_info", "tpex_r_info")) or len(fresh_df)<1000 or not all(_master_counts(fresh_df).values()):
@@ -1173,7 +1308,16 @@ def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = Fal
             pass
     logs.append(f"本次實際待補 Yahoo 範圍：{int(yahoo_info.get('processed', 0))} 筆")
     code = "VERIFIED" if ok and require_remote else "LOCAL_OR_QUEUED" if ok else msg if msg in {"LOCAL_SAVE_FAILED", "REMOTE_UNVERIFIED"} else "SAVE_ERROR"
-    return _master_result(fresh_df, code, verified=ok and require_remote), logs
+    result = _master_result(fresh_df, code, verified=ok and require_remote)
+    result.attrs["h259_master_receipt"]["sources"] = _master_source_summary(base_info)
+    return result, logs
+
+
+def master_refresh_accepted(frame):
+    receipt = frame.attrs.get("h259_master_receipt", {}) if isinstance(frame, pd.DataFrame) else {}
+    return bool(isinstance(frame, pd.DataFrame) and len(frame) >= 1000 and all(_master_counts(frame).values()) and
+                (receipt.get("code") == "LOCAL_OR_QUEUED" or
+                 (receipt.get("code") == "VERIFIED" and receipt.get("github_verified") is True)))
 
 
 @st.cache_data(ttl=300, show_spinner=False)

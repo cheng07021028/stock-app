@@ -65,6 +65,19 @@ def superai_source_retry(message):
                 not any(k in text for k in ('持久化=', '遠端未確認','權限不足','憑證失效')))
 
 
+def master_source_retry(message):
+    import re
+    text = str(message or "")
+    if not text.startswith("H259R7H2 MASTER OFFICIAL_MARKET_MISSING｜rows 0｜"):
+        return False
+    match = re.match(r"^H259R7H2 MASTER OFFICIAL_MARKET_MISSING｜rows 0｜TWSE (\d+)｜TPEX (\d+)｜ESB (\d+)", text)
+    if not match or int(match[1]) <= 0: return False
+    missing = {m for m,n in zip(("TPEX","ESB"),match.groups()[1:]) if int(n)==0}
+    allowed = {"HTTP_408","HTTP_429","HTTP_500","HTTP_502","HTTP_503","HTTP_504","TIMEOUT","CONNECTION"}
+    failed = {m for m,a,b in re.findall(r"｜H260R6 (TPEX|ESB) NONE UNKNOWN ([A-Z0-9_]+) ([A-Z0-9_]+)(?=｜|$)", text) if a in allowed and b in allowed}
+    return bool(missing and missing == failed)
+
+
 def classify(job, result, *, status=None):
     """Precedence: explicit authority/permission/code/evidence before retry hints.
     Only inspect known diagnostic fields; never copy provider tokens or raw payloads.
@@ -102,6 +115,15 @@ def classify(job, result, *, status=None):
     # H258: only pre-calculation calendar failures are safe to retry, bounded by H248.
     if job in {'recommend_list_performance','recommend_list_n_day','recommend_list_hits'} and _any(msg,('h258_calendar_refresh_pending','h190_calendar_stale','h190_calendar_pending','h190_calendar_month_unfinalized','h190_today_calendar_not_confirmed')):
         return _out('TRANSIENT')
+    if job=='stock_master' and msg.startswith('h259r7h2 master '):
+        if master_source_retry(r.get('message')): return _out('TRANSIENT')
+        if msg.startswith('h259r7h2 master remote_unverified'): return _out('DURABILITY_ONLY')
+        if msg.startswith('h259r7h2 master identity_conflict'): return _out('AUTHORITY_CONFLICT')
+        # Do not let one transient token override a schema, freshness or permission rejection.
+        if msg.startswith('h259r7h2 master official_market_missing'):
+            if _any(msg, ('http_401','http_403')): return _out('PERMISSION')
+            return _out('UNKNOWN')
+        return _out('UNKNOWN')
     if job=='super_ai_context' and superai_source_retry(r.get('message')):
         return _out('TRANSIENT')
     if _any(msg,('隔離待補證','缺原始推薦日期','原始推薦日期缺失','缺有效身分','缺推薦日期','缺少原始證據','待補證','evidence_pending','market_day_unverified','wait_for_h117','官方資料尚未','官方因子未對齊','官方日期未','覆蓋不足','來源日期落後','未達完整標準')) or _any(eod,('WAIT','NOT_VERIFIED','UNVERIFIED','INVALID','READ_FAILED')) or seal.get('status')=='MARKET_DAY_UNVERIFIED':

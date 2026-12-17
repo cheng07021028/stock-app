@@ -33,6 +33,7 @@ from utils import inject_pro_theme
 from stock_master_service import (
     load_stock_master,
     refresh_stock_master,
+    master_refresh_accepted,
     search_stock_master,
     get_stock_master_categories,
     get_stock_master_diagnostics,
@@ -257,15 +258,22 @@ with c5:
 if refresh_btn:
     with st.spinner("更新股票主檔中..."):
         try:
-            master_df, service_logs = refresh_stock_master()
+            candidate, service_logs = refresh_stock_master()
+            accepted = master_refresh_accepted(candidate)
+            if accepted:
+                master_df = candidate
+            receipt = candidate.attrs.get("h259_master_receipt", {}) if isinstance(candidate, pd.DataFrame) else {}
             add_update_log(
-                status="更新成功",
-                row_count=0 if master_df is None else len(master_df),
-                market_summary=build_market_summary(master_df),
+                status="更新成功（本機／待遠端確認）" if accepted else "更新失敗",
+                row_count=len(candidate) if isinstance(candidate, pd.DataFrame) else 0,
+                market_summary=build_market_summary(candidate),
                 service_logs=service_logs,
-                note="手動更新股票主檔完成。",
+                note="手動主檔更新：" + str(receipt.get("code", "UNPROVEN")),
             )
-            st.success("股票主檔已更新，並已寫入更新紀錄。")
+            if accepted:
+                st.success("股票主檔已更新；遠端是否核實請查看永久化回執。")
+            else:
+                st.error("股票主檔更新未通過：" + str(receipt.get("code", "UNPROVEN")) + "，保留既有顯示及主檔。")
             for line in service_logs:
                 st.caption(line)
             update_logs = load_update_logs()
