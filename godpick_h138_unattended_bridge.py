@@ -224,11 +224,27 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                 not any(isinstance(tables.get(k), pd.DataFrame) and not tables[k].empty
                         for k in ('audit', 'h112_audit_radar', 'waiting', 'research'))):
             return _state('CURRENT_H126_INPUT_MISSING')
+        from godpick_h260_frame_contract import normalize_frame, normalize_tables, EvidenceColumnConflict
+        try:
+            candidate, candidate_duplicates = normalize_frame(candidate)
+            tables, core_duplicates = normalize_tables(tables)
+            sector, sector_duplicates = normalize_frame(session.get(key('category_strength_store')))
+        except EvidenceColumnConflict:
+            return _state('H138_EVIDENCE_COLUMN_CONFLICT', scan_ok=True, h105_status='INPUT_CONFLICT')
+        diagnostic = {'candidate_duplicate_columns': candidate_duplicates,
+                      'core_duplicate_columns': core_duplicates, 'sector_duplicate_columns': sector_duplicates}
         decorator = namespace.get('decorate_h94_decision_tables')
         if callable(decorator):
             tables = decorator(tables, candidate_df=candidate,
                                scan_report=session.get(key('scan_quality_report'), {}),
-                               sector_df=session.get(key('category_strength_store')))
+                               sector_df=sector)
+            health = tables.get('health')
+            if isinstance(health, pd.DataFrame) and {'項目','數值'}.issubset(health.columns):
+                statuses = dict(zip(health['項目'], health['數值']))
+                diagnostic['h105_status'] = str(statuses.get('H260R4 H105 status', 'NOT_REPORTED'))
+                diagnostic['h105_error_type'] = str(statuses.get('H260R4 H105 error type', 'NONE'))
+                if diagnostic['h105_status'] == 'FAILED':
+                    return _state('H138_H105_RESEARCH_FAILED', scan_ok=True, **diagnostic)
         authority = attach_authority(tables).get('h126_authority')
         if not isinstance(authority, pd.DataFrame) or authority.empty:
             return _state('H126_NO_AUTHORITY')
@@ -241,7 +257,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
             rows = bundle['payload']['rows']
             return _state('H126_EVIDENCE_NOT_CURRENT', freshness=freshness, scan_ok=True,
                           **evidence_date_diagnostics(rows,candidate,day.isoformat()),
-                          empty_audit_status='NOT_PROVEN' if not rows else 'NOT_APPLICABLE')
+                          empty_audit_status='NOT_PROVEN' if not rows else 'NOT_APPLICABLE', **diagnostic)
         if transport is None:
             receipt = archive_once(bundle, config=config)
         else:
@@ -252,6 +268,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                       research_count=int(bundle['payload']['summary'].get('研究股', 0)),
                       run_id=ctx['run_id'], freshness=freshness, scan_ok=True, seal_required=True,
                       empty_scan_evidence=empty_proof,
+                      **diagnostic,
                       source_type=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126',
                       source_days=checker.get('source_days',{}), initial_days=checker.get('initial_days',{}), dated_attempts=checker.get('dated_attempts',{}), source_diagnostics=checker.get('source_diagnostics',{}))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:

@@ -293,7 +293,10 @@ def _rebuild_research_waiting(research: pd.DataFrame, waiting: pd.DataFrame, cfg
 
 
 def decorate_decision_tables(tables: dict[str,Any] | None, *, candidate_df: pd.DataFrame | None=None, scan_report: dict[str,Any] | None=None, sector_df: pd.DataFrame | None=None, settings: dict[str,Any] | None=None) -> dict[str,pd.DataFrame]:
-    tables=tables if isinstance(tables,dict) else {}
+    from godpick_h260_frame_contract import normalize_frame, normalize_tables
+    tables, core_duplicates = normalize_tables(tables if isinstance(tables,dict) else {})
+    candidate_df, candidate_duplicates = normalize_frame(candidate_df)
+    sector_df, sector_duplicates = normalize_frame(sector_df)
     # Always retain H93 as the preceding seven-direction evidence layer.
     try:
         from godpick_h93_evolution_engine import decorate_decision_tables as decorate_h93
@@ -414,14 +417,26 @@ def decorate_decision_tables(tables: dict[str,Any] | None, *, candidate_df: pd.D
     # / overheated names from the dedicated blackhorse overview.
     try:
         from godpick_h105_future_blackhorse_engine import decorate_decision_tables as decorate_h105_blackhorse
+        out, intermediate_duplicates = normalize_tables(out)
         out = decorate_h105_blackhorse(out, candidate_df=candidate_df, sector_df=sector_df)
+        h105_status, h105_error = "COMPLETED", "NONE"
     except Exception as _h105_exc:
+        h105_status, h105_error = "FAILED", type(_h105_exc).__name__
+        intermediate_duplicates = locals().get("intermediate_duplicates", 0)
         _health = out.get("health", pd.DataFrame()).copy()
         _health = pd.concat([_health, pd.DataFrame([
             {"項目":"H105未來黑馬引擎","數值":f"ERROR｜{type(_h105_exc).__name__}: {_h105_exc}"},
             {"項目":"H105Formal權限","數值":"LOCKED｜H105失敗不影響既有Formal治理"},
         ])], ignore_index=True, sort=False)
         out["health"] = _health
+    health = out.get("health", pd.DataFrame())
+    out["health"] = pd.concat([health, pd.DataFrame([
+        {"項目":"H260R4 H105 status","數值":h105_status},
+        {"項目":"H260R4 H105 error type","數值":h105_error},
+        {"項目":"H260R4 candidate duplicate columns","數值":candidate_duplicates},
+        {"項目":"H260R4 core duplicate columns","數值":core_duplicates + intermediate_duplicates},
+        {"項目":"H260R4 sector duplicate columns","數值":sector_duplicates},
+    ])],ignore_index=True,sort=False)
     return out
 
 

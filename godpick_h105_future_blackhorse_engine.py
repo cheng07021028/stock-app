@@ -829,6 +829,9 @@ def analyze_candidate(row: dict[str, Any] | pd.Series, *, sector_row: dict[str, 
 
 
 def _infer_market_day(candidate_df: pd.DataFrame | None, tables: dict[str, pd.DataFrame] | None = None) -> str:
+    from godpick_h260_frame_contract import normalize_frame, normalize_tables
+    candidate_df, _ = normalize_frame(candidate_df)
+    tables, _ = normalize_tables(tables)
     # Page07 canonical scan fields. Prefer actual observed K-line dates over
     # a derived market reference, recommendation publication or old overlays.
     # A fresh macro date alone cannot make a stale stock scan current.
@@ -1189,7 +1192,10 @@ def decorate_decision_tables(
     candidate_df: pd.DataFrame | None = None,
     sector_df: pd.DataFrame | None = None,
 ) -> dict[str, pd.DataFrame]:
-    src = tables if isinstance(tables, dict) else {}
+    from godpick_h260_frame_contract import normalize_frame, normalize_tables
+    src, _ = normalize_tables(tables if isinstance(tables, dict) else {})
+    candidate_df, _ = normalize_frame(candidate_df)
+    sector_df, _ = normalize_frame(sector_df)
     out: dict[str, pd.DataFrame] = {
         k: (v.copy() if isinstance(v, pd.DataFrame) else pd.DataFrame(v) if v is not None else pd.DataFrame())
         for k, v in src.items()

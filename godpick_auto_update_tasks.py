@@ -882,8 +882,10 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 msg += _h260_eod_diagnostic_text(seal)
                 # Only internal status identifiers; no token, path or arbitrary exception text.
                 import re
-                status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type","freshness","empty_audit_status")]
+                status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type","freshness","empty_audit_status","h105_status","h105_error_type")]
                 msg += "｜H259-R7-H4封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                for k,label in (('candidate_duplicate_columns','候選重複欄'),('core_duplicate_columns','核心重複欄'),('sector_duplicate_columns','族群重複欄')):
+                    if type(seal.get(k)) is int and seal[k]>=0: msg += '｜'+label+' '+str(seal[k])
                 if seal.get('status')=='H126_EVIDENCE_NOT_CURRENT':
                     for k,label in (('evidence_rows','H126證據列'),('evidence_missing','缺日期'),('evidence_old','舊日期'),('evidence_future','未來日期'),('evidence_current','同日證據'),('candidate_bar_current','同日K線'),('candidate_bar_missing','缺日K線')):
                         if type(seal.get(k)) is int and seal[k]>=0: msg += '｜'+label+' '+str(seal[k])

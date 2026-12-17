@@ -222,7 +222,7 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                 seal=(result.get('details') or {}).get('h138_auto_seal') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(seal,dict) and seal:
                     codes.append('H259-R7-H3')
-                    for k in ('status','eod_status','remote_status','recovery_status','error_type','freshness','empty_audit_status'):
+                    for k in ('status','eod_status','remote_status','recovery_status','error_type','freshness','empty_audit_status','h105_status','h105_error_type'):
                         v=str(seal.get(k,'') or '')
                         if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)
                     for key,label in (('source_days','行情日'),('initial_days','原來源日'),('dated_attempts','補證')):
@@ -232,6 +232,8 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                                 v=str(values.get(src,''))
                                 if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}|MISSING|DATED_VERIFIED|HTTP_[1-5][0-9]{2}|OBSERVATION_CLOCK_INVALID|DATED_REJECTED_[A-Za-z0-9_]{1,60}',v):
                                     counts.append(label+' '+src+' '+v)
+                    for k,label in (('candidate_duplicate_columns','候選重複欄'),('core_duplicate_columns','核心重複欄'),('sector_duplicate_columns','族群重複欄')):
+                        if type(seal.get(k)) is int and 0<=seal[k]<=1000000:counts.append(label+' '+str(seal[k]))
                     if seal.get('status')=='H126_EVIDENCE_NOT_CURRENT':
                         for k,label in (('expected_day','應核日'),('candidate_bar_latest','K線最新日')):
                             v=str(seal.get(k,''))
