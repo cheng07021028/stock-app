@@ -408,6 +408,92 @@ def sync_page08_labels(view, *, expected_authority_signature):
             return _blocked(exc)
 
 
+# Page08 latest-price is a field-scoped mutation, not a full UI projection.
+_QUOTE_FIELDS = ('最新價','最新價市場別','最新價資料日期','最新價資料時間','最新價來源','最新更新時間','追蹤更新時間')
+_ATTEMPT_FIELDS = ('最新價嘗試日期','最新價嘗試時間','最新價嘗試來源','最新價更新狀態')
+_DERIVED_FIELDS = ('推薦基準價來源','損益計算基準','損益計算狀態','系統追蹤每股損益','系統追蹤報酬%',
+    '損益金額','損益幅%','損益%','實際未實現報酬%','實際已實現報酬%','實際報酬%',
+    '是否達停損','是否達目標1','是否達目標2','持有天數','模式績效標籤','股神決策分數',
+    '股神建議動作','股神信心','股神進場區間','股神推論','更新時間')
+
+
+def sync_page08_latest_prices(view, *, expected_authority_signature, recalc, now):
+    """Use only the exact scanned IDs and quote fields, recompute dependent
+    metrics on canonical records. No full-frame overwrite, add/delete or CAS rebase.
+    A rejected quote is attempt metadata only. Never modify recommendation identity,
+    basis, actual transaction fields, or historical evidence owned by other jobs.
+    """
+    from godpick_h258r26_quote_truth import quote_rejection
+    from datetime import date, time
+    from zoneinfo import ZoneInfo
+    from godpick_h250r9_evidence import EVIDENCE_COLUMNS
+    with p._RECORDS_LOCAL_LOCK, p._RECORDS_GITHUB_UPLOAD_LOCK:
+        try:
+            if not expected_authority_signature:
+                raise ValueError('H260R9 QUOTE_BASE_MISSING')
+            base, head, sha = _base(expected_authority_signature)
+            if not isinstance(view,p.pd.DataFrame) or not view.columns.is_unique or 'record_id' not in view:
+                raise ValueError('H260R9 QUOTE_ID_INVALID')
+            receipt=view.attrs.get('h260r9_quote_patch')
+            if not isinstance(receipt,dict) or not isinstance(receipt.get('targets'),list):
+                raise ValueError('H260R9 QUOTE_PATCH_MISSING')
+            ids=view['record_id'].tolist(); targets=receipt['targets']
+            if any(not isinstance(v,str) or not v.strip() for v in ids+targets) or len(ids)!=len(set(ids)) or len(targets)!=len(set(targets)):
+                raise ValueError('H260R9 QUOTE_ID_INVALID')
+            if set(ids)!=set(_ids(base)) or not set(targets)<=set(ids):
+                raise ValueError('H260R9 QUOTE_ID_SET_CHANGED')
+            summary=view.attrs.get('latest_refresh_summary',{})
+            if type(summary.get('target')) is not int or summary['target']!=len(targets):
+                raise ValueError('H260R9 QUOTE_COUNT_MISMATCH')
+            by={r['record_id']:r for r in view.to_dict(orient='records')}
+            accepted=0; rows=[]; clock=now.astimezone(ZoneInfo('Asia/Taipei'))
+            def day(v):
+                t=p._safe_str(v)[:10]
+                try: return date.fromisoformat(t).isoformat()
+                except ValueError: return ''
+            def tm(v):
+                t=p._safe_str(v)
+                try: return time.fromisoformat(t).isoformat(timespec='seconds')
+                except ValueError: return ''
+            target_set=set(targets)
+            for old in base:
+                rid=old['record_id']
+                if rid not in target_set:
+                    rows.append(old); continue
+                v=by[rid]
+                if (p._normalize_record_code(v.get('股票代號'))!=p._normalize_record_code(old.get('股票代號') or old.get('code'))
+                        or not day(old.get('推薦日期') or old.get('date'))
+                        or day(v.get('推薦日期'))!=day(old.get('推薦日期') or old.get('date'))):
+                    raise ValueError('H260R9 QUOTE_IDENTITY_MISMATCH')
+                out=dict(old)
+                for k in _ATTEMPT_FIELDS:
+                    if k not in v: raise ValueError('H260R9 QUOTE_PATCH_MISSING')
+                    out[k]=p._json_safe_value(v[k])
+                if p._safe_str(v.get('最新價更新狀態'))=='已更新｜行情日期已驗證':
+                    qday=day(v.get('最新價資料日期')); qtime=tm(v.get('最新價資料時間'))
+                    if (not p._safe_str(v.get('最新價來源')) or not p._safe_str(v.get('最新價市場別'))
+                            or (p._safe_str(v.get('最新價資料時間')) and not qtime)
+                            or quote_rejection(v.get('最新價'),qday,qtime,day(old.get('最新價資料日期')),tm(old.get('最新價資料時間')),
+                                day(old.get('推薦日期') or old.get('date')),clock.date().isoformat(),now_time=clock.strftime('%H:%M:%S'))):
+                        raise ValueError('H260R9 QUOTE_CHRONOLOGY_REJECTED')
+                    for k in _QUOTE_FIELDS:
+                        if k not in v: raise ValueError('H260R9 QUOTE_PATCH_MISSING')
+                        out[k]=p._json_safe_value(v[k])
+                    accepted+=1
+                # Recalculate on original canonical fields, not inferred display defaults.
+                calculated=recalc(dict(out))
+                for k in _DERIVED_FIELDS:
+                    if k in calculated and k not in EVIDENCE_COLUMNS:
+                        out[k]=p._json_safe_value(calculated[k])
+                if _key(out)!=_key(old):raise ValueError('H260R9 QUOTE_IDENTITY_MISMATCH')
+                rows.append(out)
+            if type(summary.get('success')) is not int or accepted!=summary['success'] or summary.get('fail')!=len(targets)-accepted:
+                raise ValueError('H260R9 QUOTE_COUNT_MISMATCH')
+            return _commit(base,head,sha,rows,set(),'H260R9 Page08 exact-ID latest quote sync')
+        except Exception as exc:
+            return _blocked(exc)
+
+
 def upsert(upsert_rows, *, reason='record authority upsert', require_remote_confirm=False):
     with p._RECORDS_LOCAL_LOCK,p._RECORDS_GITHUB_UPLOAD_LOCK:
         stats={'before':0,'after':0,'added':0,'updated':0,'changed':0,'deleted_skipped':0}

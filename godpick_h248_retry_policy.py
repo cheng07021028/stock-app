@@ -124,6 +124,10 @@ def classify(job, result, *, status=None):
             if _any(msg, ('http_401','http_403')): return _out('PERMISSION')
             return _out('UNKNOWN')
         return _out('UNKNOWN')
+    if job=='record_latest_price':
+        from godpick_h260_r9_quote_receipt import retry_class
+        code=retry_class(d.get('h260r9_quote_persistence'))
+        if code: return _out(code)
     if job=='super_ai_context' and superai_source_retry(r.get('message')):
         return _out('TRANSIENT')
     if _any(msg,('隔離待補證','缺原始推薦日期','原始推薦日期缺失','缺有效身分','缺推薦日期','缺少原始證據','待補證','evidence_pending','market_day_unverified','wait_for_h117','官方資料尚未','官方因子未對齊','官方日期未','覆蓋不足','來源日期落後','未達完整標準')) or _any(eod,('WAIT','NOT_VERIFIED','UNVERIFIED','INVALID','READ_FAILED')) or seal.get('status')=='MARKET_DAY_UNVERIFIED':

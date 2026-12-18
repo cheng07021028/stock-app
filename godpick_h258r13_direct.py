@@ -260,6 +260,9 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
         scope=detail.get('h260r5_formal_seal_status') if job==REC else None
         if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
             safe=('H260R5 FORMAL_SEAL_'+scope+'｜'+safe)[:500]
+        if job=='record_latest_price' and isinstance(detail.get('h260r9_quote_persistence'),dict):
+            from godpick_h260_r9_quote_receipt import receipt_text
+            safe=(receipt_text(detail['h260r9_quote_persistence'])+'｜'+safe)[:500]
         if job=='record_latest_price' and detail.get('h260r5_quote_wait_verified') is True:
             safe=('H260R5 QUOTE_WAIT_VERIFIED｜'+safe)[:500]
         row={'job':job,'status':state,'run_key':job+'|FORCE|'+started+'|'+identity,'seconds':round(time.monotonic()-t,3),'message':safe}

@@ -2328,13 +2328,17 @@ def _save_records_dual(df: pd.DataFrame, *, require_remote_confirm: bool = False
     st.session_state[_k("last_sync_report")] = {}
     st.session_state[_k("last_sync_detail")] = []
     st.session_state[_k("last_sync_failed")] = True
-    clean_df = _ensure_godpick_record_columns(df)
+    quote_patch = df.attrs.get("h260r9_quote_patch") is not None and not explicit_labels_only
+    clean_df = df if quote_patch else _ensure_godpick_record_columns(df)
     sync_func = save_records_sync_fast if callable(save_records_sync_fast) else save_records_permanent
     if not explicit_labels_only and not callable(sync_func):
         _set_status("永久紀錄服務未載入，為避免假成功，本次不寫入。", "error")
         return False
     started = time.perf_counter()
-    if explicit_labels_only:
+    if quote_patch:
+        from godpick_h241_github_records import sync_page08_latest_prices
+        report = sync_page08_latest_prices(df, expected_authority_signature=_safe_str(st.session_state.get(_k("records_source_sig"), "")), recalc=_recalc_row, now=_tw_now())
+    elif explicit_labels_only:
         from godpick_h241_github_records import sync_page08_labels
         report = sync_page08_labels(clean_df, expected_authority_signature=_safe_str(st.session_state.get(_k("records_source_sig"), "")))
     else:
@@ -2361,8 +2365,8 @@ def _save_records_dual(df: pd.DataFrame, *, require_remote_confirm: bool = False
     st.session_state[_k("last_sync_detail")] = details
     st.session_state[_k("last_sync_report")] = report.to_dict()
     st.session_state[_k("last_sync_failed")] = not bool(report.permanent_ok and report.local_ok and report.github_ok)
-    if explicit_labels_only and not (report.permanent_ok and report.local_ok and report.github_ok):
-        _set_status("H258R3 儲存同步未完成；請查看本次同步明細。", "warning" if report.github_ok else "error")
+    if (explicit_labels_only or quote_patch) and not (report.permanent_ok and report.local_ok and report.github_ok and not getattr(report, "github_pending", False)):
+        _set_status(("H260R9 最新價永久保存未完成；請查看本次同步明細。" if quote_patch else "H258R3 儲存同步未完成；請查看本次同步明細。"), "warning" if report.github_ok else "error")
         return False
 
     source_state = (
@@ -4659,6 +4663,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
         "slow_fallback_enabled": bool(st.session_state.get(_k("enable_slow_price_fallback"), False)),
         "official_snapshot": _official_diag_v179,
     }
+    out.attrs["h260r9_quote_patch"] = {"targets": [rows[i].get("record_id") for i in target_indexes]}
     return out
 
 def _row_needs_perf_update(payload: dict[str, Any]) -> bool:
@@ -6543,21 +6548,28 @@ def main():
                 before_sig = _df_signature(df)
                 with st.spinner("V178：驗證實際成交／正式日線日期，拒絕昨收、bid/ask、中間價與模擬撮合，並分離系統／實際損益..."):
                     df = _refresh_latest_prices(df, only_active=bool(st.session_state.get(_k("only_active_update"), True)))
+                quote_view = df.copy()
                 after_sig = _df_signature(df)
                 if before_sig != after_sig:
                     df = _apply_mode_labels(df)
+                df.attrs.pop("h260r9_quote_patch", None)
                 _save_state_df(df)
-                summary = df.attrs.get("latest_refresh_summary", {}) if hasattr(df, "attrs") else {}
+                summary = quote_view.attrs.get("latest_refresh_summary", {})
                 # V179：更新最新價不再只停在 session_state。只要有成功行情，立即原子保存本機權威檔，
                 # 並沿用既有快速永久化服務排入 Firestore / GitHub，避免 rerun / reboot 又回到推薦日價格。
                 auto_save_ok = False
                 auto_save_note = "未自動保存（本次沒有成功新行情）"
-                if int(summary.get("success", 0) or 0) > 0:
+                from godpick_h260_r5_completion import quote_wait_only
+                if int(summary.get("success", 0) or 0) > 0 or quote_wait_only(summary):
                     try:
-                        auto_save_ok = bool(_save_records_dual(df))
+                        auto_save_ok = bool(_save_records_dual(quote_view, require_remote_confirm=True))
+                        if auto_save_ok:
+                            _save_state_df(_load_records(force_remote=False))
                         auto_save_note = "已自動保存權威紀錄" if auto_save_ok else "自動保存未完成，保留原權威紀錄"
                     except Exception as _auto_save_exc:
                         auto_save_note = f"自動保存失敗：{_auto_save_exc}"
+                from godpick_h260_r9_quote_receipt import persistence_receipt, receipt_text
+                quote_save_diag = persistence_receipt(st.session_state.get(_k("last_sync_report")), auto_save_ok) if int(summary.get("success", 0) or 0) > 0 or quote_wait_only(summary) else None
                 official_diag = summary.get("official_snapshot", {}) if isinstance(summary.get("official_snapshot"), dict) else {}
                 official_note = (
                     f"官方盤後快照 TWSE {official_diag.get('twse_date') or '未取得'} / "
@@ -6571,7 +6583,9 @@ def main():
                     f"已算出損益 {summary.get('pnl_calculated', 0)} 筆，缺少推薦基準價 {summary.get('missing_basis', 0)} 筆。"
                     f"{official_note}{auto_save_note}。"
                 )
-                ok = (int(summary.get('success', 0) or 0) > 0 and auto_save_ok) or int(summary.get('target', 0) or 0) == 0
+                ok = ((int(summary.get('success', 0) or 0) > 0 and int(summary.get('fail', 0) or 0) == 0) or quote_wait_only(summary)) and auto_save_ok or int(summary.get('target', 0) or 0) == 0
+                if quote_save_diag is not None:
+                    msg += "｜" + receipt_text(quote_save_diag)
                 issue_lines = []
                 for item in (summary.get('issue_samples') or [])[:15]:
                     issue_lines.append(
@@ -6582,7 +6596,7 @@ def main():
                     detail += "\n官方盤後快照：\n" + "\n".join(str(x) for x in official_diag.get("messages")[-8:])
                 if issue_lines:
                     detail += "\n問題樣本：\n" + "\n".join(issue_lines)
-                _set_status(msg, "success" if ok and int(summary.get('fail', 0) or 0) == 0 else "warning")
+                _set_status(msg, "success" if ok else "warning")
                 _add_action_result("更新最新價", ok, msg, detail)
             except Exception as e:
                 msg = f"更新最新價失敗：{e}"

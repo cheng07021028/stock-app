@@ -283,12 +283,13 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 "推薦紀錄最新價已安全暫停：股神推薦歷史未核實或為0筆；V191-H3拒絕把空資料再次保存成權威。",
                 details={"load_messages": load_msgs[-30:]}, started=t0,
             )
+        from godpick_persistence_service import records_authority_signature
+        source_sig = records_authority_signature()
         ensure = ns.get("_ensure_godpick_record_columns")
         if callable(ensure): df = ensure(df)
         st = ns["__headless_st__"]
         st.session_state[ns.get("_k", lambda x:x)("latest_price_batch_size")] = int(cfg.get("batch_size", 100) or 100)
-        from godpick_persistence_service import records_authority_signature
-        st.session_state[ns.get("_k", lambda x:x)("records_source_sig")] = records_authority_signature()
+        st.session_state[ns.get("_k", lambda x:x)("records_source_sig")] = source_sig
         updated = ns["_refresh_latest_prices"](df, only_active=bool(cfg.get("only_active", False)))
         summary = dict(getattr(updated, "attrs", {}).get("latest_refresh_summary", {}) or {})
         try:
@@ -299,6 +300,10 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
             if "require_remote_confirm" not in str(_h18_save_type_error):
                 raise
             save_ok = bool(ns["_save_records_dual"](updated))
+        from godpick_h260_r9_quote_receipt import persistence_receipt, receipt_text
+        persistence = persistence_receipt(st.session_state.get(ns.get("_k", lambda x:x)("last_sync_report")), save_ok)
+        if persistence["status"] != "VERIFIED" and updated.attrs.get("h260r9_quote_patch") is not None:
+            save_ok = False
         success = int(summary.get("success", 0) or 0)
         target = int(summary.get("target", len(updated)) or len(updated))
         ok = bool(save_ok and (success > 0 or target == 0 or int(summary.get("unchanged_price", 0) or 0) > 0))
@@ -314,10 +319,11 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
         # Legacy/incomplete evidence keeps the old warning; only a verified
         # normal wait can change the execution status. The counts are retained.
         msg = f"H259R3 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}"
+        msg += "｜" + receipt_text(persistence)
         if safe_wait:
             msg += "｜H260R5 QUOTE_WAIT_VERIFIED｜正常等待新交易，保留舊價，不計執行故障"
         return _report(ok, msg, details={"summary": summary, "load_messages": load_msgs[-10:],
-            "h260r5_quote_wait_verified": safe_wait}, changed_files=["godpick_records.json"], started=t0,
+            "h260r5_quote_wait_verified": safe_wait, "h260r9_quote_persistence": persistence}, changed_files=["godpick_records.json"] if save_ok else [], started=t0,
             warning=fail > 0 and not safe_wait)
     except Exception as exc:
         return _report(False, f"推薦紀錄最新價更新失敗：{type(exc).__name__}: {exc}", started=t0)

@@ -39,6 +39,7 @@ REQUIRED=frozenset({
     'godpick_h243_taifex_web.py','godpick_h259r14_closed_loop.py','godpick_super_ai_market_context.py','godpick_h158_taifex_openapi.py',
     'godpick_h105_future_blackhorse_engine.py','godpick_h110_evidence_integrity.py',
     'godpick_h126_authority_report.py','godpick_h94_research_selection_intelligence.py','godpick_h260_frame_contract.py','godpick_h260_r5_completion.py',
+    'godpick_h241_github_records.py','godpick_h260_r9_quote_receipt.py',
 })
 
 def check_release(root=ROOT, *, enqueue=None):
