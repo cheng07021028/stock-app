@@ -67,8 +67,58 @@ def check_release(root=ROOT, *, enqueue=None):
             errors.append('godpick_h249_queue.py（執行中模組介面；須 Reboot APP）')
     return errors
 
+def syntax_diagnostic(exc, root=ROOT):
+    """Publish only source basenames and numeric positions, no source text."""
+    import re, sys
+    name = Path(str(getattr(exc, 'filename', '') or '')).name
+    if not re.fullmatch(r'[A-Za-z0-9_]{1,100}\.py', name):
+        name = 'UNKNOWN'
+    line = getattr(exc, 'lineno', None)
+    return {'h105_error_file': name, 'h105_error_line': line if type(line) is int and 0 < line <= 1000000 else 0,
+            'h105_python': f'{sys.version_info.major}.{sys.version_info.minor}'}
+
+
+def syntax_receipt(info):
+    import re
+    name = str(info.get('h105_error_file', ''))
+    line = info.get('h105_error_line')
+    version = str(info.get('h105_python', ''))
+    if not re.fullmatch(r'(?:[A-Za-z0-9_]{1,100}\.py|UNKNOWN)', name):
+        return ''
+    if type(line) is not int or not 0 <= line <= 1000000 or not re.fullmatch(r'[0-9]{1,2}\.[0-9]{1,2}', version):
+        return ''
+    return f'H260R11 SYNTAX {name}:{line} PY {version}'
+
+
+def check_python_syntax(root=ROOT):
+    """Compile every manifest-tracked Python file with the actual runner.
+    No imports, bytecode writes, business data access or network calls.
+    """
+    root=Path(root).resolve()
+    manifest=json.loads((root/'h250_release_manifest.json').read_text('utf-8'))['files']
+    errors=[]
+    for name in sorted(manifest):
+        if not name.endswith('.py'):
+            continue
+        path=root/name
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            errors.append('INVALID_SOURCE_PATH'); continue
+        try:
+            compile(path.read_bytes(), name, 'exec', dont_inherit=True)
+        except SyntaxError as exc:
+            # Only a trusted manifest-relative path and numeric position.
+            errors.append(f'{name}:{exc.lineno or 0}')
+        except (OSError,ValueError):
+            errors.append(f'{name}:UNREADABLE')
+    return errors
+
+
 if __name__=='__main__':
     import sys
     errors=check_release()
     print(VERSION+' manual release '+('PASS' if not errors else 'MISMATCH: '+', '.join(errors)))
-    sys.exit(bool(errors))
+    if errors:
+        sys.exit(1)
+    syntax_errors=check_python_syntax()
+    print('H260R11 runner syntax '+('PASS' if not syntax_errors else 'FAIL: '+', '.join(syntax_errors)))
+    sys.exit(bool(syntax_errors))

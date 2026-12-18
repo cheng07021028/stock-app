@@ -106,6 +106,7 @@ def master_identity_suffix(identity):
 _TRANSITION_PATTERN = r"｜H260R8 EFFECTIVE (TWSE|TPEX) future [0-9]{1,5} (?:[0-9]{4}@[0-9]{4}-[0-9]{2}-[0-9]{2})(?:,[0-9]{4}@[0-9]{4}-[0-9]{2}-[0-9]{2}){0,19}(?=｜|$)"
 
 
+_TIB_COVERAGE_PATTERN = r"｜H260R11 TIB (?:VERIFIED|PENDING|CONFLICT) official [0-9]{1,5} restored [0-9]{1,5} prior_missing [0-9]{1,5} source (?:" + _MASTER_SOURCE_CODE + r")(?=｜|$)"
 _TIB_PATTERN = r"｜H260R10 TIB listed [0-9]{1,5}(?=｜|$)"
 _LIFECYCLE_PATTERN = r"｜H260R10 LIFE restored (?:NONE|[0-9]{4}(?:,[0-9]{4}){0,19}) pending (?:NONE|[0-9]{4}(?:,[0-9]{4}){0,19}) excluded (?:NONE|[0-9]{4}(?:,[0-9]{4}){0,19}) TWSE (?:" + _MASTER_SOURCE_CODE + r") TPEX (?:" + _MASTER_SOURCE_CODE + r")(?=｜|$)"
 
@@ -124,6 +125,10 @@ def master_transition_suffix(transitions):
     tib = obj(transitions).get("innovation_rows")
     if type(tib) is int and 0 <= tib <= 99999:
         result += f"｜H260R10 TIB listed {tib}"
+    coverage = obj(obj(transitions).get("tib_coverage"))
+    if coverage and all(type(coverage.get(k)) is int and 0<=coverage[k]<=99999 for k in ('official_count','restored','prior_missing')):
+        text = f"｜H260R11 TIB {coverage.get('status')} official {coverage['official_count']} restored {coverage['restored']} prior_missing {coverage['prior_missing']} source {coverage.get('source')}"
+        if re.fullmatch(_TIB_COVERAGE_PATTERN,text): result += text
     lifecycle = obj(obj(transitions).get("lifecycle"))
     if lifecycle:
         def codes(key):
@@ -178,7 +183,7 @@ def safe_tracking_message(job,message):
     if job=='stock_master':
         match=re.match(r'^H259R7H2 MASTER (VERIFIED|OFFICIAL_MARKET_MISSING|OFFICIAL_BASE_INCOMPLETE|OFFICIAL_BASE_ERROR|NAME_MARKET_ERROR|SEED_REVIEW_ERROR|YAHOO_CLASSIFY_ERROR|OVERRIDE_REVIEW_ERROR|DIAGNOSTICS_ERROR|IDENTITY_CONFLICT|LOCAL_SAVE_FAILED|REMOTE_UNVERIFIED|SAVE_ERROR|ADAPTER_ERROR|LOCAL_OR_QUEUED|UNPROVEN)｜rows (\d{1,7})｜TWSE (\d{1,7})｜TPEX (\d{1,7})｜ESB (\d{1,7})(?=｜|$)',str(message or ''))
         if not match:return ''
-        return 'H259-R7-H2｜主檔 '+match[1]+'｜筆數 '+match[2]+'｜上市 '+match[3]+'｜上櫃 '+match[4]+'｜興櫃 '+match[5]+''.join(m.group(0) for m in re.finditer(_MASTER_SOURCE_PATTERN,str(message or '')) )+''.join(m.group(0) for m in re.finditer(_IDENTITY_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_TRANSITION_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_LIFECYCLE_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_TIB_PATTERN,str(message or '')))
+        return 'H259-R7-H2｜主檔 '+match[1]+'｜筆數 '+match[2]+'｜上市 '+match[3]+'｜上櫃 '+match[4]+'｜興櫃 '+match[5]+''.join(m.group(0) for m in re.finditer(_MASTER_SOURCE_PATTERN,str(message or '')) )+''.join(m.group(0) for m in re.finditer(_IDENTITY_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_TRANSITION_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_LIFECYCLE_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_TIB_PATTERN,str(message or '')))+''.join(m.group(0) for m in re.finditer(_TIB_COVERAGE_PATTERN,str(message or '')))
     if job=='feedback_learning':
         text=str(message or '')
         core=re.search(r'｜H259-R7 可信回饋 (\d{1,7}) 筆／經驗樣本 (\d{1,7}) 筆／GitHub保存 (VERIFIED|PENDING|UNPROVEN)(?=｜|$)',text)

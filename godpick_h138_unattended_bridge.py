@@ -256,6 +256,10 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                 diagnostic['h105_status'] = str(statuses.get('H260R4 H105 status', 'NOT_REPORTED'))
                 diagnostic['h105_error_type'] = str(statuses.get('H260R4 H105 error type', 'NONE'))
                 if diagnostic['h105_status'] == 'FAILED':
+                    if diagnostic['h105_error_type'] == 'SyntaxError':
+                        from godpick_h258r23_deploy_guard import syntax_receipt
+                        meta = {k: statuses.get(k) for k in ('h105_error_file','h105_error_line','h105_python')}
+                        if syntax_receipt(meta): diagnostic.update(meta)
                     return _state('H138_H105_RESEARCH_FAILED', scan_ok=True, **diagnostic)
         authority = attach_authority(tables).get('h126_authority')
         if not isinstance(authority, pd.DataFrame) or authority.empty:

@@ -559,6 +559,13 @@ def _twse_board(value):
     return label in {"上市", "上市一般板", "上市(一般板)", "上市-一般板", "創新板", "臺灣創新板", "台灣創新板", "上市創新板", "上市(創新板)", "上市-創新板"}
 
 
+def _tib_name(value):
+    import unicodedata
+    name=re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(value)))
+    # TWSE official short-name conventions: domestic -創 / foreign -KY創.
+    return bool(re.search(r"-(?:[A-Za-z]{2,3})?創$", name))
+
+
 def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
     url = "https://isin.twse.com.tw/isin/C_public.jsp?strMode=2"
     diag = {"rows": 0, "official_hit": 0, "raw_cols": [], "source_api": "twse_isin_html", "error": ""}
@@ -611,7 +618,7 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
             future.append({"code": code, "effective_day": effective.isoformat(), "name": name, "industry": _safe_str(cells[4])})
             continue
         official_raw = _safe_str(cells[4])
-        if "創新板" in cells[3]:
+        if "創新板" in cells[3] or _tib_name(name):
             innovation += 1
 
         official = _official_industry_name(official_raw)
@@ -970,6 +977,8 @@ def _master_transition_summary(base_info):
             result[market] = {"count": len(future), "rows": future[:20]}
     if base_info.get("lifecycle"):
         result["lifecycle"] = base_info["lifecycle"]
+    if base_info.get("tib_coverage"):
+        result["tib_coverage"] = base_info["tib_coverage"]
     twse = base_info.get("twse_info", {})
     if type(twse.get("innovation_rows")) is int:
         result["innovation_rows"] = twse["innovation_rows"]
@@ -1584,6 +1593,62 @@ def _resolve_future_master_rows(base, info, prior):
     return base, sorted(set(pending))
 
 
+def _reconcile_tib_membership(base, info, prior):
+    """Cross-check suspected TIB gaps against current dated company membership.
+
+    The official ISIN market may be just 上市; the name suffix identifies the
+    board but does not independently prove membership. Never restore an old
+    cache row or a future listing on its name alone.
+    """
+    if not isinstance(prior, pd.DataFrame) or len(prior) < 1000:
+        return base, []
+    active = base[base["market"].eq("上市")]
+    old_tib = set(prior.loc[prior["market"].eq("上市") & prior["name"].map(_tib_name), "code"].astype(str))
+    active_codes = set(active["code"].astype(str))
+    tib_codes = set(active.loc[active["name"].map(_tib_name), "code"].astype(str))
+    # Avoid network rework when no zero-board or missing prior TIB signal.
+    if tib_codes and not (old_tib - active_codes):
+        return base, []
+    roster, status = _master_current_company_roster("上市", _master_today())
+    diag = {"status": "PENDING", "official_count": 0, "restored": 0, "prior_missing": len(old_tib-active_codes), "source": status}
+    info["tib_coverage"] = diag
+    if status != "VERIFIED" or roster.empty:
+        return base, []
+    official = roster[roster["name"].map(_tib_name)].copy()
+    diag["official_count"] = len(official)
+    if official.empty:
+        return base, []  # zero from second source is not proof of zero TIB
+    # A dated full company roster is positive membership evidence. Do not use
+    # older classifications or any cache as authority for a missing code.
+    if official["code"].duplicated().any() or not official["market"].eq("上市").all():
+        diag["status"] = "CONFLICT"
+        return base, sorted(set(official["code"].astype(str)))
+    import unicodedata
+    def normalized_name(value):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(value)))
+    active_names = dict(zip(active["code"].astype(str), active["name"]))
+    mismatch = sorted(str(r["code"]) for r in official.to_dict("records")
+                      if str(r["code"]) in active_names and normalized_name(active_names[str(r["code"])]) != normalized_name(r["name"]))
+    if mismatch:
+        diag["status"] = "CONFLICT"
+        return base, mismatch
+    missing = official[~official["code"].astype(str).isin(active_codes)].copy()
+    # Future corporate events are governed by R10 separately; do not bypass.
+    future = {str(r.get("code")) for r in info.get("twse_info", {}).get("future_listings", [])}
+    other = set(base.loc[~base["market"].eq("上市"), "code"].astype(str))
+    conflict = sorted(set(missing["code"].astype(str)) & (other | future))
+    if conflict:
+        diag["status"] = "CONFLICT"
+        return base, conflict
+    if not missing.empty:
+        missing["source"] = "official_current_tib_roster"
+        missing["source_api"] = "official_current_tib_roster"
+        base = pd.concat([base, missing], ignore_index=True)
+    diag.update(status="VERIFIED", restored=len(missing))
+    info["twse_info"]["innovation_rows"] = len(set(official["code"].astype(str)) | tib_codes)
+    return base, []
+
+
 def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], dict[str, Any]]:
     from godpick_h258r9_execution import stage
     stage("主檔官方底座")
@@ -1606,6 +1671,10 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     if pending:
         base_info["identity"] = {"stage": "BASE", "status": "UNRESOLVED", "count": len(pending), "codes": pending[:20], "resolved": 0, "day": _master_today().isoformat()}
         return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), _build_master_diagnostics(base_info) + ["預告掛牌／換股身分尚未取得獨立官方證據，保留舊主檔。"], base_info, {}
+    base_df, tib_conflicts = _master_step("OFFICIAL_BASE_ERROR", lambda: _reconcile_tib_membership(base_df, base_info, repo_seed_df), counts=counts)
+    if tib_conflicts:
+        base_info["identity"] = {"stage": "BASE", "status": "UNRESOLVED", "count": len(tib_conflicts), "codes": tib_conflicts[:20], "resolved": 0, "day": _master_today().isoformat()}
+        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), _build_master_diagnostics(base_info) + ["創新板官方名冊與目前市場身分衝突，保留舊主檔。"], base_info, {}
     counts = _master_counts(base_df)
     # Freeze accepted identity only after independently verified repairs.
     identity_before = set(zip(base_df["code"].astype(str), base_df["market"].astype(str)))
@@ -1631,6 +1700,7 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     if isinstance(repo_seed_df, pd.DataFrame) and {"code", "name"}.issubset(repo_seed_df.columns):
         old_names = dict(zip(repo_seed_df["code"].astype(str), repo_seed_df["name"]))
         affected.update(c for c, name in official_names.items() if c in old_names and _safe_str(old_names[c]) != _safe_str(name))
+    affected.update(c for c, name in official_names.items() if _tib_name(name))
     for code in affected:
         if code in official_names:
             merged.loc[merged["code"].astype(str).eq(code), "name"] = official_names[code]

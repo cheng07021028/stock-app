@@ -415,6 +415,7 @@ def decorate_decision_tables(tables: dict[str,Any] | None, *, candidate_df: pd.D
     # reward a stock merely because it is strongest today; it ranks pre-ignition
     # evidence for the next 1~5 sessions and explicitly removes already-fired
     # / overheated names from the dedicated blackhorse overview.
+    h105_syntax = {}
     try:
         from godpick_h105_future_blackhorse_engine import decorate_decision_tables as decorate_h105_blackhorse
         out, intermediate_duplicates = normalize_tables(out)
@@ -422,6 +423,9 @@ def decorate_decision_tables(tables: dict[str,Any] | None, *, candidate_df: pd.D
         h105_status, h105_error = "COMPLETED", "NONE"
     except Exception as _h105_exc:
         h105_status, h105_error = "FAILED", type(_h105_exc).__name__
+        if isinstance(_h105_exc, SyntaxError):
+            from godpick_h258r23_deploy_guard import syntax_diagnostic
+            h105_syntax = syntax_diagnostic(_h105_exc)
         intermediate_duplicates = locals().get("intermediate_duplicates", 0)
         _health = out.get("health", pd.DataFrame()).copy()
         _health = pd.concat([_health, pd.DataFrame([
@@ -436,6 +440,7 @@ def decorate_decision_tables(tables: dict[str,Any] | None, *, candidate_df: pd.D
         {"項目":"H260R4 candidate duplicate columns","數值":candidate_duplicates},
         {"項目":"H260R4 core duplicate columns","數值":core_duplicates + intermediate_duplicates},
         {"項目":"H260R4 sector duplicate columns","數值":sector_duplicates},
+        *[{"項目": key, "數值": value} for key,value in h105_syntax.items()],
     ])],ignore_index=True,sort=False)
     return out
 

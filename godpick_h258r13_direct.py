@@ -223,6 +223,9 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                 seal=(result.get('details') or {}).get('h138_auto_seal') or {} if isinstance(result.get('details'),dict) else {}
                 if isinstance(seal,dict) and seal:
                     codes.append('H259-R7-H3')
+                    from godpick_h258r23_deploy_guard import syntax_receipt
+                    syntax_text=syntax_receipt(seal)
+                    if syntax_text: codes.append(syntax_text)
                     for k in ('status','eod_status','remote_status','recovery_status','error_type','freshness','empty_audit_status','h105_status','h105_error_type'):
                         v=str(seal.get(k,'') or '')
                         if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)

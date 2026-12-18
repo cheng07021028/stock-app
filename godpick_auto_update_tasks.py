@@ -867,6 +867,15 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 details={"authority_messages": authority_msgs[-40:], "authority_restored": authority_restored},
                 started=t0,
             )
+        # H260R11: resolve the actual research import chain before scanning.
+        # A syntax error is a release defect, not a stock-picking warning.
+        try:
+            from godpick_h105_future_blackhorse_engine import decorate_decision_tables as _h105_preflight
+        except SyntaxError as exc:
+            from godpick_h258r23_deploy_guard import syntax_diagnostic, syntax_receipt
+            meta=syntax_diagnostic(exc)
+            seal={"status":"H138_H105_PRE_SCAN_SYNTAX_ERROR","h105_status":"FAILED","h105_error_type":"SyntaxError","confirmed":False,**meta}
+            return _report(False,"H138_H105_PRE_SCAN_SYNTAX_ERROR｜"+syntax_receipt(meta),details={"scan_invoked":False,"h138_auto_seal":seal},started=t0)
         from godpick_headless_page_loader import load_page_namespace
         ns=load_page_namespace("pages/7_股神推薦.py",base_dir=BASE_DIR)
         _require_headless_callables(ns, "Page7", ["_run_page07_automation_v191_h2"])
@@ -903,6 +912,9 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
                 import re
                 status=[str(seal.get(k,"")) for k in ("status","eod_status","missing","recovery_status","remote_status","error_type","freshness","empty_audit_status","h105_status","h105_error_type")]
                 msg += "｜H259-R7-H4封存診斷："+"/".join(v for v in status if re.fullmatch(r"[A-Za-z0-9_]{1,100}",v))
+                from godpick_h258r23_deploy_guard import syntax_receipt
+                syntax_text=syntax_receipt(seal)
+                if syntax_text: msg += '｜'+syntax_text
                 for k,label in (('candidate_duplicate_columns','候選重複欄'),('core_duplicate_columns','核心重複欄'),('sector_duplicate_columns','族群重複欄')):
                     if type(seal.get(k)) is int and seal[k]>=0: msg += '｜'+label+' '+str(seal[k])
                 if seal.get('status')=='H126_EVIDENCE_NOT_CURRENT':

@@ -1275,7 +1275,7 @@ def decorate_decision_tables(
         {"項目": "H113主榜列數", "數值": len(black)},
         {"項目": "H112全市場稽核雷達可觀察數", "數值": len(out.get("h112_audit_radar", pd.DataFrame()))},
         {"項目": "H112黑馬榜實際族群數", "數值": int(black["類別"].nunique()) if isinstance(black, pd.DataFrame) and not black.empty and "類別" in black.columns else 0},
-        {"項目": "H112黑馬榜最大族群集中率", "數值": f"{black["類別"].value_counts(normalize=True).max():.0%}" if isinstance(black, pd.DataFrame) and not black.empty and "類別" in black.columns else "無合格候選"},
+        {"項目": "H112黑馬榜最大族群集中率", "數值": f"{black['類別'].value_counts(normalize=True).max():.0%}" if isinstance(black, pd.DataFrame) and not black.empty and "類別" in black.columns else "無合格候選"},
         {"項目": "H112決策治理", "數值": "優先跨族群研究；無獨立合格族群就縮短榜單；稽核池只可WATCH_ONLY且維持H109否決"},
         {"項目": "H105核心目標", "數值": "未來1～5交易日預發動 > 今日已強；今日明顯強勢/過熱會降權並移出黑馬主榜"},
         {"項目": "H105黑馬主榜列數", "數值": int(len(black)) if isinstance(black, pd.DataFrame) else 0},
