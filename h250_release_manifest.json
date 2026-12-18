@@ -41,8 +41,8 @@
       "sha256": "5ea9281c479d886e06e8006730b74c04a0c1519bf50789f2b5362664d31e9716"
     },
     "godpick_auto_update_tasks.py": {
-      "git_blob": "ce4406c74cd9d70514985288e9fc0904ce29d918",
-      "sha256": "dd585957f59cdacc430414720f72651014d1b8334d2d048dfcb869f267a3980f"
+      "git_blob": "0c8d9bc2205897d040b942f120d1020044b50bb5",
+      "sha256": "ff867581eccd1a490a693a76cbe39412800a3d720f58e9c40fc6a1b649d157a3"
     },
     "godpick_column_manager.py": {
       "git_blob": "9e3f410ff45f2641730321cba12487d6f874e88c",
@@ -85,8 +85,8 @@
       "sha256": "5bd3dc360898ca17f9120fda0f6484b468f5b81129f3763566b48eaf847117ee"
     },
     "godpick_h134_decision_vault.py": {
-      "git_blob": "ad60af32f6d5f5bc4df35ada8007ffb52555ea66",
-      "sha256": "21acdd1e92032a8a1b8309e0d190e9dc2cf1494c09695a54a5ccc39c658082a6"
+      "git_blob": "d957de2310c0145fddc8aaff5253d4141320f9d9",
+      "sha256": "1d42ba6c87dc2cde84774ed6d88952b60a61532f5e873d0351706ce4b86d4a72"
     },
     "godpick_h135_signal_governance.py": {
       "git_blob": "91cfccf198da0c8981f87dfcdc2f9fb303779f69",
@@ -105,8 +105,8 @@
       "sha256": "7fd8573c99c7fa42813257557b1298f01a848e69b95f813449a3136895d12c64"
     },
     "godpick_h138_unattended_bridge.py": {
-      "git_blob": "23350a950f8f6a6da34f63f9ce99f469b47341af",
-      "sha256": "e224bc98ac91edb432853dd0ab4e5f36024ce7a0d9f46cf2e07fd13e59e0299a"
+      "git_blob": "1c132335f15b7b37fa16779ed44958311fe82564",
+      "sha256": "0a6ea06c6c6c6a917eab2ea5b9dd426f918717d6406136a0e88437939f0d6562"
     },
     "godpick_h139_settlement.py": {
       "git_blob": "95eca0d073d81d8708a70c73d5d4cf01eae97d96",
@@ -261,8 +261,8 @@
       "sha256": "5006daddd4982f6eddf90862a2cd5a697421a805546a58e8fb2a24b33e48b049"
     },
     "godpick_h258r13_direct.py": {
-      "git_blob": "76ec4d4b304a6c55b615455130762d0f17249ccf",
-      "sha256": "977924da06441a1a68fc1992acbe984d9ccfd9a82518e0d499a175f9bd35ea9e"
+      "git_blob": "8a8fd6d0a725e2fa97671fd10399fb1a62984b1b",
+      "sha256": "df3ccf70f49593ced21eefe44c01ca7555bcd8e23254025bfc04b15f93bfc4e3"
     },
     "godpick_h258r19_market_scope.py": {
       "git_blob": "26d879f39fb654508d927af17d0fb02dbb4c444f",
@@ -333,8 +333,8 @@
       "sha256": "b11cc3871035a48e53af82a92f9e8248d94c36e9517ed6072dd8d38fc606cfdb"
     },
     "godpick_h259_r8_completion.py": {
-      "git_blob": "860cfa60d9f0438fd4041fb838f672c16c99d0ab",
-      "sha256": "8ed5f4654bb8c0bda2b76cd7af0bab928624439c8479aef3376a03b4e159fe75"
+      "git_blob": "f6e8ffc334b363a20b05f2c03221dcdf4d04d7ee",
+      "sha256": "4ce60580ed3608a0d0e3b667efb629c39962b45a54c2e5b7733863b22f036aca"
     },
     "godpick_h259r14_closed_loop.py": {
       "git_blob": "095f5f0b8df686984d88f51806141d2070a1204c",

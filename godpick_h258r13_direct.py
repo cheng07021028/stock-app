@@ -226,7 +226,7 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                     from godpick_h258r23_deploy_guard import syntax_receipt
                     syntax_text=syntax_receipt(seal)
                     if syntax_text: codes.append(syntax_text)
-                    for k in ('status','eod_status','remote_status','recovery_status','error_type','freshness','empty_audit_status','h105_status','h105_error_type'):
+                    for k in ('status','eod_status','remote_status','recovery_status','error_type','freshness','empty_audit_status','empty_reason','h105_status','h105_error_type'):
                         v=str(seal.get(k,'') or '')
                         if re.fullmatch(r'[A-Za-z0-9_]{1,80}',v):codes.append(k+' '+v)
                     for key,label in (('source_days','行情日'),('initial_days','原來源日'),('dated_attempts','補證')):
@@ -242,9 +242,12 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
                         for k,label in (('expected_day','應核日'),('candidate_bar_latest','K線最新日')):
                             v=str(seal.get(k,''))
                             if re.fullmatch(r'\d{4}-\d{2}-\d{2}|UNKNOWN',v):counts.append(label+' '+v)
-                        for k,label in (('evidence_rows','證據列'),('evidence_current','同日'),('evidence_missing','缺日'),('evidence_old','舊日'),('evidence_future','未來日'),('candidate_bar_current','同日K線'),('candidate_bar_missing','缺日K線')):
+                        for k,label in (('evidence_rows','證據列'),('evidence_current','同日'),('evidence_missing','缺日'),('evidence_old','舊日'),('evidence_future','未來日'),('candidate_bar_current','同日K線'),('candidate_bar_missing','缺日K線'),('display_count','顯示'),('record_added','08新增'),('audit_current','稽核同日'),('audit_older','稽核舊日')):
                             v=seal.get(k)
                             if type(v) is int and 0<=v<=1000000:counts.append(label+' '+str(v))
+                    if seal.get('empty_reason')=='H126_EMPTY_AUDIT_VERIFIED':
+                        for k,label in (('display_count','顯示'),('record_added','08新增'),('audit_current','稽核同日'),('audit_older','稽核舊日'),('authority_audited','H126稽核')):
+                            if type(seal.get(k)) is int and 0<=seal[k]<=1000000:counts.append(label+' '+str(seal[k]))
                     counts.append('封存已確認 '+str(int(seal.get('confirmed') is True)))
                     if seal.get('seal_required') is False:counts.append('本輪非盤後封存')
                     if seal.get('scan_ok') is True:counts.append('掃描已返回 1')

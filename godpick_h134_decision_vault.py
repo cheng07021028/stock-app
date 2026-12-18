@@ -82,11 +82,26 @@ EMPTY_FRESHNESS = 'H260_EMPTY_CURRENT_AUDIT_NOT_PIT'
 
 
 def valid_empty_evidence(proof, day):
-    return bool(isinstance(proof, dict) and set(proof)=={'schema','market_day','research_day','audit_count','candidate_count','universe_count','mode'}
-                and proof['schema']=='H260-EMPTY-1' and proof['market_day']==proof['research_day']==day
-                and all(type(proof[k]) is int and 0 < proof[k] <= 100000 for k in ('audit_count','candidate_count','universe_count'))
-                and proof['audit_count'] <= proof['candidate_count'] <= proof['universe_count']
-                and proof['mode'] in ('LIVE_EXPLICIT','LIVE_SAME_DAY','LIVE_DATED_METADATA'))
+    if not isinstance(proof, dict): return False
+    base = {'schema','market_day','research_day','audit_count','candidate_count','universe_count','mode'}
+    extra = {'audit_current','audit_older','authority_audited','authority_c','authority_blocked','candidate_current','candidate_older','candidate_missing'}
+    schema = proof.get('schema')
+    if not ((schema == 'H260-EMPTY-1' and set(proof)==base) or
+            (schema == 'H260-EMPTY-2' and set(proof)==base|extra)):
+        return False
+    if not (proof['market_day']==proof['research_day']==day
+            and all(type(proof[k]) is int and 0 < proof[k] <= 100000 for k in ('audit_count','candidate_count','universe_count'))
+            and proof['audit_count'] <= proof['candidate_count'] <= proof['universe_count']
+            and proof['mode'] in ('LIVE_EXPLICIT','LIVE_SAME_DAY','LIVE_DATED_METADATA')):
+        return False
+    if schema == 'H260-EMPTY-1': return True
+    return bool(all(type(proof[k]) is int and 0 <= proof[k] <= 100000 for k in extra)
+        and 0 < proof['audit_current'] <= proof['candidate_current']
+        and proof['audit_older'] <= proof['candidate_older']
+        and proof['audit_current']+proof['audit_older']==proof['audit_count']
+        and proof['candidate_current']+proof['candidate_older']+proof['candidate_missing']==proof['candidate_count']
+        and proof['audit_count']<=proof['authority_audited']<=proof['candidate_count']
+        and proof['authority_c']+proof['authority_blocked']==proof['authority_audited'])
 
 
 def stable_fields(payload):

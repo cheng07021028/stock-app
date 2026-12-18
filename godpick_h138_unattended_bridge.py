@@ -124,6 +124,69 @@ def empty_scan_proof(result, tables, authority, day):
     return None
 
 
+
+def empty_authority_proof(result, tables, authority, health, candidate, day, diagnostic):
+    """H126 empty shortlist is independent of Page07 display/08 record counts.
+    Bind audited identities and individual bar dates to current H97 scan.
+    Never claim that older bars are current or that no trades exist.
+    """
+    from godpick_h126_authority_report import _merge_sources, _code
+    def stop(reason):
+        diagnostic['empty_reason']=reason
+        return None
+    if not (len(authority)==1 and not str(authority.iloc[0].get('股票代號') or '').strip()
+            and authority.iloc[0].get('H126認證資格')=='NO_QUALIFIED'):
+        return stop('NOT_EMPTY_PLACEHOLDER')
+    if result.get('record_integrity_failure') is not False: return stop('RECORD_INTEGRITY_UNPROVEN')
+    if diagnostic.get('h105_status')!='COMPLETED': return stop('H105_NOT_COMPLETED')
+    keys=('display_count','record_added','candidate_count','universe_count')
+    if any(type(result.get(k)) is not int or result[k]<0 for k in keys): return stop('RUN_COUNTS_INVALID')
+    diagnostic.update({k:result[k] for k in keys})
+    if not (0<len(candidate)==result['candidate_count']<=result['universe_count'] and result['display_count']<=len(candidate)):
+        return stop('CANDIDATE_COUNT_MISMATCH')
+    if not {'股票代號','K線最後交易日'}.issubset(candidate.columns): return stop('CANDIDATE_BAR_COLUMNS_MISSING')
+    def parsed(v):
+        try: return date.fromisoformat(str(v).strip()[:10]).isoformat()
+        except (ValueError,TypeError): return None
+    bars={}
+    for row in candidate[['股票代號','K線最後交易日']].to_dict('records'):
+        code=_code(row['股票代號']); bar=parsed(row['K線最後交易日'])
+        if not code or code in bars: return stop('CANDIDATE_ID_INVALID_OR_DUPLICATE')
+        if bar and bar>day: return stop('CANDIDATE_FUTURE_BAR')
+        bars[code]=bar
+    audit=tables.get('audit')
+    cols=['股票代號','H110行情交易日','H110研究資訊截止日','H110研究模式']
+    if not isinstance(audit,pd.DataFrame) or audit.empty or not set(cols).issubset(audit.columns): return stop('AUDIT_COLUMNS_MISSING')
+    audit_days={}; modes=set()
+    for row in audit[cols].to_dict('records'):
+        code=_code(row['股票代號']); bar=parsed(row[cols[1]]); cutoff=parsed(row[cols[2]])
+        if not code or code not in bars: return stop('AUDIT_CODE_UNBOUND')
+        if not bar or bars[code]!=bar: return stop('AUDIT_BAR_UNBOUND')
+        if cutoff!=day: return stop('AUDIT_RESEARCH_DAY_MISMATCH')
+        modes.add(str(row[cols[3]])); audit_days[code]=bar
+    diagnostic['audit_current']=sum(v==day for v in audit_days.values())
+    diagnostic['audit_older']=sum(v<day for v in audit_days.values())
+    if not diagnostic['audit_current']: return stop('NO_CURRENT_AUDIT_BAR')
+    if len(modes)!=1 or not modes.issubset({'LIVE_EXPLICIT','LIVE_SAME_DAY','LIVE_DATED_METADATA'}): return stop('AUDIT_MODE_NOT_LIVE')
+    if not isinstance(health,pd.DataFrame) or not {'項目','數值'}.issubset(health.columns): return stop('AUTHORITY_COUNTS_MISSING')
+    counts=dict(zip(health['項目'],health['數值']))
+    labels=('原候選去重數','A認證黑馬研究','B待驗證觀察','C稽核候選','禁止新倉／隔離觀察')
+    try: total,a,b,c,blocked=(int(counts[k]) for k in labels)
+    except (KeyError,ValueError,TypeError): return stop('AUTHORITY_COUNTS_MISSING')
+    merged=_merge_sources(tables)
+    if a or b or c<0 or blocked<0 or total!=c+blocked or total!=len(merged) or not set(merged).issubset(bars) or not set(audit_days).issubset(merged): return stop('AUTHORITY_PARTITION_UNPROVEN')
+    proof={'schema':'H260-EMPTY-2','market_day':day,'research_day':day,'audit_count':len(audit_days),
+           'candidate_count':len(bars),'universe_count':result['universe_count'],'mode':next(iter(modes)),
+           'audit_current':diagnostic['audit_current'],'audit_older':diagnostic['audit_older'],
+           'authority_audited':total,'authority_c':c,'authority_blocked':blocked,
+           'candidate_current':sum(v==day for v in bars.values()),
+           'candidate_older':sum(v is not None and v<day for v in bars.values()),
+           'candidate_missing':sum(v is None for v in bars.values())}
+    if not valid_empty_evidence(proof,day): return stop('PROOF_COUNTS_INVALID')
+    diagnostic['empty_reason']='H126_EMPTY_AUDIT_VERIFIED'
+    diagnostic['authority_audited']=total
+    return proof
+
 def evidence_date_diagnostics(rows, candidate, day):
     """Aggregate only dates/counts, never codes or arbitrary provider text."""
     def parse(value):
@@ -261,10 +324,17 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
                         meta = {k: statuses.get(k) for k in ('h105_error_file','h105_error_line','h105_python')}
                         if syntax_receipt(meta): diagnostic.update(meta)
                     return _state('H138_H105_RESEARCH_FAILED', scan_ok=True, **diagnostic)
-        authority = attach_authority(tables).get('h126_authority')
+        authority_tables = attach_authority(tables)
+        authority = authority_tables.get('h126_authority')
         if not isinstance(authority, pd.DataFrame) or authority.empty:
             return _state('H126_NO_AUTHORITY')
-        empty_proof = empty_scan_proof(result, tables, authority, day.isoformat())
+        empty_proof = None
+        if len(authority)==1 and authority.iloc[0].get('H126認證資格')=='NO_QUALIFIED':
+            if callable(decorator) or 'K線最後交易日' in candidate.columns:
+                empty_proof = empty_authority_proof(result,tables,authority,authority_tables.get('h126_health'),candidate,day.isoformat(),diagnostic)
+            else:
+                empty_proof = empty_scan_proof(result,tables,authority,day.isoformat())
+                diagnostic['empty_reason']='LEGACY_EMPTY_VERIFIED' if empty_proof else 'LEGACY_EMPTY_UNPROVEN'
         bundle = build_snapshot(authority, research_day=day,
                                 source=DIRECT_SOURCE if manual else 'SCHEDULED_PAGE07_H126', captured_at=clock,
                                 empty_scan_evidence=empty_proof)

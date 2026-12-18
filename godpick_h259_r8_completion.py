@@ -45,8 +45,12 @@ def sealed_decision(details):
     from godpick_h134_decision_vault import EMPTY_FRESHNESS, valid_empty_evidence
     fresh = s.get('freshness') == 'REPORTED_DAY_MATCHES_UNVERIFIED' or (
         s.get('freshness')==EMPTY_FRESHNESS and valid_empty_evidence(s.get('empty_scan_evidence'),day)
-        and s.get('research_count')==0 and type(d.get('display_count')) is int and d['display_count']==0
-        and type(d.get('record_added')) is int and d['record_added']==0
+        and s.get('research_count')==0 and type(d.get('display_count')) is int
+        and type(d.get('record_added')) is int
+        and ((s['empty_scan_evidence']['schema']=='H260-EMPTY-1' and d['display_count']==d['record_added']==0)
+             or (s['empty_scan_evidence']['schema']=='H260-EMPTY-2' and 0<=d['display_count']<=s['empty_scan_evidence']['candidate_count'] and d['display_count']==s.get('display_count')
+                 and d['record_added']>=0 and d['record_added']==s.get('record_added')
+                 and s.get('empty_reason')=='H126_EMPTY_AUDIT_VERIFIED'))
         and d.get('candidate_count')==s['empty_scan_evidence']['candidate_count']
         and d.get('universe_count')==s['empty_scan_evidence']['universe_count'])
     if not (d.get('ok') is True and d.get('record_integrity_failure') is False
@@ -68,7 +72,8 @@ def normal_empty_selection(details):
     d=mapping(details)
     return bool(sealed_decision(d) and d.get('warning') is True
         and type(d.get('display_count')) is int and d['display_count']==0
-        and type(d.get('record_added')) is int and d['record_added']==0
+        and type(d.get('record_added')) is int and (d['record_added']==0 or
+            mapping(mapping(d.get('h138_auto_seal')).get('empty_scan_evidence')).get('schema')=='H260-EMPTY-2')
         and type(d.get('candidate_count')) is int and d['candidate_count']>0
         and type(d.get('universe_count')) is int and d['universe_count']>0)
 
