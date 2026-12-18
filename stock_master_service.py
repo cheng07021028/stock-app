@@ -551,6 +551,28 @@ def _master_today():
     return dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
 
 
+def _master_evidence_day(as_of):
+    """Expected exchange evidence date, distinct from corporate effective date.
+    On weekends require the preceding Friday, not an arbitrary stale date.
+    Do not infer a weekday holiday from a missing official response.
+    """
+    return as_of - dt.timedelta(days=max(0, as_of.weekday()-4))
+
+
+def _master_dated_company_proof(text, market, *, csv_source, as_of):
+    """Accept reports from the current regular-session boundary through as_of.
+    Reparse earlier reports at their own effective-date boundary.
+    """
+    frame, report, cols = _parse_tpex_roster(text, market, csv_source=csv_source, today=as_of)
+    if not _master_evidence_day(as_of).isoformat() <= report <= as_of.isoformat():
+        raise _RosterRejected("DATE_STALE")
+    if report != as_of.isoformat():
+        frame, report, cols = _parse_tpex_roster(text, market, csv_source=csv_source, today=dt.date.fromisoformat(report))
+    frame.attrs["verified_report_day"] = report
+    return frame, report, cols
+
+
+
 def _twse_board(value):
     # The exchange's general and innovation boards are both TWSE listings.
     # Match explicit board labels, not arbitrary strings containing 上市.
@@ -901,9 +923,7 @@ def _reconcile_market_rosters(base, conflicts):
     def fetch(item):
         market, suffix = item
         try:
-            frame, day, _ = _parse_tpex_roster(_master_read(f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv"), market, csv_source=True, today=today)
-            if day != today.isoformat():
-                return market, None, "DATE_NOT_CURRENT"
+            frame, day, _ = _master_dated_company_proof(_master_read(f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv"), market, csv_source=True, as_of=today)
             if len(frame)*100 < counts[market]*95 or len(frame)*100 > counts[market]*105:
                 return market, None, "COUNT_MISMATCH"
             return market, frame, "VERIFIED"
@@ -916,7 +936,7 @@ def _reconcile_market_rosters(base, conflicts):
         diag["sources"][market] = code
         if frame is not None:
             frames.append(frame)
-    if len(frames) != 3:
+    if len(frames) != 3 or len({f.attrs.get("verified_report_day") for f in frames}) != 1:
         diag["status"] = "EVIDENCE_PENDING"
         return base, diag
     proof = pd.concat(frames, ignore_index=True)
@@ -971,6 +991,8 @@ def _build_formal_base_master() -> tuple[pd.DataFrame, dict[str, Any]]:
 
 def _master_transition_summary(base_info):
     result = {}
+    if base_info.get("date_context"):
+        result["date_context"] = base_info["date_context"]
     for market, key in (("TWSE", "twse_info"), ("TPEX", "tpex_o_info")):
         future = base_info.get(key, {}).get("future_listings", [])
         if future:
@@ -1409,7 +1431,7 @@ def _master_current_quote_names(market, today):
         from zoneinfo import ZoneInfo
         from godpick_h190_market_archive import URLS, parse_daily, _verify, _field, ALIASES
         now = dt.datetime.now(ZoneInfo("Asia/Taipei"))
-        if now.date() != today or now.time() < dt.time(18, 15):
+        if now.date() < today or (now.date() == today and now.time() < dt.time(18, 15)):
             return {}, primary_error
         params = (f"date={today:%Y%m%d}&type=ALLBUT0999&response=json" if exchange == "TWSE" else f"date={today:%Y/%m/%d}&type=EW&response=json")
         raw = json.loads(_master_read(URLS[exchange] + "?" + params))
@@ -1492,9 +1514,7 @@ def _master_current_company_roster(market, today):
     error = "NOT_RUN"
     for source, address in ((False, url), (True, f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv")):
         try:
-            frame, day, cols = _parse_tpex_roster(_master_read(address), market, csv_source=source, today=today)
-            if day != today.isoformat():
-                raise _RosterRejected("DATE_STALE")
+            frame, day, cols = _master_dated_company_proof(_master_read(address), market, csv_source=source, as_of=today)
             if not any(c in cols for c in (("上市日期", "DateOfListing", "ListingDate") if suffix == "L" else ("上櫃日期", "DateOfListing", "ListingDate"))):
                 raise _RosterRejected("SCHEMA")
             return frame, "VERIFIED"
@@ -1512,6 +1532,7 @@ def _resolve_future_master_rows(base, info, prior):
     """
     import unicodedata
     today = _master_today()
+    quote_day = _master_evidence_day(today)
     def norm(value):
         return re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(value)))
     active = {str(r["code"]): r for r in base.to_dict("records")}
@@ -1538,14 +1559,14 @@ def _resolve_future_master_rows(base, info, prior):
         if row is None and old is not None and old.get("market") != market:
             pending.append(code); continue
         if market not in checked:
-            names, qstatus = _master_current_quote_names(market, today)
+            names, qstatus = _master_current_quote_names(market, quote_day)
             checked[market] = (names, qstatus, None, "NOT_RUN")
         names, qstatus, roster, rstatus = checked[market]
         sources[market] = qstatus
         quote_name = names.get(code)
         if not quote_name and market == "上市" and stock_queries < 10:
             stock_queries += 1
-            quote_name = _master_twse_named_stock_day(code, today)
+            quote_name = _master_twse_named_stock_day(code, quote_day)
             if quote_name:
                 sources[market] = "VERIFIED"
         if quote_name:
@@ -1651,8 +1672,10 @@ def _reconcile_tib_membership(base, info, prior):
 
 def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], dict[str, Any]]:
     from godpick_h258r9_execution import stage
+    as_of = _master_today()
     stage("主檔官方底座")
     base_df, base_info = _master_step("OFFICIAL_BASE_ERROR", _build_formal_base_master)
+    base_info["date_context"] = {"as_of": as_of.isoformat(), "quote_day": _master_evidence_day(as_of).isoformat()}
     counts = _master_counts(base_df)
     if base_info.get("identity_conflict"):
         from godpick_h250r6_monitor import master_identity_suffix
@@ -1675,6 +1698,9 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     if tib_conflicts:
         base_info["identity"] = {"stage": "BASE", "status": "UNRESOLVED", "count": len(tib_conflicts), "codes": tib_conflicts[:20], "resolved": 0, "day": _master_today().isoformat()}
         return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), _build_master_diagnostics(base_info) + ["創新板官方名冊與目前市場身分衝突，保留舊主檔。"], base_info, {}
+    coverage = base_info.get("tib_coverage", {})
+    if coverage.get("status") == "PENDING" and coverage.get("prior_missing", 0) > 0:
+        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=_master_counts(base_df)), _build_master_diagnostics(base_info) + ["H260R13 創新板既有股票缺漏尚未核實，不覆蓋完整舊主檔。"], base_info, {}
     counts = _master_counts(base_df)
     # Freeze accepted identity only after independently verified repairs.
     identity_before = set(zip(base_df["code"].astype(str), base_df["market"].astype(str)))
@@ -1716,6 +1742,8 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
         codes = sorted({code for code, _ in diff})
         base_info["identity"] = {"stage": "ENRICHMENT", "status": "UNRESOLVED", "count": len(codes), "codes": codes[:20], "resolved": 0}
         return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), logs + ["主檔分類後股票身分不一致，保留既有主檔。"], base_info, yahoo_info
+    if _master_today() != as_of:
+        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=counts), logs + ["H260R13 跨日執行，須重新核實主檔日期，不覆蓋。"], base_info, yahoo_info
     return merged, logs, base_info, yahoo_info
 
 
@@ -1741,6 +1769,11 @@ def refresh_stock_master(*, sync_github: bool = True, require_remote: bool = Fal
         return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=_master_counts(fresh_df)), logs + ["H259R3 官方市場底座未完整，保留舊主檔，不同步部分市場。"]
     from godpick_h258r9_execution import stage
     stage("主檔永久保存")
+    as_of = base_info.get("date_context", {}).get("as_of")
+    if as_of and as_of != _master_today().isoformat():
+        result = _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=_master_counts(fresh_df))
+        result.attrs["h259_master_receipt"]["transitions"] = _master_transition_summary(base_info)
+        return result, logs + ["H260R13 跨日保存已阻擋，須重新核實。"]
     try:
         ok, msg = _save_master_cache_to_repo(fresh_df, sync_github=sync_github, require_remote=require_remote)
     except Exception as exc:
