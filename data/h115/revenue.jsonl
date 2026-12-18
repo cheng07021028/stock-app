@@ -3264,3 +3264,4 @@
 {"availability_basis": "FIRST_OBSERVED", "available_at": "2026-12-17T05:41:08+08:00", "code": "2883", "revenue_twd": 3284645000, "source": "TWSE", "source_url": "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "year_month": "202611"}
 {"availability_basis": "FIRST_OBSERVED", "available_at": "2026-12-17T05:41:08+08:00", "code": "2884", "revenue_twd": 4902560000, "source": "TWSE", "source_url": "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "year_month": "202611"}
 {"availability_basis": "FIRST_OBSERVED", "available_at": "2026-12-17T05:41:08+08:00", "code": "2885", "revenue_twd": 11859698000, "source": "TWSE", "source_url": "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "year_month": "202611"}
+{"availability_basis": "FIRST_OBSERVED", "available_at": "2026-12-19T02:04:22+08:00", "code": "8058", "revenue_twd": 312738000, "source": "TWSE", "source_url": "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "year_month": "202611"}
