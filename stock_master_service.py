@@ -551,6 +551,14 @@ def _master_today():
     return dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
 
 
+def _twse_board(value):
+    # The exchange's general and innovation boards are both TWSE listings.
+    # Match explicit board labels, not arbitrary strings containing 上市.
+    import unicodedata
+    label = re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(value)))
+    return label in {"上市", "上市一般板", "上市(一般板)", "上市-一般板", "創新板", "臺灣創新板", "台灣創新板", "上市創新板", "上市(創新板)", "上市-創新板"}
+
+
 def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
     url = "https://isin.twse.com.tw/isin/C_public.jsp?strMode=2"
     diag = {"rows": 0, "official_hit": 0, "raw_cols": [], "source_api": "twse_isin_html", "error": ""}
@@ -572,7 +580,7 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
     rows = []
     today = _master_today()
     future = []
-    seen = set()
+    seen = set(); seen_future = set(); innovation = 0
     tr_blocks = re.findall(r"<tr[^>]*>(.*?)</tr>", html_text, flags=re.I | re.S)
     diag["raw_cols"] = ["有價證券代號及名稱", "ISIN", "上市日", "市場別", "產業別", "CFI", "備註"]
 
@@ -585,23 +593,26 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
         # ISIN table has fixed identity columns; do not infer market from
         # arbitrary cell text or strip digits from non-stock identifiers.
         match = re.fullmatch(r"([0-9]{4})\s+(.+)", cells[0])
-        if not match or len(cells) < 7 or cells[3] != "上市":
+        if not match or len(cells) < 7 or not _twse_board(cells[3]):
             continue
         code, name = match.group(1), match.group(2)
         # ISIN publishes upcoming listings in advance. Membership becomes
         # effective on Date Listed, not the publication/fetch date.
         try:
             effective = _master_roster_day(cells[2])
-            if code in seen:
+            bucket = seen_future if effective > today else seen
+            if code in bucket:
                 raise _RosterRejected("DUPLICATE")
-            seen.add(code)
+            bucket.add(code)
         except _RosterRejected as exc:
             diag["error"] = _master_source_error(exc)
             return empty_master_df(), diag
         if effective > today:
-            future.append({"code": code, "effective_day": effective.isoformat(), "name": name})
+            future.append({"code": code, "effective_day": effective.isoformat(), "name": name, "industry": _safe_str(cells[4])})
             continue
         official_raw = _safe_str(cells[4])
+        if "創新板" in cells[3]:
+            innovation += 1
 
         official = _official_industry_name(official_raw)
         theme = _yahoo_industry_to_theme(official, name)
@@ -624,6 +635,8 @@ def _fetch_twse_isin_base() -> tuple[pd.DataFrame, dict[str, Any]]:
     out = _normalize_master_df(pd.DataFrame(rows))
     diag["rows"] = len(out)
     diag["future_listings"] = future
+    diag["innovation_rows"] = innovation
+    diag["active_future_overlap"] = sorted(seen & seen_future)
     diag["as_of_day"] = today.isoformat()
     diag["official_hit"] = int(out["official_industry"].fillna("").astype(str).str.strip().ne("").sum()) if not out.empty else 0
     return out, diag
@@ -723,7 +736,7 @@ def _parse_tpex_roster(text, mode, *, csv_source=False, today=None):
     # the previous three calendar days to allow a weekend publication gap.
     # Never substitute request time for a missing report date.
     days = set()
-    seen = set(); rows = []; future = []; excluded_tdr = []
+    seen = set(); seen_future = set(); rows = []; future = []; excluded_tdr = []
     for r in records:
         if csv_source and not any(_safe_str(v) for v in r.values()):
             continue
@@ -736,23 +749,24 @@ def _parse_tpex_roster(text, mode, *, csv_source=False, today=None):
         tdr = bool(mode == "上市" and re.fullmatch(r"91[0-9]{4}", code) and re.search(r"[-－]DR$", name, re.I))
         if (not re.fullmatch(r"[0-9]{4}", code) and not tdr) or not name:
             raise _RosterRejected("BAD_ROWS")
-        if code in seen:
+        effective = _master_roster_day(r.get(effective_col)) if effective_col and not tdr else None
+        bucket = seen_future if effective is not None and effective > today else seen
+        if code in bucket:
             raise _RosterRejected("DUPLICATE")
-        seen.add(code)
+        bucket.add(code)
         if day_col:
             if not _safe_str(r.get(day_col)):
                 raise _RosterRejected("DATE_MISSING")
             days.add(_master_roster_day(r[day_col]))
         market = _safe_str(r.get("市場別") or r.get("Market"))
-        if market and market not in {"上市": {"上市", "TWSE"}, "上櫃": {"上櫃", "TPEx", "TPEX", "OTC"}, "興櫃": {"興櫃", "ESB"}}[mode]:
+        if market and not ((mode == "上市" and _twse_board(market)) or market in {"上市": {"上市", "TWSE"}, "上櫃": {"上櫃", "TPEx", "TPEX", "OTC"}, "興櫃": {"興櫃", "ESB"}}[mode]):
             raise _RosterRejected("MARKET_MISMATCH")
         if tdr:
             excluded_tdr.append(code)
             continue
-        if effective_col:
-            effective = _master_roster_day(r.get(effective_col))
+        if effective is not None:
             if effective > today:
-                future.append({"code": code, "effective_day": effective.isoformat(), "name": name})
+                future.append({"code": code, "effective_day": effective.isoformat(), "name": name, "industry": _safe_str(r.get(industry_col))})
                 continue
         official_raw = _safe_str(r.get(industry_col)); official = _official_industry_name(official_raw)
         theme = _yahoo_industry_to_theme(official, name)
@@ -770,6 +784,7 @@ def _parse_tpex_roster(text, mode, *, csv_source=False, today=None):
     out = _normalize_master_df(pd.DataFrame(rows))
     out.attrs["future_listings"] = future
     out.attrs["excluded_tdr"] = excluded_tdr
+    out.attrs["active_future_overlap"] = sorted(seen & seen_future)
     return out, min(days).isoformat() if days else "UNKNOWN", cols
 
 
@@ -786,7 +801,7 @@ def _fetch_tpex_base(mode: str) -> tuple[pd.DataFrame, dict[str, Any]]:
                 diag["attempts"][source] = _master_source_error(exc)
                 continue
             diag.update(rows=len(out), official_hit=int(out["official_industry"].ne("").sum()), raw_cols=cols,
-                        selected=source, report_day=day, source_api=f"tpex_{mode}" if source == "OPENAPI" else "mops_csv", future_listings=out.attrs.get("future_listings", []))
+                        selected=source, report_day=day, source_api=f"tpex_{mode}" if source == "OPENAPI" else "mops_csv", future_listings=out.attrs.get("future_listings", []), active_future_overlap=out.attrs.get("active_future_overlap", []))
             diag["attempts"][source] = "VERIFIED"
             return out, diag
         # One extra READ-only round if both sources explicitly reported a
@@ -953,6 +968,11 @@ def _master_transition_summary(base_info):
         future = base_info.get(key, {}).get("future_listings", [])
         if future:
             result[market] = {"count": len(future), "rows": future[:20]}
+    if base_info.get("lifecycle"):
+        result["lifecycle"] = base_info["lifecycle"]
+    twse = base_info.get("twse_info", {})
+    if type(twse.get("innovation_rows")) is int:
+        result["innovation_rows"] = twse["innovation_rows"]
     return result
 
 
@@ -1346,6 +1366,224 @@ def _master_result(frame, code, *, counts=None, error_type="", verified=False):
     return frame
 
 
+def _master_current_quote_names(market, today):
+    """Independent exchange evidence of an already active stock, not a cached name.
+
+    No quote is synthesized. The normalizer verifies session, coverage and prices;
+    the name must be unique in the same source. A missing quote is not delisting proof.
+    """
+    from godpick_h117_official_market_closure import MARKET_URLS, normalize_official
+    exchange = {"上市": "TWSE", "上櫃": "TPEX"}[market]
+    try:
+        raw = json.loads(_master_read(MARKET_URLS[exchange]))
+        proof = normalize_official(exchange, raw, minimum={"TWSE": 700, "TPEX": 500}[exchange])
+        if proof["day"] != today.isoformat():
+            raise _RosterRejected("DATE_STALE")
+        names = {}
+        valid = {r["code"] for r in proof["rows"]}
+        for r in raw:
+            if not isinstance(r, dict):
+                continue
+            code = _safe_str(r.get("Code") or r.get("SecuritiesCompanyCode") or r.get("SecuritiesCode") or r.get("證券代號") or r.get("代號"))
+            if code not in valid:
+                continue
+            name = _safe_str(r.get("Name") or r.get("SecuritiesCompanyName") or r.get("CompanyName") or r.get("SecuritiesName") or r.get("證券名稱") or r.get("名稱"))
+            if not name or code in names:
+                raise _RosterRejected("BAD_ROWS")
+            names[code] = name
+        return names, "VERIFIED"
+    except Exception as exc:
+        primary_error = _master_source_error(exc)
+    # Dated full-market endpoint uses the existing H190 provenance validator.
+    # It is only an EOD fallback; do not pretend a pre-18:15 report is sealed.
+    try:
+        from zoneinfo import ZoneInfo
+        from godpick_h190_market_archive import URLS, parse_daily, _verify, _field, ALIASES
+        now = dt.datetime.now(ZoneInfo("Asia/Taipei"))
+        if now.date() != today or now.time() < dt.time(18, 15):
+            return {}, primary_error
+        params = (f"date={today:%Y%m%d}&type=ALLBUT0999&response=json" if exchange == "TWSE" else f"date={today:%Y/%m/%d}&type=EW&response=json")
+        raw = json.loads(_master_read(URLS[exchange] + "?" + params))
+        proof = _verify(parse_daily(raw, exchange, today.isoformat(), observed_at=now.isoformat()))
+        valid = {r[0] for r in proof["rows"]}
+        tables = raw.get("tables") or [raw]
+        candidates = []
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            fields = [_field(x) for x in (table.get("fields") or table.get("headers") or [])]
+            if not all(any(a in fields for a in ALIASES[k]) for k in ("code", "open", "high", "low", "close", "shares", "amount")):
+                continue
+            codes = [i for i, x in enumerate(fields) if x in ALIASES["code"]]
+            names = [i for i, x in enumerate(fields) if x in ("證券名稱", "股票名稱", "名稱", "公司簡稱")]
+            if len(codes) == len(names) == 1:
+                candidates.append((table, codes[0], names[0]))
+        if len(candidates) != 1:
+            raise _RosterRejected("SCHEMA")
+        table, ci, ni = candidates[0]
+        names = {}
+        for r in table.get("data", []):
+            if not isinstance(r, (list, tuple)) or len(r) <= max(ci, ni):
+                continue
+            code = _safe_str(r[ci])
+            if code not in valid:
+                continue
+            name = _safe_str(r[ni])
+            if not name or code in names:
+                raise _RosterRejected("BAD_ROWS")
+            names[code] = name
+        return names, "VERIFIED"
+    except Exception:
+        return {}, primary_error
+
+
+def _master_twse_named_stock_day(code, today):
+    """Independent, exact-date named official report for a small affected set."""
+    import math
+    if not re.fullmatch(r"[1-9][0-9]{3}", code):
+        return ""
+    try:
+        url = f"https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date={today:%Y%m}01&stockNo={code}&response=json"
+        raw = json.loads(_master_read(url))
+        if not isinstance(raw, dict) or _safe_str(raw.get("stat")).upper() != "OK":
+            return ""
+        title = _safe_str(raw.get("title"))
+        match = re.fullmatch(r"([0-9]{2,4})年([0-9]{1,2})月\s+" + code + r"\s+(.+?)\s+各日成交資訊", title)
+        if not match:
+            return ""
+        y = int(match[1]); y = y + 1911 if y < 1911 else y
+        if (y, int(match[2])) != (today.year, today.month):
+            return ""
+        fields = raw.get("fields") or []
+        required = ("日期", "成交股數", "開盤價", "最高價", "最低價", "收盤價")
+        if any(fields.count(k) != 1 for k in required):
+            return ""
+        idx = [fields.index(k) for k in required]
+        matches = []
+        for r in raw.get("data", []):
+            if not isinstance(r, (list, tuple)) or len(r) <= max(idx):
+                return ""
+            day = _master_roster_day(r[idx[0]])
+            if day == today:
+                v, o, h, l, c = [float(str(r[i]).replace(",", "")) for i in idx[1:]]
+                if not all(math.isfinite(x) and x > 0 for x in (v,o,h,l,c)) or h < max(o,l,c) or l > min(o,h,c):
+                    return ""
+                matches.append(match[3].strip())
+        return matches[0] if len(matches) == 1 else ""
+    except Exception:
+        return ""
+
+
+def _master_current_company_roster(market, today):
+    """An independently dated company roster may prove active membership even
+    for a suspended company. A future-dated row is never promoted by this path."""
+    suffix = {"上市": "L", "上櫃": "O"}[market]
+    url = ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L" if suffix == "L" else
+           "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O")
+    error = "NOT_RUN"
+    for source, address in ((False, url), (True, f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv")):
+        try:
+            frame, day, cols = _parse_tpex_roster(_master_read(address), market, csv_source=source, today=today)
+            if day != today.isoformat():
+                raise _RosterRejected("DATE_STALE")
+            if not any(c in cols for c in (("上市日期", "DateOfListing", "ListingDate") if suffix == "L" else ("上櫃日期", "DateOfListing", "ListingDate"))):
+                raise _RosterRejected("SCHEMA")
+            return frame, "VERIFIED"
+        except Exception as exc:
+            error = _master_source_error(exc)
+    return empty_master_df(), error
+
+
+def _resolve_future_master_rows(base, info, prior):
+    """Distinguish a future security event from a first admission.
+
+    Keep existing cross-market guards. Restore a missing same-market identity
+    only on independent current official evidence, never on the old cache alone.
+    Also inspect absent prior codes: the previous cache may already have lost them.
+    """
+    import unicodedata
+    today = _master_today()
+    def norm(value):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(value)))
+    active = {str(r["code"]): r for r in base.to_dict("records")}
+    previous = {str(r["code"]): r for r in prior.to_dict("records")} if isinstance(prior, pd.DataFrame) and "code" in prior else {}
+    events = [(market, row) for market, key in (("上市", "twse_info"), ("上櫃", "tpex_o_info"))
+              for row in info.get(key, {}).get("future_listings", [])]
+    pending = []; restored = []; excluded = []; checked = {}; sources = {}; additions = []; stock_queries = 0
+    for market, event in events:
+        code = event["code"]
+        row = active.get(code); old = previous.get(code)
+        if row is not None:
+            # An earlier/currently active primary row always wins over a future
+            # announcement with the same name. Contradictory cross-market names
+            # still require independent evidence; do not infer corporate aliases.
+            if norm(row["name"]) == norm(event["name"]):
+                continue
+            key = "twse_info" if market == "上市" else "tpex_o_info"
+            if row["market"] == market and code in info.get(key, {}).get("active_future_overlap", []):
+                # Both explicit effective rows from one official roster: retain
+                # the active name, do not promote the announced security early.
+                restored.append(code); sources.setdefault(market, "VERIFIED"); continue
+            if row["market"] != market:
+                pending.append(code); continue
+        if row is None and old is not None and old.get("market") != market:
+            pending.append(code); continue
+        if market not in checked:
+            names, qstatus = _master_current_quote_names(market, today)
+            checked[market] = (names, qstatus, None, "NOT_RUN")
+        names, qstatus, roster, rstatus = checked[market]
+        sources[market] = qstatus
+        quote_name = names.get(code)
+        if not quote_name and market == "上市" and stock_queries < 10:
+            stock_queries += 1
+            quote_name = _master_twse_named_stock_day(code, today)
+            if quote_name:
+                sources[market] = "VERIFIED"
+        if quote_name:
+            # A current named trade is positive market evidence. Never override
+            # a contradictory active identity or a known unrelated prior market.
+            if row is not None and norm(row["name"]) != norm(quote_name):
+                pending.append(code); continue
+            if row is None:
+                official_raw = _safe_str(event.get("industry")); official = _official_industry_name(official_raw)
+                theme = _yahoo_industry_to_theme(official, quote_name)
+                additions.append(dict(code=code, name=quote_name, market=market,
+                    official_industry_raw=official_raw, official_industry_raw_col="產業別",
+                    official_industry=official, theme_category=theme, category=theme,
+                    source="official_current_quote_identity", source_api="official_current_quote_identity", source_rank=3,
+                    待修原因="" if official else "Yahoo / 官方產業待補"))
+            restored.append(code); continue
+        if roster is None:
+            roster, rstatus = _master_current_company_roster(market, today)
+            checked[market] = (names, qstatus, roster, rstatus)
+        sources[market] = rstatus if rstatus != "NOT_RUN" else qstatus
+        matches = roster[roster["code"] == code] if not roster.empty else roster
+        if len(matches) == 1:
+            candidate = matches.iloc[0].to_dict()
+            # If both existing and future names conflict, a current company
+            # roster alone may already advertise the new name. Do not guess.
+            anchor = row or old
+            if anchor is not None and norm(anchor.get("name")) != norm(candidate["name"]):
+                pending.append(code); continue
+            if row is None:
+                candidate.update(source="official_current_company_identity", source_api="official_current_company_identity", source_rank=3)
+                additions.append(candidate)
+            restored.append(code)
+        elif row is None and old is None and rstatus == "VERIFIED" and qstatus == "VERIFIED":
+            # Neither a current roster nor a current full-market report lists
+            # the code, and no prior active membership is known: future IPO.
+            excluded.append(code)
+        else:
+            pending.append(code)
+    if additions and not pending:
+        base = pd.concat([base, pd.DataFrame(additions)], ignore_index=True)
+        if base["code"].duplicated().any():
+            pending.extend(str(r["code"]) for r in additions)
+    if restored or pending or excluded:
+        info["lifecycle"] = {"restored": sorted(set(restored)) if not pending else [], "pending": sorted(set(pending)), "excluded": sorted(set(excluded)), "sources": sources}
+    return base, sorted(set(pending))
+
+
 def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], dict[str, Any]]:
     from godpick_h258r9_execution import stage
     stage("主檔官方底座")
@@ -1360,32 +1598,21 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     # that threshold before network enrichment / writes, not after publishing.
     if len(base_df) < 1000:
         return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=counts), _build_master_diagnostics(base_info) + ["官方底座未達既有千筆門檻，保留舊主檔。"], base_info, {}
-    # Snapshot accepted identities before any enrichment (including in-place changes).
-    identity_before = set(zip(base_df["code"].astype(str), base_df["market"].astype(str)))
-    count_before = len(base_df)
-    stage("主檔名稱市場補值")
-    base_df = _master_step("NAME_MARKET_ERROR", lambda: _apply_aux_name_market(base_df), counts=counts)
     try:
         repo_seed_df = _load_stock_master_cache_from_repo()
     except Exception:
         repo_seed_df = empty_master_df()
-
-    # Future announcements may coexist with the currently active ESB/OTC
-    # row. Do not delete a previously known code or accept contradictory
-    # names merely because the newly published listing has a future date.
-    import unicodedata
-    def norm_name(value):
-        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", _safe_str(value)))
-    future_rows = [row for k in ("twse_info", "tpex_o_info")
-                   for row in base_info.get(k, {}).get("future_listings", [])]
-    prior_codes = set(repo_seed_df["code"].astype(str)) if isinstance(repo_seed_df, pd.DataFrame) and "code" in repo_seed_df else set()
-    active_names = dict(zip(base_df["code"].astype(str), base_df["name"]))
-    pending = sorted({r["code"] for r in future_rows if
-                      (r["code"] in active_names and norm_name(active_names[r["code"]]) != norm_name(r["name"])) or
-                      (r["code"] in prior_codes and r["code"] not in active_names)})
+    base_df, pending = _master_step("OFFICIAL_BASE_ERROR", lambda: _resolve_future_master_rows(base_df, base_info, repo_seed_df), counts=counts)
     if pending:
         base_info["identity"] = {"stage": "BASE", "status": "UNRESOLVED", "count": len(pending), "codes": pending[:20], "resolved": 0, "day": _master_today().isoformat()}
-        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), _build_master_diagnostics(base_info) + ["預告掛牌與既有有效身分不一致，保留舊主檔。"], base_info, {}
+        return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), _build_master_diagnostics(base_info) + ["預告掛牌／換股身分尚未取得獨立官方證據，保留舊主檔。"], base_info, {}
+    counts = _master_counts(base_df)
+    # Freeze accepted identity only after independently verified repairs.
+    identity_before = set(zip(base_df["code"].astype(str), base_df["market"].astype(str)))
+    official_names = dict(zip(base_df["code"].astype(str), base_df["name"]))
+    count_before = len(base_df)
+    stage("主檔名稱市場補值")
+    base_df = _master_step("NAME_MARKET_ERROR", lambda: _apply_aux_name_market(base_df), counts=counts)
 
     # A previous complete roster is a sanity reference only, never a data
     # substitute. A sudden market-wide drop must be reviewed before any write.
@@ -1398,6 +1625,15 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
     yahoo_df, yahoo_info = _master_step("YAHOO_CLASSIFY_ERROR", lambda: _apply_yahoo_primary_categories(base_df, workers=8), counts=counts)
     stage("主檔分類覆寫核對")
     merged = _master_step("OVERRIDE_REVIEW_ERROR", lambda: _apply_master_overrides(yahoo_df), counts=counts)
+    affected = {r["code"] for k in ("twse_info", "tpex_o_info") for r in base_info.get(k, {}).get("future_listings", [])}
+    # Also protect the first effective day from stale manual names: a changed
+    # official name relative to the prior master is an actual identity event.
+    if isinstance(repo_seed_df, pd.DataFrame) and {"code", "name"}.issubset(repo_seed_df.columns):
+        old_names = dict(zip(repo_seed_df["code"].astype(str), repo_seed_df["name"]))
+        affected.update(c for c, name in official_names.items() if c in old_names and _safe_str(old_names[c]) != _safe_str(name))
+    for code in affected:
+        if code in official_names:
+            merged.loc[merged["code"].astype(str).eq(code), "name"] = official_names[code]
     logs = _master_step("DIAGNOSTICS_ERROR", lambda: _build_master_diagnostics(base_info, yahoo_info, merged), counts=counts)
     if reused_count > 0:
         logs.append(f"增量沿用 cache 已完成資料：{reused_count} 筆")
