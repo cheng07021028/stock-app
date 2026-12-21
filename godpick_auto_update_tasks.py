@@ -320,6 +320,9 @@ def task_record_latest_price(cfg: dict[str, Any] | None = None) -> dict[str, Any
         # normal wait can change the execution status. The counts are retained.
         msg = f"H259R3 推薦紀錄最新價：目標 {target}／成功 {success}／未更新 {fail}／等待交易 {waiting}／永久同步 {'成功' if save_ok else '失敗'}"
         msg += "｜" + receipt_text(persistence)
+        from godpick_h260_r9_quote_receipt import quote_issue_text
+        gap_text=quote_issue_text(summary)
+        if gap_text:msg+='｜'+gap_text
         if safe_wait:
             msg += "｜H260R5 QUOTE_WAIT_VERIFIED｜正常等待新交易，保留舊價，不計執行故障"
         return _report(ok, msg, details={"summary": summary, "load_messages": load_msgs[-10:],

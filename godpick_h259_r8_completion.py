@@ -78,13 +78,56 @@ def normal_empty_selection(details):
         and type(d.get('universe_count')) is int and d['universe_count']>0)
 
 
+ISOLATED_ADVISORY_PREFIX = 'H260R15 INDEPENDENT_ADVISORY '
+ISOLATED_ADVISORY_JOBS = frozenset({'record_latest_price','feedback_learning'})
+
+
+def independent_advisory(states):
+    if not isinstance(states,dict) or not states or not set(states)<=ISOLATED_ADVISORY_JOBS:
+        return ''
+    if any(v!='WARNING' for v in states.values()): return ''
+    return ISOLATED_ADVISORY_PREFIX + ','.join(sorted(states))
+
+
+def independently_verified_predecessors(rows):
+    states={}
+    for row in rows:
+        if row.get('status')=='SUCCESS':continue
+        job=row.get('job'); d=mapping(row.get('details'))
+        if row.get('status')!='WARNING':return ''
+        if job=='record_latest_price':
+            p=mapping(d.get('h260r9_quote_persistence')); q=mapping(d.get('summary'))
+            if not (p.get('status')=='VERIFIED' and all(p.get(k) is True for k in ('local_ok','github_ok','permanent_ok')) and p.get('github_pending') is False
+                    and all(type(q.get(k)) is int and q[k]>=0 for k in ('target','success','fail'))
+                    and q['fail']>0 and q['success']+q['fail']==q['target']):return ''
+        elif job=='feedback_learning':
+            a=mapping(d.get('h259r14_dependencies'))
+            b=mapping(d.get('learning'));f=mapping(d.get('feedback'))
+            aux=d.get('r21_auxiliary')
+            sample_check=dict(d);sample_check.pop('h259r14_dependencies',None)
+            only_wait=sample_wait_only({'ok':True,'warning':True,'details':sample_check})
+            clean=bool(f.get('available') is True and not f.get('warning') and not b.get('warning') and f.get('sample_readiness')=='AVAILABLE' and b.get('sample_readiness')=='AVAILABLE')
+            if not (a.get('issues')==['H206_PENDING'] and a.get('raw_ready') is True and b.get('persistence_status')=='VERIFIED' and b.get('ok') is True and f.get('ok') is True and f.get('cache_ok') is True and (only_wait or clean) and (aux is None or (mapping(aux).get('ok') is True and all(mapping(mapping(aux).get('results')).get(k) is True for k in ('h83_news','h82_adaptive_learning','h89_selection_execution'))))):return ''
+        else:return ''
+        states[job]='WARNING'
+    return independent_advisory(states)
+
+
 def add_advisory(result, message):
     if not message or not result.get('ok'): return result
     r=dict(result); d=dict(mapping(r.get('details')))
     # Keep the real learning WARNING in its own row and batch summary. Do not
     # downgrade a verified decision solely for the sample-only wait.
     sample_only = message == SAMPLE_ADVISORY and bool(sealed_decision(d))
-    if not sample_only: r['warning']=True
+    isolated = message in (independent_advisory({'record_latest_price':'WARNING'}),
+                           independent_advisory({'feedback_learning':'WARNING'}),
+                           independent_advisory({'record_latest_price':'WARNING','feedback_learning':'WARNING'}))
+    independent = bool(isolated and r.get('warning') is False and sealed_decision(d)
+                       and mapping(d.get('h138_auto_seal')).get('trading_authority') is False)
+    if independent:
+        d['h260r15_independent_seal'] = True
+        message += '（07研究封存已核實；其他工作仍WARNING；非交易授權）'
+    elif not sample_only: r['warning']=True
     r['message']=str(r.get('message') or '')+'｜'+message
     d['h158_advisory_predecessors']=message
     r['details']=d

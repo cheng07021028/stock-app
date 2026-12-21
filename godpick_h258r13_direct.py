@@ -172,7 +172,7 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
             except Exception:pass
     progress({'event':'run_start','pending_jobs':plan,'total_jobs':len(plan),'force_all':True})
     from godpick_h259_r8_completion import SAMPLE_ADVISORY, sample_wait_only, add_advisory
-    rows=[];states={};sample_waits=set();breaker=''
+    rows=[];states={};predecessor_results=[];sample_waits=set();breaker=''
     for i,job in enumerate(plan,1):
         jc=cfg['jobs'][job];opts=copy.deepcopy(jc.get('options') or {})
         opts.update({'only_active':False} if job=='record_latest_price' else {'process_all':True,'stale_minutes':0} if job=='record_performance' else {'process_all':True} if job=='recommend_list_performance' else {})
@@ -203,12 +203,15 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
             if job=='feedback_learning' and sample_wait_only(result): sample_waits.add(job)
             if job==REC and result.get('ok') and any(v!='SUCCESS' for v in states.values()):
                 bad={k for k,v in states.items() if v!='SUCCESS'}
-                result=add_advisory(result,SAMPLE_ADVISORY if bad==sample_waits else '非核心前置未全數通過')
+                from godpick_h259_r8_completion import independently_verified_predecessors
+                independent=independently_verified_predecessors(predecessor_results)
+                result=add_advisory(result,SAMPLE_ADVISORY if bad==sample_waits else (independent or '非核心前置未全數通過'))
             result.setdefault('duration_seconds',round(time.monotonic()-t,3))
             print('H258-R16 handler returned '+job,flush=True)
             durable_job_event(store,rid,identity,job,'RETURNED',result=result)
         state='WARNING' if result.get('ok') and result.get('warning') else 'SUCCESS' if result.get('ok') else 'BLOCKED' if result.get('blocked') else 'FAILED'
         states[job]=state
+        predecessor_results.append({"job":job,"status":state,"details":result.get("details")})
         if _h1533_remote_failure(job,result):breaker=job
         # Avoid storing arbitrary provider messages containing secrets. Existing
         # tracking messages expose only whitelisted counters.
@@ -266,9 +269,13 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
         scope=detail.get('h260r5_formal_seal_status') if job==REC else None
         if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
             safe=('H260R5 FORMAL_SEAL_'+scope+'｜'+safe)[:500]
+        if job==REC and detail.get('h260r15_independent_seal') is True:
+            safe=('H260R15 INDEPENDENT_SEAL｜'+safe)[:500]
         if job=='record_latest_price' and isinstance(detail.get('h260r9_quote_persistence'),dict):
             from godpick_h260_r9_quote_receipt import receipt_text
-            safe=(receipt_text(detail['h260r9_quote_persistence'])+'｜'+safe)[:500]
+            from godpick_h260_r9_quote_receipt import quote_issue_text
+            gap=quote_issue_text(detail.get('summary'))
+            safe=('｜'.join(x for x in (receipt_text(detail['h260r9_quote_persistence']),gap,safe) if x))[:500]
         if job=='record_latest_price' and detail.get('h260r5_quote_wait_verified') is True:
             safe=('H260R5 QUOTE_WAIT_VERIFIED｜'+safe)[:500]
         row={'job':job,'status':state,'run_key':job+'|FORCE|'+started+'|'+identity,'seconds':round(time.monotonic()-t,3),'message':safe}

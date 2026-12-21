@@ -88,6 +88,9 @@ def apply_audit(result, audit):
             for key,label in (('snapshot_day','H206封存日'),('expected_day','應對齊日')):
                 day=market.get(key)
                 if isinstance(day,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',day): out['message']+='｜'+label+' '+day
+            snapshot_day=market.get('snapshot_day'); expected_day=market.get('expected_day')
+            if snapshot_day and expected_day and snapshot_day!=expected_day:
+                out['message']+='｜H260R15 H206 SNAPSHOT_DAY_MISMATCH（下列覆蓋率為舊快照，非本交易日）'
             cov=market.get('coverage') or {}
             for m in ('TWSE','TPEX'):
                 v=cov.get(m) if isinstance(cov,dict) else None

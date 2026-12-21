@@ -28,6 +28,22 @@ def receipt_text(r):
     http=r.get('http_status'); http=f' HTTP_{http}' if type(http) is int and 100<=http<=599 else ''
     return f'H260R9 PRICE_SAVE {code} {flags}{http}'
 
+def quote_issue_text(summary):
+    """Public code/date and fixed reason only; never raw provider messages."""
+    s=summary if isinstance(summary,dict) else {}
+    allowed={'NO_VALID_PRICE','DATE_UNVERIFIED','FUTURE_QUOTE','STALE_DATE','STALE_TIME','WAIT_NEW_TRADE','UNKNOWN'}
+    items=[]
+    for row in (s.get('issue_samples') or [])[:12]:
+        if not isinstance(row,dict):continue
+        code=str(row.get('股票代號') or '')
+        if not re.fullmatch(r'[0-9]{4,6}',code):continue
+        reason=row.get('reason_code');reason=reason if reason in allowed else 'UNKNOWN'
+        day=str(row.get('行情日期') or '')
+        day=day if re.fullmatch(r'\d{4}-\d{2}-\d{2}',day) else 'UNKNOWN'
+        items.append(f'{code}:{reason}:{day}')
+    return 'H260R15 QUOTE_GAP '+(','.join(dict.fromkeys(items)) or 'UNIDENTIFIED') if s.get('fail',0)>0 else ''
+
+
 def retry_class(r):
     if not isinstance(r,dict):return None
     return {'AUTHORITY_CONFLICT':'AUTHORITY_CONFLICT','IDENTITY_CONFLICT':'AUTHORITY_CONFLICT','RATE_LIMIT':'REMOTE_RATE_LIMIT','PERMISSION':'PERMISSION','REMOTE_UNCONFIRMED':'DURABILITY_ONLY','LOCAL_UNCONFIRMED':'DURABILITY_ONLY','PATCH_INVALID':'CODE_ENV','CHRONOLOGY_REJECTED':'EVIDENCE_PENDING','REPORT_MISSING':'UNKNOWN','UNKNOWN':'UNKNOWN'}.get(r.get('status'))

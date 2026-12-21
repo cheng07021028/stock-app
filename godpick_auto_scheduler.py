@@ -622,6 +622,7 @@ def _recommendation_final_gate(global_cfg: dict[str, Any], status: dict[str, Any
     # remain a visible warning rather than block Page07 forever.
     advisory: list[str] = []
     sample_wait = False
+    advisory_states = {}
     jobs_cfg = (global_cfg or {}).get("jobs") if isinstance((global_cfg or {}).get("jobs"), dict) else {}
     status_jobs = status.get("jobs") if isinstance(status.get("jobs"), dict) else {}
     for dep in order[:rec_index]:
@@ -653,6 +654,7 @@ def _recommendation_final_gate(global_cfg: dict[str, Any], status: dict[str, Any
                     sample_wait = True
                 else:
                     advisory.append(f"{label}(WARNING)")
+                    advisory_states[dep] = "WARNING"
             continue
         # A fresh, attempted failure is not the same as never running.  Do not
         # let failed historical GitHub/Firestore sync permanently suppress a
@@ -663,12 +665,20 @@ def _recommendation_final_gate(global_cfg: dict[str, Any], status: dict[str, Any
         )
         if dep not in H155_REQUIRED_REFRESH_JOBS and attempted_this_slot and last_status in {"FAILED", "BLOCKED", "WARNING"}:
             advisory.append(f"{label}({last_status})")
+            advisory_states[dep] = last_status
             continue
         suffix = f"{last_status} {last_slot}".strip()
         waiting.append(f"{label}（{latest_slot.strftime('%H:%M')} 最終時段未完成；{suffix}）")
     if waiting:
         return False, "H28最終推薦閘門等待：" + "、".join(waiting)
     if advisory:
+        from godpick_h259_r8_completion import independent_advisory
+        independent = independent_advisory(advisory_states)
+        # Use same-slot structured result from the current scheduler, never infer
+        # independence from a legacy free-text warning or an older receipt.
+        if any((status_jobs.get(dep) or {}).get('h260r15_advisory_verified') is not True for dep in advisory_states):
+            independent = ''
+        if independent:return True, independent
         return True, "H158研究前置非核心工作未完全成功，07僅能標記警示並保留交易授權規則：" + "、".join(advisory) + ("｜" + SAMPLE_ADVISORY if sample_wait else "")
     return True, SAMPLE_ADVISORY if sample_wait else ""
 
@@ -1151,7 +1161,9 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                             # batch remains NOT all-success in its validation.
                             _bad = [r for r in executed if r.get("status") != "SUCCESS"]
                             _sample_only = bool(_bad and all(r.get("job")=="feedback_learning" and r.get("status")=="WARNING" and sample_wait_only({"ok":True,"warning":True,"details":r.get("details")}) for r in _bad))
-                            _h158_advisory_warning = SAMPLE_ADVISORY if _sample_only else "H159全模組非核心工作未全數成功：" + _full_msg
+                            from godpick_h259_r8_completion import independently_verified_predecessors
+                            _independent = independently_verified_predecessors(_bad)
+                            _h158_advisory_warning = SAMPLE_ADVISORY if _sample_only else (_independent or "H159全模組非核心工作未全數成功：" + _full_msg)
                 elif _r5_manual:
                     # Never use earlier routine slot state as a manual dependency.
                     # Explicitly configured data dependencies still need evidence
@@ -1221,6 +1233,9 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                     _h1533_sync_breaker = job
                 js=status["jobs"].setdefault(job,{})
                 record_result(job,js,result,row,slot,force=force_all_enabled,simulate=simulate)
+                if not simulate and job in ('record_latest_price','feedback_learning'):
+                    from godpick_h259_r8_completion import independently_verified_predecessors
+                    js['h260r15_advisory_verified'] = bool(independently_verified_predecessors([row]))
                 if not simulate and job == "feedback_learning":
                     js["h259r8_warning_kind"] = "SAMPLE_WAIT_ONLY" if sample_wait_only(result) else "OTHER_OR_NONE"
                 record_scheduled_seal(js,result,row,force=force_all_enabled,simulate=simulate)

@@ -4546,6 +4546,29 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
             reason = quote_rejection(latest, quote_date, quote_time, old_quote_date,
                 _normalize_quote_time_v176(payload.get("最新價資料時間")), rec_date, today_text,
                 now_time=_tw_now().strftime("%H:%M:%S"), verified_completed_day=verified_completed_day)
+            # R15: a provider's positive but rejected quote previously skipped the
+            # official snapshot fallback unless the stored date was already today.
+            # After publication, retry only rejected observations; share one official
+            # full-market snapshot, preserve original quote when proof is absent.
+            if reason and _tw_now().strftime('%H:%M:%S') >= '18:15:00':
+                if r30_fresh_map is None:
+                    try:
+                        r30_fresh_map, _ = _official_latest_market_snapshot_v179(today_text)
+                    except Exception:
+                        r30_fresh_map = {}
+                from godpick_h258r30_quote import same_day_official
+                fresh = same_day_official((r30_fresh_map or {}).get(code), today_text, _safe_str(payload.get('市場別')))
+                if fresh and not quote_rejection(fresh[0], fresh[3], fresh[4], old_quote_date,
+                        _normalize_quote_time_v176(payload.get('最新價資料時間')), rec_date, today_text,
+                        now_time=_tw_now().strftime('%H:%M:%S')):
+                    latest, used_market, price_src, quote_date, quote_time = fresh
+                    source_counts[source_key] -= 1
+                    source_key = _safe_str(price_src)
+                    source_counts[source_key] = source_counts.get(source_key, 0) + 1
+                    used_archive = False
+                    verified_completed_day = ''
+                    reason = ''
+                    r30_stale_recovered += 1
             verified_wait = verified_quote_wait(reason=reason, verified_day=verified_completed_day,
                 quote_day=quote_date, recommendation_day=rec_date, old_day=old_quote_date,
                 old_price=old_latest, now=_tw_now())
@@ -4606,6 +4629,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
                     issue_samples.append({
                         "股票代號": code,
                         "股票名稱": _safe_str(payload.get("股票名稱")),
+                        "reason_code": reason or 'UNKNOWN',
                         "狀態": status_text,
                         "來源": source_key,
                         "行情日期": quote_date,
