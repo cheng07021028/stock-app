@@ -54,6 +54,11 @@ def superai_source_retry(message):
     """Only the known TAIFEX read failure; no persistence or permission waiver."""
     import re
     text = str(message or '')
+    # R16: same-slot read retry for explicit TPEx transport failure, including
+    # a diagnostic-only partial refresh. Never retry authorization/schema errors.
+    m=re.search(r'｜H260R7 SUPERAI PENDING persist (?:REMOTE_CONFIRMED|NOT_SAVED) retained 0 stocks \d+ tpex 0 margin [0-9-]+ tpexday UNKNOWN expected [0-9-]+ pcr [0-9-]+ futures [0-9-]+ taiexpected [0-9-]+ reasons TPEX_COVERAGE,MARGIN_ALIGNMENT errors ([A-Za-z0-9_,]+)(?=｜|$)',text)
+    allowed={'Timeout','ReadTimeout','ConnectTimeout','ConnectionError','HTTP_408','HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504'}
+    if m and set(m[1].split(','))<=allowed and not any(k in text for k in ('遠端未確認','權限不足','憑證失效','HTTP_401','HTTP_403')):return True
     if 'H258R4官方網頁備援未核實' not in text or not any(k in text for k in ('TAIFEX期貨資料日期','TAIFEX_PCR資料日期')):
         return False
     codes = re.findall(r'(?:futContractsDate(?:Excel)?|pcRatio(?:Excel)?):([A-Za-z0-9_]+)', text)

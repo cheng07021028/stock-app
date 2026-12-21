@@ -139,10 +139,9 @@ def test_full_no_source_keeps_previous_snapshot(monkeypatch):
 
 
 def test_unattended_requires_remote_save_confirm(monkeypatch):
-    monkeypatch.setattr(market,'fetch_twse_margin',lambda **kw:({'2330':{'市場別':'上市'}},{'TWSE融資券資料日期':yesterday()},'TWSE OK'))
-    monkeypatch.setattr(market,'fetch_tpex_margin',lambda **kw:({},'TPEX not available'))
-    monkeypatch.setattr(market,'fetch_taifex_context',lambda **kw:({},['OpenAPI missing']))
-    monkeypatch.setattr(market,'fetch_etf_context',lambda:({'ETFs':{},'ETF有效檔數':0},[]))
+    # R16: only complete evidence may be persisted to official authority.
+    from test_h260_r16 import set_sources
+    set_sources(monkeypatch, good=True)
     import godpick_durability_service as dur
     calls=[]
     monkeypatch.setattr(dur,'persist_json_permanent',lambda *a,**kw:calls.append(kw) or (False,'GitHub HTTP 403'))

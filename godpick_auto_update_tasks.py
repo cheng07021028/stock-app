@@ -193,17 +193,20 @@ def task_super_ai_context(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
             msg = "SuperAI融資券、期貨、PCR、ETF均未取得足夠資料；不覆蓋舊權威"
         if partial and not confirmed:
             msg += "｜持久化=" + (persisted or "未知")
+        for item in diagnostics:
+            if __import__("re").fullmatch(r"H260R16 SUPERAI_RECOVERY (?:CURRENT|HISTORY|NO_AUTHORITY|HISTORY_UNAVAILABLE|NO_CURRENT_PROOF|READ_UNAVAILABLE|CLOCK_CHANGED)",str(item)):
+                msg += "｜"+str(item)
         from godpick_h250r6_monitor import superai_evidence_suffix
         msg += superai_evidence_suffix(evidence, refresh, diagnostics)
         # Partial official evidence remains WARNING for the scheduler (not a
         # fully trusted SUCCESS dependency), but can be inspected/retried.
-        meaningful = bool(partial and (confirmed or retained))
+        meaningful = bool(partial and (confirmed or retained or refresh.get("status") == "PARTIAL_NOT_PUBLISHED"))
         return _report(meaningful, msg, details={
             "diagnostics": diagnostics[-30:], "evidence": evidence, "refresh": refresh,
             "taifex": (payload or {}).get("taifex", {}),
             "etf": (payload or {}).get("etf", {}), "complete": complete,
         }, changed_files=["super_ai_market_context.json"] if confirmed and not retained else [],
-            started=t0, warning=not complete or retained)
+            started=t0, warning=not complete or retained or not confirmed)
 
     except Exception as exc:
         return _report(False, f"SuperAI市場情境更新失敗：{type(exc).__name__}: {exc}", started=t0)

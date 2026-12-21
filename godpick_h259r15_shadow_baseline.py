@@ -14,22 +14,26 @@ MIN_TEST_DAYS=10
 def evaluate(groups, *, now=None):
     now=now or datetime.now(TZ)
     # groups: unique market/code/anchor -> {(publication,target,observed,return)}.
-    # Conflicting outcomes or publication/target dates are excluded, even if returns agree.
+    # Conflicting target dates or returns are excluded. Identical anchor outcomes across publication days use the latest publication.
     rows=[]; conflicts=0; unavailable=0
     for key,vals in groups.items():
         try:
-            # A re-saved proof may contain identical result with different observation times.
-            # Use the latest timestamp conservatively; never backdate availability.
-            if not vals or len({(p,t,r) for p,t,o,r in vals})!=1:
+            # R16: rows are already grouped by effective market/code/anchor.
+            # A weekend/holiday publication may be mapped to that same verified
+            # anchor. Deduplicate only identical target AND return, and use the
+            # latest original publication and observation (no look-ahead).
+            if not vals or len({(t,r) for p,t,o,r in vals})!=1:
                 conflicts+=1;continue
-            pub,target,_,ret=next(iter(vals))
-            if not all(isinstance(x,str) for x in (pub,target)) or not isinstance(ret,(int,float)) or not isfinite(ret):raise ValueError()
-            pd=date.fromisoformat(pub);td=date.fromisoformat(target)
-            stamps=[datetime.fromisoformat(o) for p,t,o,r in vals]
-            if any(x.tzinfo is None or x>now for x in stamps):raise ValueError()
-            obs=max(stamps).astimezone(TZ).date()
-            if not pd<td<=obs:raise ValueError()
-            rows.append((pd,td,obs,float(ret)))
+            parsed=[]
+            for pub,target,observed,ret in vals:
+                if not all(isinstance(x,str) for x in (pub,target,observed)) or isinstance(ret,bool) or not isinstance(ret,(int,float)) or not isfinite(ret):raise ValueError()
+                pd=date.fromisoformat(pub);td=date.fromisoformat(target)
+                stamp=datetime.fromisoformat(observed)
+                if stamp.tzinfo is None or stamp>now:raise ValueError()
+                obs=stamp.astimezone(TZ).date()
+                if not pd<td<=obs:raise ValueError()
+                parsed.append((pd,td,stamp,float(ret)))
+            rows.append((max(x[0] for x in parsed),parsed[0][1],max(x[2] for x in parsed).astimezone(TZ).date(),parsed[0][3]))
         except (ValueError,TypeError,OverflowError):unavailable+=1
     byday=defaultdict(list)
     for row in rows:byday[row[0]].append(row)

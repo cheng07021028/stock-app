@@ -17,6 +17,8 @@ def sample_wait_only(result):
     d = mapping(r.get('details'))
     a, b = mapping(d.get('feedback')), mapping(d.get('learning'))
     aux = d.get('r21_auxiliary')
+    if 'h259r29_learning_tracks' in d and mapping(d['h259r29_learning_tracks']).get('status') == 'PENDING':
+        return False
     if 'h259r14_dependencies' in d and mapping(d['h259r14_dependencies']).get('status') != 'READY':
         return False
     # Require actual execution + feedback cache + verified learning persistence.
@@ -101,6 +103,7 @@ def independently_verified_predecessors(rows):
                     and all(type(q.get(k)) is int and q[k]>=0 for k in ('target','success','fail'))
                     and q['fail']>0 and q['success']+q['fail']==q['target']):return ''
         elif job=='feedback_learning':
+            if 'h259r29_learning_tracks' in d and mapping(d['h259r29_learning_tracks']).get('status')=='PENDING':return ''
             a=mapping(d.get('h259r14_dependencies'))
             b=mapping(d.get('learning'));f=mapping(d.get('feedback'))
             aux=d.get('r21_auxiliary')
@@ -322,4 +325,6 @@ def apply_research_completion(result):
             (task_state, tracks['status'], *(raw[n] for n in R29_HORIZONS), tracks['h103_simulation_samples'],tracks['shadow_state'], 'WAIT' if tracks['formal_model_wait'] else 'SAMPLES_AVAILABLE'))
     else:
         r['message'] = str(r.get('message',''))+'｜H259R29 RESULT '+task_state+'／RESEARCH PENDING'
+        issues=[x for x in tracks['issues'] if re.fullmatch(r'(?:RESEARCH_RECEIPT_UNVERIFIED|SAMPLE_ACCOUNTING_MISMATCH|INVALID_OR_DUPLICATE_AUTHORITY_ROWS|RAW_HORIZON_RECEIPT_INVALID_(?:1|3|5|10|20)|RAW_RETURN_CONFLICT_(?:1|3|5|10|20)|H103_RECEIPT_INVALID|H103_RETURN_CONFLICT|SHADOW_RECEIPT_INVALID|SHADOW_EVIDENCE_CONFLICT|SHADOW_MATURITY_MISMATCH)',x)]
+        r['message']+='｜H260R16 R29_ISSUES '+(','.join(issues) or 'UNKNOWN')
     return r

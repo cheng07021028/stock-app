@@ -41,8 +41,8 @@
       "sha256": "e3336493acdbc4ff0a7ac95d81bc3cf24fe5e50611ffd42a64c3f16ccb59aabe"
     },
     "godpick_auto_update_tasks.py": {
-      "git_blob": "ad1ac8454635a3a57f97697cd5f268183d9a32d9",
-      "sha256": "5cd937e6d0591aa10ebf2ca95f4c2b20806d29991a382d675b57c69eb51a31a1"
+      "git_blob": "d2fe74861e0b2559d254b975fdccbe8c1aabe7d2",
+      "sha256": "72077fa67789da63869e98eba4f95d9ec483142f50bd33b25722f2a62c84abed"
     },
     "godpick_column_manager.py": {
       "git_blob": "9e3f410ff45f2641730321cba12487d6f874e88c",
@@ -189,8 +189,8 @@
       "sha256": "dc4a9b45fd1c64f0ac937efd371f3bfbbbcdc1a846c4cdae48fd908e43228215"
     },
     "godpick_h248_retry_policy.py": {
-      "git_blob": "2201af0d7422040ea5076eeaa71ca63d2d551130",
-      "sha256": "ae5f20ba6c14ab6a513f1a800e7812431f80c6697a9a3236bd55ed2fd62b0b6d"
+      "git_blob": "d3b32d5f6bae0fd8e9f489ea5f2a7e994b511c7c",
+      "sha256": "9ef97aa38dbd0db63ceab057c948fe4fbd0fcee721c208122c028acb68d768dd"
     },
     "godpick_h249_queue.py": {
       "git_blob": "caf75373ae605a3a84b93d1644bff0df2d818908",
@@ -217,8 +217,8 @@
       "sha256": "0b28edf750c2f67d9c849747bfebba1e4970af98636cd2d6cc4b015a7086d2d3"
     },
     "godpick_h250r6_monitor.py": {
-      "git_blob": "76ad54e33d458f5f67ae4784ad345f55d3da5028",
-      "sha256": "8f6edbb69c42691c38f6ccbb7d854b46faecef82b6581a6729956796062850dc"
+      "git_blob": "f0bef8d0a13ec3a4c36de7a2f8219fc7191ecea7",
+      "sha256": "f06a3d493138dcceb98c7839c1784cf6894bebc0506c37b3f24c8c0f8f86cee8"
     },
     "godpick_h250r7_tracking.py": {
       "git_blob": "3ef8323d9e10087892478d788e4d53a24ce33f6c",
@@ -261,8 +261,8 @@
       "sha256": "5006daddd4982f6eddf90862a2cd5a697421a805546a58e8fb2a24b33e48b049"
     },
     "godpick_h258r13_direct.py": {
-      "git_blob": "a52cf13ff1621e4f238a53ede8566031798e29b5",
-      "sha256": "e8b5fa6907f4a31da487afc9c0aef8f4e9014e0e75475d6b8dfd053c4f69f2ad"
+      "git_blob": "3f5d51ce6e8df5accc79d01eba989e22c534a567",
+      "sha256": "c419b22868a61c755a890dd92011ca7996c7495cd9bd8aee3ef3ae0b8d6a85dd"
     },
     "godpick_h258r19_market_scope.py": {
       "git_blob": "26d879f39fb654508d927af17d0fb02dbb4c444f",
@@ -277,8 +277,8 @@
       "sha256": "98c1cce9e40ad23b699748b0393f7d784941d36f230975c75740f3fdefe8b98d"
     },
     "godpick_h258r23_deploy_guard.py": {
-      "git_blob": "3558022dbe86e3bd7736193860dff576c80b1d4e",
-      "sha256": "254c99673711489e054b7afc82ae8aa0e4668b0f7ce3d0a09bfde7820b1d3155"
+      "git_blob": "72dbb7144117923b1ccabd95e1f1beec396b0e6c",
+      "sha256": "72e75b0b75f5d0f5a5604de3727eba15c4f941f6cb274d1108b0d7504b703a25"
     },
     "godpick_h258r24_activity.py": {
       "git_blob": "fb21f351372fabaf86d712cbaaa5d5084c916537",
@@ -333,12 +333,16 @@
       "sha256": "b11cc3871035a48e53af82a92f9e8248d94c36e9517ed6072dd8d38fc606cfdb"
     },
     "godpick_h259_r8_completion.py": {
-      "git_blob": "a338f2d1ecb4dda3ae7db321cbf6fcd2483553cb",
-      "sha256": "0903a75cb23226271930d384e9d87af7bfcaf761fbc72dc08f25515782e70457"
+      "git_blob": "8f856691662b8296c4536926522db3e90afbb1de",
+      "sha256": "cbef355cf1be882f25ea7d7ecb5f004e03b634a97132b9d18f31b39c3d92e8ab"
     },
     "godpick_h259r14_closed_loop.py": {
       "git_blob": "f9282cc9520a703c8dc4f9571d0f04400e3ad8c2",
       "sha256": "c64bf92179d4779c799884250b5e5c03ed439907b00f7c06be955708eb935738"
+    },
+    "godpick_h259r15_shadow_baseline.py": {
+      "git_blob": "11b608d0671e71d562ebb20e7ba80baaab0b7a53",
+      "sha256": "8fc0c2a33df946f08e8bfdb1a41430dc52685a474c63a53cd983c5b55dbde16d"
     },
     "godpick_h259r30_remote_sync.py": {
       "git_blob": "addc091b8a8e63eac321fce041e1ea0d5ca06f31",
@@ -405,8 +409,8 @@
       "sha256": "2fcf127b063eb7ab38f556735deba37c175a0c1293f27561717ab919855f2a8d"
     },
     "godpick_super_ai_market_context.py": {
-      "git_blob": "f3ab5badc8dbd6f1dfa6939e77be97029257acba",
-      "sha256": "4e5daa247c812d422149dbe08f80b29ff88ea2301eeb74a6d2280faa165a12b4"
+      "git_blob": "fe93b0e398c6bf5e101375251cd5421551cfe33b",
+      "sha256": "2c61119f8b230181dfd2d72d2db77039398df8b36c4325e4e393598039f56103"
     },
     "macro_mode_bridge.py": {
       "git_blob": "f152cfab26f2acabb62930b950d47bb7b07dab35",
@@ -497,8 +501,8 @@
       "sha256": "3d1998abec7adc11dc811d79fd599d406effa943d6a56b855b22ad6d27cdff5a"
     },
     "tests/test_h188_superai_hits_repair.py": {
-      "git_blob": "587b4ed1bea221474b73d9ccaa1464dfd4681800",
-      "sha256": "26f3f0bace712d465b7bfaf06fff719882ced4212160c1ee80226b166a21b83d"
+      "git_blob": "7b5877b5bb27e553e6c99dac8fe8306fb882469a",
+      "sha256": "69a08bd2d45955d00f0a636612be1dd19098f000295fb76731f62ab22ad5690d"
     },
     "tests/test_h190_market_archive.py": {
       "git_blob": "53af1837d15a8edfc1d4163694eda2c6533dfa81",

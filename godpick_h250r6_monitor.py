@@ -186,7 +186,8 @@ def safe_tracking_message(job,message):
         return '大盤時間預算已達；部分未完成，保留既有資料'
     if job=='super_ai_context':
         match=re.search(_SUPERAI_PATTERN,str(message or ''))
-        return match.group(0).lstrip('｜') if match else ''
+        recovery=re.search(r'｜H260R16 SUPERAI_RECOVERY (CURRENT|HISTORY|NO_AUTHORITY|HISTORY_UNAVAILABLE|NO_CURRENT_PROOF|READ_UNAVAILABLE|CLOCK_CHANGED)(?=｜|$)',str(message or ''))
+        return (match.group(0).lstrip('｜')+(recovery.group(0) if recovery else '')) if match else ''
     if job=='stock_master':
         match=re.match(r'^H259R7H2 MASTER (VERIFIED|OFFICIAL_MARKET_MISSING|OFFICIAL_BASE_INCOMPLETE|OFFICIAL_BASE_ERROR|NAME_MARKET_ERROR|SEED_REVIEW_ERROR|YAHOO_CLASSIFY_ERROR|OVERRIDE_REVIEW_ERROR|DIAGNOSTICS_ERROR|IDENTITY_CONFLICT|LOCAL_SAVE_FAILED|REMOTE_UNVERIFIED|SAVE_ERROR|ADAPTER_ERROR|LOCAL_OR_QUEUED|UNPROVEN)｜rows (\d{1,7})｜TWSE (\d{1,7})｜TPEX (\d{1,7})｜ESB (\d{1,7})(?=｜|$)',str(message or ''))
         if not match:return ''
@@ -207,6 +208,10 @@ def safe_tracking_message(job,message):
         else:
             pending=re.search(r'｜H259R29 RESULT (SUCCESS|WARNING|FAILED|BLOCKED)／RESEARCH PENDING(?=｜|$)',text)
             if pending:result+=('｜' if result else '')+'R29｜執行 '+pending[1]+'／研究回執待核'
+            issue=re.search(r'｜H260R16 R29_ISSUES ([A-Z0-9_,]{1,600})(?=｜|$)',text)
+            if pending and issue:
+                allowed=r'(?:UNKNOWN|RESEARCH_RECEIPT_UNVERIFIED|SAMPLE_ACCOUNTING_MISMATCH|INVALID_OR_DUPLICATE_AUTHORITY_ROWS|RAW_HORIZON_RECEIPT_INVALID_(?:1|3|5|10|20)|RAW_RETURN_CONFLICT_(?:1|3|5|10|20)|H103_RECEIPT_INVALID|H103_RETURN_CONFLICT|SHADOW_RECEIPT_INVALID|SHADOW_EVIDENCE_CONFLICT|SHADOW_MATURITY_MISMATCH)'
+                if all(re.fullmatch(allowed,v) for v in issue[1].split(',')):result+=issue.group(0)
         return result
     if job not in ('recommend_list_performance','recommend_list_n_day','recommend_list_hits'):
         return ''

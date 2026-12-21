@@ -282,11 +282,12 @@ def fetch_tpex_margin(*, timeout: int = 12, expected_day: str | None = None) -> 
             break
         except requests.exceptions.Timeout as exc:
             if attempt==0:continue
-            diagnostics.append('OpenAPI timeout (2 bounded attempts)')
+            diagnostics.append('OpenAPI Timeout (2 bounded attempts)')
         except Exception as exc:
             diagnostics.append('OpenAPI '+_official_read_error(exc))
             status=getattr(getattr(exc,'response',None),'status_code',None)
             if expected_day is None or status==429:return {},'TPEx margin failed: '+diagnostics[-1]
+            if attempt==0 and _official_read_error(exc) in ('ConnectionError','HTTP_408','HTTP_500','HTTP_502','HTTP_503','HTTP_504'):continue
             break
     if expected_day is None:return {},'TPEx margin failed: '+'；'.join(diagnostics)
     # Same official exchange, explicit ROC date, no fabricated response date.
@@ -438,10 +439,62 @@ def fetch_etf_context() -> tuple[dict[str, Any], list[str]]:
     return result, diag
 
 
+def _r16_current_verified(payload, now):
+    """Only accept the exact required margin and TAIFEX sessions; never promote old cache."""
+    from godpick_h166_operational_readiness import context_evidence
+    if not isinstance(payload, dict): return False
+    if (payload.get('source_coverage') or {}).get('margin_schema')!='H258R7_DATED_BOTH_MARKETS':return False
+    try:
+        e = context_evidence(payload, now=now)
+        return bool(e['verified'] and e['margin_day']==e['tpex_margin_day']==e['margin_expected_day']
+                    and e['pcr_day']==e['futures_day']==e['taifex_expected_day'])
+    except (ValueError, TypeError, KeyError): return False
+
+
+def _r16_remote_verified(now):
+    """Read current and at most four historical *state* commits. Hash binds each
+    payload to its own sidecar. Never use an old date, unsigned local cache,
+    or arbitrary GitHub paths. A historical payload must be republished/read back.
+    """
+    try:
+        import godpick_persistence_service as p
+        cfg=p.github_config()
+        if not cfg.get('token'): return None, None, 'NO_AUTHORITY'
+        state_path=p._state_file_for(CACHE_FILE)
+        headers=p._github_headers(cfg['token'])
+        def read(path, ref):
+            r=requests.get(p._github_url(path),headers={**headers,'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'},
+                           params={'ref':ref},timeout=(4,8))
+            if r.status_code!=200: return None
+            v=r.json()
+            return v if isinstance(v,dict) else None
+        def candidate(ref):
+            state=read(state_path,ref)
+            if not state or not state.get('payload_hash'):return None,None
+            payload=read(CACHE_FILE,ref)
+            if not payload or not p._state_is_valid(payload,state) or not _r16_current_verified(payload,now):return None,None
+            return payload,state
+        payload,state=candidate(cfg['branch'])
+        if payload is not None:return payload,state,'CURRENT'
+        r=requests.get(f"https://api.github.com/repos/{cfg['owner']}/{cfg['repo']}/commits",headers=headers,
+                       params={'sha':cfg['branch'],'path':state_path,'per_page':4},timeout=(4,8))
+        if r.status_code!=200:return None,None,'HISTORY_UNAVAILABLE'
+        history=r.json()
+        for item in (history[:4] if isinstance(history,list) else []):
+            ref=item.get('sha','') if isinstance(item,dict) else ''
+            if not re.fullmatch(r'[0-9a-f]{40}',ref):continue
+            payload,state=candidate(ref)
+            if payload is not None:return payload,state,'HISTORY'
+        return None,None,'NO_CURRENT_PROOF'
+    except Exception:
+        return None,None,'READ_UNAVAILABLE'
+
+
 def refresh_super_ai_market_context(*, fetch_etf: bool = False, unattended: bool = False) -> tuple[dict[str, Any], list[str]]:
     diagnostics: list[str] = []
     # Pin the expected margin date once for both markets.
-    expected=_last_completed_trade_date().date().isoformat()
+    clock=_today()
+    expected=_last_completed_trade_date(clock).date().isoformat()
     twse_map, twse_market, msg = fetch_twse_margin(date=datetime.fromisoformat(expected)); diagnostics.append(msg)
     tpex_map, msg = fetch_tpex_margin(expected_day=expected); diagnostics.append(msg)
     tpex_day=_tpex_day(tpex_map)
@@ -479,7 +532,7 @@ def refresh_super_ai_market_context(*, fetch_etf: bool = False, unattended: bool
     # H188: do not destroy the last usable authority with a blank HTTP run.
     # Neither a 200/empty response nor an async queue is proof of persistence.
     any_source = bool(margin or taifex or etf.get("ETF有效檔數"))
-    if not any_source:
+    if not any_source and not unattended:
         previous = load_super_ai_market_context()
         if previous.get("margin_by_stock") or previous.get("taifex") or (previous.get("etf") or {}).get("ETFs"):
             previous = dict(previous)
@@ -488,6 +541,36 @@ def refresh_super_ai_market_context(*, fetch_etf: bool = False, unattended: bool
             return previous, diagnostics + ["H188本次官方來源皆未取得有效資料：保留原始快照，不覆蓋舊資料"]
         context["h188_refresh"] = {"status": "NO_VALID_EVIDENCE", "persistence": "NOT_SAVED"}
         return context, diagnostics + ["H188來源皆無效且無歷史快照，未寫入空白資料"]
+    # R16: partial refreshes are diagnostics, not a replacement for official authority.
+    # Recover a complete same-session verified GitHub snapshot when available.
+    if not _r16_current_verified(context,clock):
+        prior,state,kind=_r16_remote_verified(clock)
+        diagnostics.append('H260R16 SUPERAI_RECOVERY '+kind)
+        if prior is None:
+            context['h188_refresh']={'status':'PARTIAL_NOT_PUBLISHED','persistence':'NOT_SAVED','recovery':kind}
+            return context,diagnostics+['H260R16 不完整官方情境未覆蓋既有權威；等待有效補證']
+        if not _r16_current_verified(prior,_today()):
+            context['h188_refresh']={'status':'PARTIAL_NOT_PUBLISHED','persistence':'NOT_SAVED','recovery':'CLOCK_CHANGED'}
+            return context,diagnostics+['H260R16 SUPERAI_RECOVERY CLOCK_CHANGED']
+        context=dict(prior)
+        if kind=='CURRENT':
+            # Remote payload and state are already verified. Restore only local cache;
+            # never re-submit an unchanged complete remote snapshot.
+            try:
+                import godpick_persistence_service as p
+                a,_=p.write_local_json_atomic(CACHE_FILE,prior)
+                b,_=p.write_local_json_atomic(p._state_file_for(CACHE_FILE),state) if a else (False,'')
+                context['h188_refresh']={'status':'REUSED_VERIFIED_CURRENT','persistence':'REMOTE_CONFIRMED' if a and b else 'REMOTE_UNCONFIRMED','recovery':kind}
+            except Exception:
+                context['h188_refresh']={'status':'REUSED_VERIFIED_CURRENT','persistence':'REMOTE_UNCONFIRMED','recovery':kind}
+            return context,diagnostics
+        # The remote head may already have been overwritten by an earlier version.
+        # Restore verified same-day historical payload via the existing durable writer.
+        unattended=True
+    # If the release-window boundary changed during a slow read, do not publish.
+    if not _r16_current_verified(context,_today()):
+        context['h188_refresh']={'status':'PARTIAL_NOT_PUBLISHED','persistence':'NOT_SAVED','recovery':'CLOCK_CHANGED'}
+        return context,diagnostics+['H260R16 SUPERAI_RECOVERY CLOCK_CHANGED']
     if unattended:
         try:
             from godpick_durability_service import persist_json_permanent

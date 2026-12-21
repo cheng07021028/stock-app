@@ -184,6 +184,7 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
         if full_scope:
             from godpick_h258r21_full_scope import manual_options
             opts=manual_options(job,opts)
+        if job=='feedback_learning':opts['h259r14_audit']=True
         deps=list(jc.get('dependencies') or []) if jc.get('require_dependencies') and not full_scope else []
         if job==REC:deps=list(dict.fromkeys([*H155_REQUIRED_REFRESH_JOBS,*deps]))
         missing=[d for d in deps if states.get(d)!='SUCCESS']
