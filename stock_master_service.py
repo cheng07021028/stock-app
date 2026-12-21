@@ -559,12 +559,25 @@ def _master_evidence_day(as_of):
     return as_of - dt.timedelta(days=max(0, as_of.weekday()-4))
 
 
-def _master_dated_company_proof(text, market, *, csv_source, as_of):
+def _master_roster_floor(as_of):
+    """Company rosters are publications, not daily closing bars. For TIB
+    continuity only, allow the preceding regular weekday or newer, within
+    the existing three-calendar-day parser limit. No holiday inference.
+    """
+    previous = as_of - dt.timedelta(days=1)
+    previous -= dt.timedelta(days=max(0, previous.weekday()-4))
+    return max(previous, as_of-dt.timedelta(days=3))
+
+
+def _master_dated_company_proof(text, market, *, csv_source, as_of, purpose="identity"):
     """Accept reports from the current regular-session boundary through as_of.
     Reparse earlier reports at their own effective-date boundary.
     """
     frame, report, cols = _parse_tpex_roster(text, market, csv_source=csv_source, today=as_of)
-    if not _master_evidence_day(as_of).isoformat() <= report <= as_of.isoformat():
+    if purpose not in ("identity", "tib_continuity"):
+        raise _RosterRejected("SCHEMA")
+    floor = _master_roster_floor(as_of) if purpose == "tib_continuity" else _master_evidence_day(as_of)
+    if not floor.isoformat() <= report <= as_of.isoformat():
         raise _RosterRejected("DATE_STALE")
     if report != as_of.isoformat():
         frame, report, cols = _parse_tpex_roster(text, market, csv_source=csv_source, today=dt.date.fromisoformat(report))
@@ -1505,21 +1518,32 @@ def _master_twse_named_stock_day(code, today):
         return ""
 
 
-def _master_current_company_roster(market, today):
+def _master_current_company_roster(market, today, purpose="identity"):
     """An independently dated company roster may prove active membership even
     for a suspended company. A future-dated row is never promoted by this path."""
     suffix = {"上市": "L", "上櫃": "O"}[market]
     url = ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L" if suffix == "L" else
            "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O")
     error = "NOT_RUN"
+    older = []
     for source, address in ((False, url), (True, f"https://mopsfin.twse.com.tw/opendata/t187ap03_{suffix}.csv")):
         try:
-            frame, day, cols = _master_dated_company_proof(_master_read(address), market, csv_source=source, as_of=today)
+            frame, day, cols = _master_dated_company_proof(_master_read(address), market, csv_source=source, as_of=today, purpose=purpose)
             if not any(c in cols for c in (("上市日期", "DateOfListing", "ListingDate") if suffix == "L" else ("上櫃日期", "DateOfListing", "ListingDate"))):
                 raise _RosterRejected("SCHEMA")
+            if purpose == "tib_continuity" and day != today.isoformat():
+                older.append((day, frame))
+                continue  # prefer a newer official publication if available
             return frame, "VERIFIED"
         except Exception as exc:
             error = _master_source_error(exc)
+    if older:
+        newest = max(day for day, _ in older)
+        candidates = [f for day, f in older if day == newest]
+        identities = [set(zip(f.code.astype(str), f.name.astype(str), f.market.astype(str))) for f in candidates]
+        if any(ids != identities[0] for ids in identities[1:]):
+            return empty_master_df(), "MARKET_MISMATCH"
+        return candidates[0], "VERIFIED"
     return empty_master_df(), error
 
 
@@ -1630,8 +1654,11 @@ def _reconcile_tib_membership(base, info, prior):
     # Avoid network rework when no zero-board or missing prior TIB signal.
     if tib_codes and not (old_tib - active_codes):
         return base, []
-    roster, status = _master_current_company_roster("上市", _master_today())
-    diag = {"status": "PENDING", "official_count": 0, "restored": 0, "prior_missing": len(old_tib-active_codes), "source": status}
+    today = _master_today()
+    roster, status = _master_current_company_roster("上市", today, "tib_continuity")
+    report_day = roster.attrs.get("verified_report_day", "UNKNOWN")
+    diag = {"status": "PENDING", "official_count": 0, "restored": 0, "prior_missing": len(old_tib-active_codes), "source": status,
+            "report_day": report_day, "as_of": today.isoformat(), "remaining": len(old_tib-active_codes)}
     info["tib_coverage"] = diag
     if status != "VERIFIED" or roster.empty:
         return base, []
@@ -1655,17 +1682,36 @@ def _reconcile_tib_membership(base, info, prior):
         return base, mismatch
     missing = official[~official["code"].astype(str).isin(active_codes)].copy()
     # Future corporate events are governed by R10 separately; do not bypass.
-    future = {str(r.get("code")) for r in info.get("twse_info", {}).get("future_listings", [])}
+    future = {str(r.get("code")) for key in ("twse_info", "tpex_o_info")
+              for r in info.get(key, {}).get("future_listings", [])}
+    future.update(str(r.get("code")) for r in roster.attrs.get("future_listings", []))
     other = set(base.loc[~base["market"].eq("上市"), "code"].astype(str))
     conflict = sorted(set(missing["code"].astype(str)) & (other | future))
     if conflict:
         diag["status"] = "CONFLICT"
         return base, conflict
+    # An older publication can corroborate continuity of a known unchanged
+    # identity, but cannot introduce a new stock or settle a rename/transfer.
+    # A previous successful master is an anchor, never the sole evidence.
+    if report_day != "UNKNOWN" and report_day < today.isoformat():
+        old_names = dict(zip(prior.loc[prior["market"].eq("上市"), "code"].astype(str),
+                             prior.loc[prior["market"].eq("上市"), "name"]))
+        unbound = [str(r["code"]) for r in missing.to_dict("records")
+                   if str(r["code"]) not in old_tib or normalized_name(old_names.get(str(r["code"]))) != normalized_name(r["name"])]
+        if unbound:
+            diag["remaining"] = max(diag["remaining"], len(unbound))
+            return base, []
+    remaining = old_tib - active_codes - set(missing["code"].astype(str))
+    if remaining:
+        # A nominally VERIFIED but incomplete second roster must not silently
+        # discard the rest. No fixed TIB count and no blind cache restoration.
+        diag["remaining"] = len(remaining)
+        return base, []
     if not missing.empty:
         missing["source"] = "official_current_tib_roster"
         missing["source_api"] = "official_current_tib_roster"
         base = pd.concat([base, missing], ignore_index=True)
-    diag.update(status="VERIFIED", restored=len(missing))
+    diag.update(status="VERIFIED", restored=len(missing), remaining=0)
     info["twse_info"]["innovation_rows"] = len(set(official["code"].astype(str)) | tib_codes)
     return base, []
 
@@ -1699,8 +1745,8 @@ def _build_live_master_df() -> tuple[pd.DataFrame, list[str], dict[str, Any], di
         base_info["identity"] = {"stage": "BASE", "status": "UNRESOLVED", "count": len(tib_conflicts), "codes": tib_conflicts[:20], "resolved": 0, "day": _master_today().isoformat()}
         return _master_result(empty_master_df(), "IDENTITY_CONFLICT", counts=counts), _build_master_diagnostics(base_info) + ["創新板官方名冊與目前市場身分衝突，保留舊主檔。"], base_info, {}
     coverage = base_info.get("tib_coverage", {})
-    if coverage.get("status") == "PENDING" and coverage.get("prior_missing", 0) > 0:
-        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=_master_counts(base_df)), _build_master_diagnostics(base_info) + ["H260R13 創新板既有股票缺漏尚未核實，不覆蓋完整舊主檔。"], base_info, {}
+    if coverage.get("status") == "PENDING" and max(coverage.get("prior_missing", 0), coverage.get("remaining", 0)) > 0:
+        return _master_result(empty_master_df(), "OFFICIAL_BASE_INCOMPLETE", counts=_master_counts(base_df)), _build_master_diagnostics(base_info) + ["H260R14 創新板股票缺漏尚未逐檔核實，不覆蓋完整舊主檔。"], base_info, {}
     counts = _master_counts(base_df)
     # Freeze accepted identity only after independently verified repairs.
     identity_before = set(zip(base_df["code"].astype(str), base_df["market"].astype(str)))
