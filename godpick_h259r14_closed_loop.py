@@ -18,7 +18,7 @@ def archive_status(root, now=None):
     return latest_quote_status(Path(root)/'data/h190', now or datetime.now(TZ))
 
 
-def audit_dependencies(rows, root, *, now=None, policy=None):
+def audit_dependencies(rows, root, *, now=None, policy=None, refresh_worker=False):
     """Scope matches central three trackers; full-history learning is unchanged."""
     from godpick_h259_period import split
     from godpick_h259r12_research_audit import current_audit, market_review
@@ -28,7 +28,7 @@ def audit_dependencies(rows, root, *, now=None, policy=None):
     pair = archive_status(root, now)
     audit = current_audit(selected, root, now=now)
     day = pair.get('latest')
-    market = market_review(root, now=now, latest=day if pair.get('paired_ready') is True else None)
+    market = market_review(root, now=now, latest=day if pair.get('paired_ready') is True else None, **({'refresh_worker':True} if refresh_worker else {}))
     raw_ready = bool(pair.get('paired_ready') is True and audit.get('status') == 'AUDITED'
                      and audit.get('calendar', {}).get('latest') == day
                      and audit.get('due_missing_periods') == 0 and audit.get('unknown_periods') == 0)
@@ -54,7 +54,7 @@ def central_audit(rows, root):
             return {'version':VERSION,'status':'PENDING','issues':['AUTHORITY_UNVERIFIED']}
         signature=p.records_authority_signature()
         policy = read_policy(p)
-        out = audit_dependencies(rows, root, policy=policy)
+        out = audit_dependencies(rows, root, policy=policy, refresh_worker=True)
         if p.records_authority_signature()!=signature or p.records_authority_verification_h240().get('status')!='VERIFIED':
             return {'version':VERSION,'status':'PENDING','issues':['AUTHORITY_CHANGED']}
         if read_policy(p) != policy:
@@ -110,6 +110,14 @@ def apply_audit(result, audit):
                 if type(n) is int and type(paired) is int and 0<=paired<=n<=100000 and n>0:
                     need=max(0,ceil(n*95/100)-paired)
                     out['message']+=f'｜H260R1 H206 {m} {paired}/{n} ({paired*100/n:.2f}%)／95%尚需 {need} 檔雙日行情'
+    # Explicitly distinguish a verified absence of price from an unproven
+    # outcome. The original strict due_missing_periods gate is unchanged.
+    c=audit.get('current_audit') or {}; zero=c.get('due_zero_activity_periods'); other=c.get('due_other_pending_periods'); total=c.get('due_missing_periods')
+    if all(type(x) is int and x>=0 for x in (zero,other,total)) and zero+other==total:
+        out['message']+=f'｜H260R20 NDAY zero_no_price {zero} other_pending {other}'
+    source=(audit.get('market_review') or {}).get('snapshot_source')
+    if source in ('LOCAL','LOCAL_NEWER','REMOTE_MAIN_VERIFIED','REMOTE_UNAVAILABLE','REMOTE_UNVERIFIED'):
+        out['message']+='｜H260R20 H206_SOURCE '+source
     pending=(audit.get('current_audit') or {}).get('due_missing_periods')
     pending=str(pending) if type(pending) is int and pending>=0 else 'UNKNOWN'
     out['message']+='｜H259R14 DEP '+('READY' if audit.get('status')=='READY' else 'PENDING')+'／N日待補 '+pending+'／H206 '+('VERIFIED' if audit.get('market_ready') is True else 'PENDING')

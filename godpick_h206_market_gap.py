@@ -179,6 +179,52 @@ def load(root=ROOT,now=None):
         return b
     except (OSError,ValueError,KeyError,TypeError):return {}
 
+
+def latest_worker_snapshot(local,expected_day,now,*,http=None):
+    """R20: a Worker checkout can precede a public H206 publication.
+    Read only the fixed main artifact, verify its Git blob and internal seal,
+    and prefer a newer same-session report. Never regress a ready report.
+    Fail closed to the original local report. No network in local UI.
+    """
+    import base64, gzip, hashlib, json, os
+    import requests
+    from urllib.parse import quote
+    if (os.getenv('GITHUB_ACTIONS')!='true' or not exact_day(expected_day)
+            or not isinstance(local,dict)):
+        return local,'LOCAL'
+    local_day=local.get('day') or ''
+    if local_day>expected_day or (local_day==expected_day and local.get('status')=='MARKET_READY'):
+        return local,'LOCAL'
+    owner,repo=os.getenv('GITHUB_REPO_OWNER',''),os.getenv('GITHUB_REPO_NAME','')
+    token=os.getenv('GITHUB_TOKEN','')
+    if not token or not all(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',x) for x in (owner,repo)):
+        return local,'REMOTE_UNAVAILABLE'
+    try:
+        response=(http or requests).get('https://api.github.com/repos/'+owner+'/'+repo+'/contents/'+quote(REL.as_posix(),safe='/'),
+            params={'ref':'main'},headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},timeout=(4,10),allow_redirects=False)
+        if response.status_code!=200: return local,'REMOTE_UNAVAILABLE'
+        obj=response.json(); encoded=obj['content']
+        if obj.get('encoding')!='base64' or not isinstance(encoded,str) or len(encoded)>1_500_000:raise ValueError('invalid artifact encoding')
+        raw=base64.b64decode(''.join(encoded.split()),validate=True)
+        if len(raw)>1_000_000 or obj.get('size')!=len(raw) or hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=obj.get('sha'):raise ValueError('invalid Git blob')
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+            data=stream.read(16_000_001)
+        if len(data)>16_000_000:raise ValueError('artifact too large')
+        b=ar._verify(json.loads(data)); ts=perf.stamp(b['asof']); now=perf.stamp(now)
+        if (b.get('version')!=VERSION or b.get('day')!=expected_day or b.get('expected_day')!=expected_day
+                or b.get('trade_authority_changed') is not False or ts>now or b.get('errors')!=[]
+                or b.get('status') not in ('MARKET_READY','PARTIAL_OR_STALE')):raise ValueError('artifact scope')
+        cov=b.get('coverage')
+        if not isinstance(cov,dict) or set(cov)!={'TWSE','TPEX'}:raise ValueError('coverage scope')
+        for v in cov.values():
+            n,k,x=v.get('主檔一般股'),v.get('雙日有價'),v.get('雙日覆蓋率%')
+            if not (type(n) is int and type(k) is int and 0<n<=100000 and 0<=k<=n and type(x) in (int,float) and math.isfinite(x) and abs(x-round(100*k/n,2))<0.005):raise ValueError('coverage counters')
+            if b['status']=='MARKET_READY' and 100*k<95*n:raise ValueError('false ready')
+        if local_day==expected_day and local.get('asof') and ts<=perf.stamp(local['asof']):return local,'LOCAL_NEWER'
+        return b,'REMOTE_MAIN_VERIFIED'
+    except Exception:
+        return local,'REMOTE_UNVERIFIED'
+
 def compare_export(b,*,research_day,parity,bridge,authority,trace):
     """Only same-day actual H154/H126 export; no simulated current buy list."""
     day=exact_day(research_day);p=parity or {};g=bridge or {};out=[]

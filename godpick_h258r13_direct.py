@@ -127,15 +127,16 @@ def durable_job_event(store,rid,identity,job,state,*,result=None):
     """
     import uuid
     event_id=uuid.uuid4().hex
-    for attempt in range(3):
+    attempts=q.RETURN_ATTEMPTS if state=='RETURNED' else 3
+    for attempt in range(attempts):
         try:
             return q.note_job(store,rid,identity,job,state,result=result,event_id=event_id)
         except q.GuardError as exc:
             code=guard_code(exc)
             print(f'H258-R16 journal {job} {state} {code} attempt {attempt+1}',flush=True)
-            if code not in ('TRANSPORT','CAS','READBACK','REQUEST_NOT_FOUND','CONTENTS_HTTP_404','CONTENTS_HTTP_500','CONTENTS_HTTP_502','CONTENTS_HTTP_503','CONTENTS_HTTP_504') or attempt==2:
+            if code not in ('TRANSPORT','CAS','READBACK','REQUEST_NOT_FOUND','CONTENTS_HTTP_404','CONTENTS_HTTP_500','CONTENTS_HTTP_502','CONTENTS_HTTP_503','CONTENTS_HTTP_504') or attempt+1>=attempts:
                 raise
-            time.sleep(0.5*(2**attempt))
+            time.sleep(q.return_retry_delay(attempt) if state=='RETURNED' else 0.5*(2**attempt))
     raise q.GuardError('H258-R16 event not confirmed')
 
 
@@ -298,6 +299,8 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
             safe=('H260R5 FORMAL_SEAL_'+scope+'｜'+safe)[:500]
         if job==REC and detail.get('h260r18_independent_research') is True:
             safe=('H260R18 INDEPENDENT_RESEARCH｜'+safe)[:500]
+        if job==REC and detail.get('h260r20_seal_verified_external_warning') is True:
+            safe=('H260R20 SEAL_VERIFIED_EXTERNAL_WARNING｜'+safe)[:500]
         if job==REC and detail.get('h260r15_independent_seal') is True:
             safe=('H260R15 INDEPENDENT_SEAL｜'+safe)[:500]
         if job=='record_latest_price' and isinstance(detail.get('h260r9_quote_persistence'),dict):

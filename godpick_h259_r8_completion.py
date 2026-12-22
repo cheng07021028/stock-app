@@ -138,7 +138,12 @@ def add_advisory(result, message):
     elif independent:
         d['h260r15_independent_seal'] = True
         message += '（07研究封存已核實；其他工作仍WARNING；非交易授權）'
-    elif not sample_only: r['warning']=True
+    elif not sample_only:
+        if (r.get('warning') is False and sealed_decision(d)
+                and mapping(d.get('h138_auto_seal')).get('trading_authority') is False):
+            d['h260r20_seal_verified_external_warning']=True
+            message='H260R20 SEAL_VERIFIED_EXTERNAL_WARNING｜'+message
+        r['warning']=True
     r['message']=str(r.get('message') or '')+'｜'+message
     d['h158_advisory_predecessors']=message
     r['details']=d

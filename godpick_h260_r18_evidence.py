@@ -51,19 +51,48 @@ def _process_verified(result):
 
 
 def learning_wait_receipt(result):
-    """The sole unresolved dependency must be H206; full learning and write proof required."""
+    """Wait for verified dependencies only; never repeat an incomplete write.
+    R20 supports H206 plus a proven N-day evidence deficit. Both must pass a
+    fresh audit before the original slot may be retried.
+    """
     r=obj(result); d=obj(r.get('details')); a=obj(d.get('h259r14_dependencies')); m=obj(a.get('market_review')); arc=obj(a.get('archive'))
     if not (r.get('warning') is True and _process_verified(r) and a.get('status')=='PENDING'
             and obj(d.get('h259r29_learning_tracks')).get('status')=='AVAILABLE'
-            and a.get('issues')==['H206_PENDING'] and a.get('raw_ready') is True and a.get('market_ready') is False
+            and a.get('market_ready') is False
             and a.get('trade_authority_changed') is False and arc.get('paired_ready') is True
             and iso_day(arc.get('latest')) and m.get('expected_day')==arc['latest']):return {}
-    # Use only the original audit's observed time; missing evidence is allowed,
-    # but a newer verified artifact must exist before a recheck is scheduled.
+    issues=a.get('issues');scope='H206_ONLY_VERIFIED_LEARNING_RECHECK'
+    if issues==['H206_PENDING'] and a.get('raw_ready') is True:pass
+    elif issues==['N_DAY_EVIDENCE_PENDING','H206_PENDING'] and a.get('raw_ready') is False:
+        c=obj(a.get('current_audit')); due=c.get('due_missing_periods')
+        if not (c.get('status')=='AUDITED' and obj(c.get('calendar')).get('latest')==arc['latest']
+                and type(due) is int and due>0 and c.get('unknown_periods')==0):return {}
+        scope='H206_AND_NDAY_VERIFIED_LEARNING_RECHECK'
+    else:return {}
     observed=m.get('snapshot_asof'); at=stamp(observed)
     if observed and at is None:return {}
-    return {'version':VERSION,'expected_day':arc['latest'], 'snapshot_asof':at.isoformat() if at else '',
-            'scope':'H206_ONLY_VERIFIED_LEARNING_RECHECK'}
+    return {'version':VERSION,'expected_day':arc['latest'], 'snapshot_asof':at.isoformat() if at else '', 'scope':scope}
+
+
+def current_raw_ready(root,day,now):
+    """Recheck exact current Page08 authority and current-period N-day proof.
+    Only called after H206 is ready. Restore local authority if needed, but
+    never run a tracker, change a recommendation or fabricate a return.
+    """
+    try:
+        import godpick_persistence_service as p
+        from godpick_h259_period import read_policy,split
+        from godpick_h259r12_research_audit import current_audit
+        rows,_,_=p.ensure_records_local_authority_current()
+        proof=p.records_authority_verification_h240();sig=p.records_authority_signature();policy=read_policy(p)
+        if not rows or proof.get('status')!='VERIFIED' or proof.get('count')!=len(rows):return False
+        selected,_=split(rows,policy,'current' if policy is not None else 'all')
+        c=current_audit(selected,root,now=now)
+        return bool(c.get('status')=='AUDITED' and obj(c.get('calendar')).get('latest')==day
+                    and c.get('due_missing_periods')==0 and c.get('unknown_periods')==0
+                    and p.records_authority_signature()==sig and p.records_authority_verification_h240().get('status')=='VERIFIED'
+                    and read_policy(p)==policy)
+    except Exception:return False
 
 
 def annotate_learning(result):
@@ -87,7 +116,7 @@ def ready_for_recheck(root,row,slot,now):
         r=obj(row);w=obj(r.get('h260r18_learning_wait'));prior=obj(r.get('h248_scheduled'))
         if now.tzinfo is None or slot.tzinfo is None:return False
         now=now.astimezone(TZ);tag=slot.astimezone(TZ).strftime('%Y-%m-%d %H:%M')
-        if not (w.get('version')==VERSION and w.get('scope')=='H206_ONLY_VERIFIED_LEARNING_RECHECK'
+        if not (w.get('version')==VERSION and w.get('scope') in ('H206_ONLY_VERIFIED_LEARNING_RECHECK','H206_AND_NDAY_VERIFIED_LEARNING_RECHECK')
                 and w.get('slot')==prior.get('slot')==r.get('last_slot')==tag
                 and prior.get('code')=='WAIT_H206_READY' and r.get('last_status')=='WARNING'
                 and r.get('retry_pending') is True and w.get('batch_id') and w['batch_id']==prior.get('batch_id')
@@ -97,8 +126,11 @@ def ready_for_recheck(root,row,slot,now):
         from godpick_h259r12_research_audit import market_review
         a=archive_status(root,now);day=a.get('latest')
         if not (a.get('paired_ready') is True and iso_day(day) and w['expected_day']<=day<=now.date().isoformat()):return False
-        m=market_review(root,now=now,latest=day);new=stamp(m.get('snapshot_asof'));old=stamp(w.get('snapshot_asof'))
+        m=market_review(root,now=now,latest=day,refresh_worker=True);new=stamp(m.get('snapshot_asof'));old=stamp(w.get('snapshot_asof'))
         if w.get('snapshot_asof') and old is None:return False
-        return bool(m.get('status')=='SEALED_RESEARCH_ONLY' and m.get('snapshot_day')==day and new is not None and new<=now
+        ready=bool(m.get('status')=='SEALED_RESEARCH_ONLY' and m.get('snapshot_day')==day and new is not None and new<=now
                     and (old is None or new>old))
+        if ready and w['scope']=='H206_AND_NDAY_VERIFIED_LEARNING_RECHECK':
+            ready=current_raw_ready(root,day,now)
+        return ready
     except Exception:return False

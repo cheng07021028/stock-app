@@ -497,18 +497,34 @@ def journal_begin(store,path,identity,prior,*,force=False):
         rows.append({'owner':identity,'state':'STARTED','started_at':stamp()});return d,True
     return store.change(path,update)
 
+# H260-R20: branch writers may contend across several CAS windows. Only
+# the existing in-process RETURNED event may be retried, never the handler.
+RETURN_ATTEMPTS=5
+
+
+def return_receipt_retryable(exc):
+    return isinstance(exc, Conflict) or (isinstance(exc, GuardError) and (
+        str(exc).startswith('H249 transport ') or
+        re.fullmatch(r'H249 (?:read|write) HTTP (?:500|502|503|504)',str(exc)) is not None))
+
+
+def return_retry_delay(attempt):
+    # Bounded backoff; jitter avoids synchronized writers on runtime-data.
+    return min(12.0,2.0*(2**attempt))+random.uniform(0,0.5)
+
+
 def _return_receipt_retry(call):
-    """H259-R7-H1: retry only the in-process return receipt, never the job.
-    Each attempt re-reads the exact blob via Store.change. Permanent/ownership
-    errors fail closed. A transport error can mean a PUT already committed.
+    """Retry only an already-created event; every CAS re-reads current SHA.
+    A permission, ownership, schema or persistent conflict still fails closed.
+    No cross-process reconstruction and no retry of the business invocation.
     """
-    for attempt in range(2):
+    for attempt in range(RETURN_ATTEMPTS):
         try:
             return call()
         except GuardError as exc:
-            if attempt or not (isinstance(exc, Conflict) or str(exc).startswith('H249 transport ')):
+            if attempt+1>=RETURN_ATTEMPTS or not return_receipt_retryable(exc):
                 raise
-            time.sleep(1.0 + random.uniform(0, 0.25))
+            time.sleep(return_retry_delay(attempt))
 
 
 def journal_finish(store,path,identity,result):

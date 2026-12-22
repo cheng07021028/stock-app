@@ -32,6 +32,35 @@ def day_cohorts(groups):
             'daily':daily[-60:], 'daily_truncated':len(daily)>60}
 
 
+
+def verified_zero_period(row,archive,ident,span,now):
+    """Classify a still missing N-day price, without changing metric readiness.
+    Require exact current gaps and the original dual-report activity proofs.
+    A positive price, conflicting duplicate, or missing market partition is
+    not evidence of zero activity. No synthetic OHLC or performance.
+    """
+    from godpick_h250r7_tracking import parse,positive
+    from godpick_h258r19_market_scope import routed_archive,route_market
+    from godpick_h260_r19_evidence import source_state
+    from godpick_h250r10_recovery import VERSION,GAP_FIELDS
+    a=routed_archive(archive,ident);_,m,c,_=ident
+    doc=parse(row.get(GAP_FIELDS[1]));q=a.quotes.get((m,c),{})
+    if doc.get('version')!=VERSION or doc.get('state')!='QUOTE_PENDING':return False
+    missing={(route_market(m,c,d),d,c) for d in span if not positive(q.get(d))}
+    if not missing or any(d not in a.markets.get(market,{}) for market,d,code in missing):return False
+    # Do not accept duplicate conflicting receipts or a receipt for a
+    # different date/code/market. Verify the raw activity fields each time.
+    receipts={};source_reviews=doc.get('source_review')
+    if not isinstance(source_reviews,list):return False
+    for v in source_reviews:
+        if not isinstance(v,dict):continue
+        key=(v.get('market'),v.get('day'),v.get('code'))
+        if key in missing:
+            if key in receipts:return False
+            receipts[key]=v
+    return set(receipts)==missing and all(source_state(v,now)=='DUAL_REPORT_ZERO_ACTIVITY_NO_PRICE' for v in receipts.values())
+
+
 def current_audit(rows, root, *, now=None, archive=None):
     """Fresh *local* official archive validation; a stale calendar never certifies NOT_DUE.
     Uses existing official identity resolution, including closed publication days.
@@ -57,7 +86,7 @@ def current_audit(rows, root, *, now=None, archive=None):
         result['calendar']={'ready':True,'latest':archive.latest,'source':'INJECTED_ARCHIVE'}
     if not archive.latest:return result
     ids=Counter(text(r.get('record_id')) for r in rows if isinstance(r,dict)); counts={str(n):Counter() for n in PERIODS}
-    due=not_due=0; errors=0
+    due=not_due=zero_due=0; errors=0
     for i,row in enumerate(rows,1):
         row=row if isinstance(row,dict) else {}; orig=identity(row,now)
         detail={'序號':i,'股票代號':orig[2] if orig else '', '推薦發布日':orig[3] if orig else '', '行情基準日':'','有效市場':''}
@@ -92,16 +121,18 @@ def current_audit(rows, root, *, now=None, archive=None):
                         if effective_identity(row,now)!=effective or saved_nday(row,n,now) is None:state='PROOF_PENDING'
                     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):state='PROOF_PENDING'
                 if state in ('BASE_PENDING','QUOTE_PENDING','PROOF_PENDING'):due+=1
+                if state=='QUOTE_PENDING' and verified_zero_period(row,archive,effective,span,now):
+                    zero_due+=1;detail[f'T+{n}缺價證據']='DUAL_REPORT_ZERO_ACTIVITY_NO_PRICE'
             if state=='NOT_DUE':not_due+=1
             counts[str(n)][state]+=1;detail[f'T+{n}']=state
             detail[f'T+{n}目標日']=span[-1] if span else ''
         if len(result['rows'])<500:result['rows'].append(detail)
     unknown=sum(v for c in counts.values() for k,v in c.items() if k not in ('VERIFIED','NOT_DUE','BASE_PENDING','QUOTE_PENDING','PROOF_PENDING'))
-    result.update(status='AUDIT_PARTIAL' if errors else 'AUDITED',unknown_periods=unknown,counts={n:dict(c) for n,c in counts.items()},due_missing_periods=due,not_due_periods=not_due,displayed_rows=len(result['rows']),truncated=len(rows)>len(result['rows']))
+    result.update(status='AUDIT_PARTIAL' if errors else 'AUDITED',unknown_periods=unknown,counts={n:dict(c) for n,c in counts.items()},due_missing_periods=due,due_zero_activity_periods=zero_due,due_other_pending_periods=due-zero_due,not_due_periods=not_due,displayed_rows=len(result['rows']),truncated=len(rows)>len(result['rows']))
     return result
 
 
-def market_review(root, *, now=None, latest=None):
+def market_review(root, *, now=None, latest=None, refresh_worker=False):
     """Sealed H206 status with explicit reasons; never silently relax 95%."""
     from godpick_h206_market_gap import load
     from math import isfinite
@@ -109,10 +140,14 @@ def market_review(root, *, now=None, latest=None):
     try:b=load(root,now)
     except Exception as exc:return {'status':'SOURCE_PENDING','expected_day':latest,'reasons':['LOAD_EXCEPTION'],'error_type':type(exc).__name__}
     if not isinstance(b,dict):b={}
+    snapshot_source='LOCAL'
+    if refresh_worker and latest:
+        from godpick_h206_market_gap import latest_worker_snapshot
+        b,snapshot_source=latest_worker_snapshot(b,latest,now)
     coverage=b.get('coverage') or {}; prior=b.get('prior_research') or {}
     if not isinstance(coverage,dict):coverage={}
     out={'snapshot_day':b.get('day'),'expected_day':latest,'snapshot_status':b.get('status'),
-         'snapshot_asof':b.get('asof'),'previous_day':b.get('previous_day'),'coverage':coverage,
+         'snapshot_asof':b.get('asof'),'previous_day':b.get('previous_day'),'coverage':coverage,'snapshot_source':snapshot_source,
          'errors':b.get('errors') or [],'reasons':[]}
     if latest and b.get('day')==latest:
         try:

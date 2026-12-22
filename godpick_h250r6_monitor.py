@@ -204,6 +204,10 @@ def safe_tracking_message(job,message):
         if r14:result+=(('｜' if result else '')+'H259R14｜前置 '+r14[1]+'／N日待補 '+r14[2]+'／H206 '+r14[3])
         h206=re.search(r'｜H260R17 H206 snapshot (?:\d{4}-\d{2}-\d{2}|UNKNOWN) expected (?:\d{4}-\d{2}-\d{2}|UNKNOWN) TWSE (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN) TPEX (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN)(?=｜|$)',text)
         if h206:result+=h206.group(0)
+        proof=re.search(r'｜H260R20 NDAY zero_no_price \d{1,7} other_pending \d{1,7}(?=｜|$)',text)
+        if proof:result+=proof.group(0)
+        source=re.search(r'｜H260R20 H206_SOURCE (?:LOCAL_NEWER|LOCAL|REMOTE_MAIN_VERIFIED|REMOTE_UNAVAILABLE|REMOTE_UNVERIFIED)(?=｜|$)',text)
+        if source:result+=source.group(0)
         health=re.search(r'｜H260R18 AI process (?:VERIFIED|UNPROVEN) H206 (?:VERIFIED|PENDING|UNPROVEN) research (?:AVAILABLE|NO_EVIDENCE|PENDING|UNPROVEN) model (?:WAIT|SAMPLES_AVAILABLE|UNPROVEN) recheck [01](?=｜|$)',text)
         if health:result+=health.group(0)
         r29=re.search(r'｜H259R29 RESULT (SUCCESS|WARNING|FAILED|BLOCKED)／RESEARCH (AVAILABLE|NO_EVIDENCE)／T1 (\d{1,8})／T3 (\d{1,8})／T5 (\d{1,8})／T10 (\d{1,8})／T20 (\d{1,8})／H103 (\d{1,8})／SHADOW (WAIT_TRAINING_EVIDENCE|WAIT_WALK_FORWARD_EVIDENCE|SHADOW_BEATS_BASELINE|SHADOW_NOT_BETTER)／FORMAL (WAIT|SAMPLES_AVAILABLE)(?=｜|$)',text)
@@ -233,7 +237,7 @@ def safe_tracking_message(job,message):
     day=re.search(r'官方至 (\d{4}-\d{2}-\d{2})',text)
     if day:result.append('官方至 '+day.group(1))
     labels['ADJUSTED_EVENT_SCALE_VERIFIED']='事件支持還原已核實'
-    labels.update({'R19_DUAL_ZERO_NO_PRICE':'雙官方報表零活動（無有效價格）','R19_ZERO_ACTIVITY_REVIEW':'月報零成交／日報待核'})
+    labels={'R19_DUAL_ZERO_NO_PRICE':'雙官方報表零活動（無有效價格）','R19_ZERO_ACTIVITY_REVIEW':'月報零成交／日報待核',**labels}
     for k,label in labels.items():
         m=re.search(r'(?<![A-Z_])'+k+r' (\d{1,7})(?!\d)',text)
         if m:result.append(label+' '+m.group(1))

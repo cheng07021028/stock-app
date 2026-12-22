@@ -678,6 +678,10 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             # scheduler's bounded message. Complete detail remains in stats.
             blockers='、'.join(f'{k} {stats[k]}' for k in ('QUOTE_PENDING','BASE_PENDING','IDENTITY_PENDING','CALENDAR_GAP','PLAN_PENDING','ADJUSTED_PENDING','ADJUSTED_PROVIDER_DEFERRED','ADJUSTED_ATTEMPT_FAILED','DEFERRED') if stats.get(k))
             headline=f'R10 {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／WORK_VERIFIED 1｜H258R7 運算已核實／證據待補：{blockers}'
+            # Keep the actual missing-price category visible even in bounded
+            # scheduled messages; a verified zero-activity day is not a price.
+            for key in ('R19_DUAL_ZERO_NO_PRICE','R19_ZERO_ACTIVITY_REVIEW'):
+                if stats.get(key):headline+='｜'+key+' '+str(stats[key])
             if stats.get('ADJUSTED_HISTORICAL_VERIFIED'):headline+='｜歷史還原已核實（非當日） '+str(stats['ADJUSTED_HISTORICAL_VERIFIED'])
             if gaps:headline+='｜主要缺口：'+'、'.join(f'{k} {v}' for k,v in sorted(gaps.items(),key=lambda kv:(-kv[1],kv[0]))[:4])
             msg=headline+'｜'+('、'.join(f'{k} {v}' for k,v in stats.items()))
