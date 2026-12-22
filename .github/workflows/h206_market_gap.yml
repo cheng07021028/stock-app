@@ -56,7 +56,7 @@ jobs:
       - run: python tools/h206_daily_review.py --out h206_output
       - name: R14 verify same-session H206 before publication
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run' || (github.event_name == 'schedule' && (github.event.schedule == '5 12 * * *' || github.event.schedule == '15 13 * * *'))
-        run: python godpick_h259r14_closed_loop.py --snapshot --health h206_output/health.json
+        run: python godpick_h259r14_closed_loop.py --snapshot --health h206_output/health.json --publication
       - name: Publish only public market report
         run: |
           set -euo pipefail
