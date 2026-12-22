@@ -62,6 +62,32 @@ def result_path(rid,identity):
     return f'data/h249/direct-results/{rid}/{identity}.json'
 
 
+def validate_returned_result(doc,row):
+    """Verify identity and returned journal, including non-success outcomes.
+    This is a read-only integrity check, not the strict success verifier.
+    """
+    if not isinstance(doc,dict) or not isinstance(row,dict) or doc.get('version')!='H258-R13' or row.get('route')!=ROUTE:return False
+    if row.get('state') not in ('INCOMPLETE','VERIFIED'):return False
+    plan=doc.get('planned_jobs');results=doc.get('results');jobs=row.get('jobs');identity=row.get('owner')
+    if not q.valid_force_plan(plan) or not isinstance(results,list) or not isinstance(jobs,dict) or not isinstance(identity,str) or not q.RUN_RE.fullmatch(identity):return False
+    if row.get('full_scope') is True:
+        from godpick_h258r21_full_scope import full_plan
+        if plan!=full_plan():return False
+    if doc.get('request_id')!=row.get('id') or doc.get('batch_id')!=identity or row.get('plan_owner')!=identity or row.get('planned_jobs')!=plan:return False
+    if not all(isinstance(r,dict) for r in results) or [r.get('job') for r in results]!=plan or set(jobs)!=set(plan):return False
+    terminal=row.get('result')
+    if not isinstance(terminal,list) or len(terminal)!=len(results):return False
+    for r,t in zip(results,terminal):
+        k=r['job'];v=jobs[k];key=r.get('run_key');st=r.get('status')
+        if not isinstance(v,dict) or not isinstance(t,dict) or st not in ('SUCCESS','WARNING','FAILED','BLOCKED'):return False
+        if t.get('job')!=k or t.get('status')!=st or t.get('run_key')!=key:return False
+        if not isinstance(key,str) or not key.startswith(k+'|FORCE|') or not key.endswith('|'+identity):return False
+        if v.get('state')!='RETURNED' or v.get('status')!=st or r.get('formal_seal_status')!=v.get('formal_seal_status'):return False
+        if r.get('formal_seal_status') not in (None,'NOT_DUE','CONFIRMED','UNCONFIRMED'):return False
+        if st=='SUCCESS' and v.get('invoked') is not True:return False
+    return doc.get('all_success') is all(r['status']=='SUCCESS' for r in results)
+
+
 def validate_result(doc,row):
     """Independent durable receipt, never infer all-success from green Actions."""
     if not isinstance(doc,dict) or doc.get('version')!='H258-R13' or row.get('route')!=ROUTE:return False

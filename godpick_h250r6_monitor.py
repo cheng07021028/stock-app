@@ -202,6 +202,8 @@ def safe_tracking_message(job,message):
             result=(result+'｜' if result else '')+'H258R21｜新聞及H82/H89 '+m.group(1)+''.join('｜'+a+' '+b for a,b in extra)
         r14=re.search(r'｜H259R14 DEP (READY|PENDING)／N日待補 (\d{1,8}|UNKNOWN)／H206 (VERIFIED|PENDING)(?=｜|$)',text)
         if r14:result+=(('｜' if result else '')+'H259R14｜前置 '+r14[1]+'／N日待補 '+r14[2]+'／H206 '+r14[3])
+        h206=re.search(r'｜H260R17 H206 snapshot (?:\d{4}-\d{2}-\d{2}|UNKNOWN) expected (?:\d{4}-\d{2}-\d{2}|UNKNOWN) TWSE (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN) TPEX (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN)(?=｜|$)',text)
+        if h206:result+=h206.group(0)
         r29=re.search(r'｜H259R29 RESULT (SUCCESS|WARNING|FAILED|BLOCKED)／RESEARCH (AVAILABLE|NO_EVIDENCE)／T1 (\d{1,8})／T3 (\d{1,8})／T5 (\d{1,8})／T10 (\d{1,8})／T20 (\d{1,8})／H103 (\d{1,8})／SHADOW (WAIT_TRAINING_EVIDENCE|WAIT_WALK_FORWARD_EVIDENCE|SHADOW_BEATS_BASELINE|SHADOW_NOT_BETTER)／FORMAL (WAIT|SAMPLES_AVAILABLE)(?=｜|$)',text)
         if r29:
             result+=('｜' if result else '')+'R29｜執行 '+r29[1]+'／研究 '+r29[2]+'／T+1 '+r29[3]+'／T+3 '+r29[4]+'／T+5 '+r29[5]+'／T+10 '+r29[6]+'／T+20 '+r29[7]+'／H103 '+r29[8]+'／影子 '+r29[9]+'／正式模型 '+('等待樣本' if r29[10]=='WAIT' else '有樣本')
@@ -481,7 +483,7 @@ def model(snap,status,preview,labels,*,queue_row=None,queue_owner=None):
     if q.get('route')=='direct_r13' and q.get('owner')==ident and q.get('plan_owner')==ident and q.get('state')=='VERIFIED' and q.get('verification')=='DIRECT_REMOTE_VERIFIER_PASS' and q.get('_direct_verified') is True and q.get('execution_ok') is True and known and state=='completed' and snap.get('conclusion')=='success' and valid_plan(qp,labels) and plan==qp and counts['SUCCESS']==len(plan):all_ok=True
     # Only use the verified current direct receipt, not stale progress text.
     formal_seal_status='UNKNOWN'
-    if q.get('_direct_verified') is True and q.get('owner')==ident:
+    if (q.get('_direct_verified') is True or q.get('_direct_returned_verified') is True) and q.get('owner')==ident:
         for item in arr(obj(q.get('_direct_result')).get('results')):
             if isinstance(item,dict) and item.get('job')=='godpick_recommendation' and item.get('formal_seal_status') in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
                 formal_seal_status=item['formal_seal_status']
@@ -554,11 +556,13 @@ def get_queue_snapshot(st,token,owner,repo,request_id):
         store=Store(token,owner,repo)
         r=request_view(store,request_id)
         if r.get('route')=='direct_r13' and r.get('state') in ('VERIFIED','INCOMPLETE') and r.get('owner'):
-            from godpick_h258r13_direct import result_path,validate_result
+            from godpick_h258r13_direct import result_path,validate_result,validate_returned_result
             try:
                 doc,_=store.read(result_path(request_id,r['owner']))
                 if isinstance(doc,dict) and doc.get('request_id')==request_id and doc.get('batch_id')==r['owner'] and doc.get('planned_jobs')==r.get('planned_jobs'):
-                    r={**r,'_direct_result':doc,'_direct_verified':validate_result(doc,r)}
+                    success_verified=validate_result(doc,r)
+                    returned_verified=validate_returned_result(doc,r)
+                    r={**r,'_direct_result':doc if (success_verified or returned_verified) else {},'_direct_verified':success_verified,'_direct_returned_verified':returned_verified}
             except Exception:
                 # Final receipt may be temporarily inaccessible. Keep the exact
                 # verified request journal, but never grant all-success from it.
@@ -839,6 +843,15 @@ def render_panel(st,config,labels,dispatch,plan_enabled,active_manual,*,full_sco
                 if state=='INTERRUPTED':state='已中斷／待核'
                 table.append({'順位':i,'工作':labels.get(k,k),'狀態':state,'秒數':item.get('seconds','—'),'訊息':str(item.get('message') or '')[:500]})
             if table:st.dataframe(table,hide_index=True,use_container_width=True,height=min(620,38*(len(table)+1)+8))
+            row=obj(queue.get('row'))
+            if queue.get('available') and row.get('_direct_returned_verified') is True:
+                import pandas as pd
+                doc=obj(row.get('_direct_result'));j=obj(row.get('jobs'))
+                export=[{'回執通道':'獨立人工','永久派工ID':request_id,'Run_Attempt':doc.get('batch_id'),'本輪結束':doc.get('finished_at'),'整批驗收':row.get('state'),'工作ID':v['job'],'工作':labels.get(v['job'],v['job']),'最後執行':obj(j.get(v['job'])).get('at'),'最後狀態':v.get('status'),'正式封存':v.get('formal_seal_status',''),'最後訊息':v.get('message','')} for v in arr(doc.get('results'))]
+                st.caption('H260-R17｜本次人工回執已逐項核對 Run／Attempt 及永久履歷；整批未通過不代表每項皆失敗。')
+                if m.get('formal_seal_status')=='CONFIRMED':st.info('07 正式封存回執已確認（非交易授權）；其餘異常獨立保留。')
+                st.download_button('下載本次人工14項完整回執 CSV',pd.DataFrame(export).to_csv(index=False).encode('utf-8-sig'),file_name='H260R17_manual_'+str(doc.get('batch_id','')).replace('.','_')+'.csv',mime='text/csv',key='h260r17_manual_export_'+request_id)
+
         if snap.get('progress_error') and not m['batch']:st.caption('尚未取得逐項遠端回報：'+str(snap['progress_error'])+'。若流程已完成，須核對永久履歷；不推測進度。')
         if busy:
             st.info(('可送出新的14項獨立派工並安全排隊；預設合併尚未認領的完整派工，舊批次保留查核。' if full_scope else ('已有人工批次排隊／執行中，已鎖定重複派送。' if number(probe) or m['state'] in ACTIVE else '本次永久派工尚未終結或遠端狀態未核實，已鎖定重複派送。'))+(f' 另有活動 Run {probe}。' if number(probe) and str(probe)!=rid else ''))

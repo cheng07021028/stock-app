@@ -92,6 +92,17 @@ def apply_audit(result, audit):
             if snapshot_day and expected_day and snapshot_day!=expected_day:
                 out['message']+='｜H260R15 H206 SNAPSHOT_DAY_MISMATCH（下列覆蓋率為舊快照，非本交易日）'
             cov=market.get('coverage') or {}
+            # R17 compact allowlisted diagnostic survives manual receipt filtering.
+            import re
+            safe_day=lambda v: v if isinstance(v,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',v) else 'UNKNOWN'
+            parts=['｜H260R17 H206 snapshot '+safe_day(snapshot_day)+' expected '+safe_day(expected_day)]
+            for m in ('TWSE','TPEX'):
+                v=cov.get(m) if isinstance(cov,dict) else None
+                n,k=(v.get('主檔一般股'),v.get('雙日有價')) if isinstance(v,dict) else (None,None)
+                if type(n) is int and type(k) is int and 0<=k<=n<=100000 and n>0:
+                    parts.append(f' {m} {k}/{n} need {max(0,(95*n+99)//100-k)}')
+                else:parts.append(f' {m} UNKNOWN')
+            out['message']+=''.join(parts)
             for m in ('TWSE','TPEX'):
                 v=cov.get(m) if isinstance(cov,dict) else None
                 if not isinstance(v,dict):continue

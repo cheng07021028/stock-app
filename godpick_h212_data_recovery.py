@@ -254,6 +254,9 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
         # bounded recheck after six hours; retain seven days for historical
         # no-new-row attempts and one day for source errors/other outcomes.
         hours=6 if (m,d) in priority and prev.get('status')=='NO_NEW_VALID_ROWS' else 168 if prev.get('status')=='NO_NEW_VALID_ROWS' else 24
+        if ((m,d) in priority and prev.get('status')=='CONFLICT_OR_SOURCE_ERROR'
+                and prev.get('h260r17_transport_retryable') is True):
+            hours=2
         # One-time migration: re-observe a high-value historical day after 24h
         # only when the previous successful report lacked per-code diagnostics.
         # A recorded R21 attempt (even source failure) cannot reuse this exception.
@@ -293,6 +296,8 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
                     except Exception as exc:v['daily_gap_audit_error']=str(exc)[:180]
             except Exception as e:
                 fail[m]+=1;v={'status':'CONFLICT_OR_SOURCE_ERROR','added':0,'reason':str(e)[:180]}
+                import requests
+                v['h260r17_transport_retryable']=bool(isinstance(e,(TimeoutError,requests.exceptions.Timeout,requests.exceptions.ConnectionError)) or (type(e) is RuntimeError and str(e) in {'HTTP 408','HTTP 429','HTTP 500','HTTP 502','HTTP 503','HTTP 504','HTTP 520','HTTP 522','HTTP 524','HTTP 525'}))
             # Preserve a previously verified dated audit on failed re-observation.
             # Its original observation time is never advanced by the error.
             previous_audit=state.get(k,{}).get('daily_gap_audit')

@@ -1520,6 +1520,7 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
             "設定順位": configured_order.index(job)+1,
             "工作ID":job,"自動更新項目":JOB_LABELS.get(job,job),"啟用":bool(jc.get("enabled")),
             "每日時間":",".join(times),"到期狀態":due_state,"本輪順序":batch_order,"目前工作開始":current_started if current_job==job else "","下次預計":next_text,
+            "回執通道":"中央例行排程","最後執行":js.get("last_run_at",""),"最後批次":(js.get("h248_scheduled") or {}).get("batch_id", "") if isinstance(js.get("h248_scheduled"),dict) else "",
             "最後狀態":js.get("last_status","尚未執行"),"最後成功":js.get("last_success_at",""),"最後訊息":js.get("last_message",""),**_h248_cols
         })
     return rows

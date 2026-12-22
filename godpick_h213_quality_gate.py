@@ -14,7 +14,7 @@ VERSION='V191-H213-QUALITY-GATE'
 ROOT=Path(__file__).resolve().parent
 REL=Path('data/h213')
 URLS={'TWSE':'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY','TPEX':'https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock'}
-WORKFLOWS={'H190':'h190_market_archive.yml','H194':'h194_daily_learning.yml','H209':'h209_rolling_backtest.yml','H195':'h195_daily_command.yml'}
+WORKFLOWS={'H190':'h190_market_archive.yml','H194':'h194_daily_learning.yml','H209':'h209_rolling_backtest.yml','H195':'h195_daily_command.yml','H206':'h206_market_gap.yml'}
 
 
 def monthly(raw,m,code,month,now,*,audit=None):
@@ -130,7 +130,7 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
         unseen=sum(d not in known for d in ds)
         positive=sum(known.get(d,{}).get('detail',{}).get('補證狀態') in ('CROSS_REPORT_CANDIDATE','SCOPE_REVIEW') for d in ds)
         return (bool(ds and set(ds)<=route_days.get(k,set())),0 if unseen else 1 if positive else 2, -unseen)
-    for k,ds in sorted(q.items(),key=lambda x:(targets.get(x[0],{}).get('priority',3),*evidence_priority(x[0],x[1]),near.get(x[0],3),-len(x[1]),x[0])):
+    for k,ds in sorted(q.items(),key=lambda x:(targets.get(x[0],{}).get('priority',3),*evidence_priority(x[0],targets.get(x[0],{}).get('days',x[1])),near.get(x[0],3),-len(x[1]),x[0])):
         old=state.get(':'.join(k),{})
         try:
             at=perf.stamp(old['at'])
@@ -155,6 +155,9 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
             if n>=budget:break
             if fail[m]>=2:queues[m]=[]
             if not queues[m]:continue
+            if (n < (budget*2+2)//3 and queues[m][0][0] not in targets
+                    and any(fail[mk]<2 and qs and qs[0][0] in targets for mk,qs in queues.items())):
+                continue
             (m,c,month),ds=queues[m].pop(0);k=':'.join((m,c,month));n+=1
             try:
                 params={'date':month.replace('-','')+'01','stockNo':c,'response':'json'} if m=='TWSE' else {'date':month.replace('-','/')+'/01','code':c,'response':'json'}
@@ -182,6 +185,40 @@ def collect(root=ROOT,now=None,*,budget=6,http=None,pause=1.5):
     ar._write(p,ar._seal(result));return result
 
 
+def h206_pair_status(snapshot, target):
+    """Use exact paired counts, not a rounded percentage or a changed universe."""
+    if (not isinstance(snapshot,dict) or not target or snapshot.get('day')!=target
+            or snapshot.get('trade_authority_changed') is not False or snapshot.get('errors')):
+        return None
+    coverage=snapshot.get('coverage')
+    if not isinstance(coverage,dict) or set(coverage)!=set(URLS):return None
+    deficits={}
+    for market,cv in coverage.items():
+        if not isinstance(cv,dict):return None
+        n,k=cv.get('主檔一般股'),cv.get('雙日有價')
+        if type(n) is not int or type(k) is not int or not 0<=k<=n<=100000 or not n:return None
+        deficits[market]=max(0,(95*n+99)//100-k)
+    return deficits
+
+
+def h206_recovery_route(candidate, published, target):
+    """H260-R17: repair source coverage before requesting publication.
+
+    Candidate uses the current H190 data, published is the digest-checked
+    main snapshot. Missing/corrupt evidence never grants readiness.
+    """
+    gaps=h206_pair_status(candidate,target)
+    sealed=h206_pair_status(published,target)
+    pub_ok=bool(sealed is not None and not any(sealed.values()) and published.get('status')=='MARKET_READY')
+    if gaps is None:return {'ready':False,'route':'','reason':'CURRENT_PAIR_UNVERIFIED','deficits':{}}
+    if any(gaps.values()):
+        return {'ready':False,'route':'H190','reason':'PAIR_COVERAGE_PENDING','deficits':gaps}
+    if candidate.get('status')!='MARKET_READY':
+        return {'ready':False,'route':'','reason':'CURRENT_PAIR_NOT_READY','deficits':gaps}
+    return {'ready':pub_ok,'route':'' if pub_ok else 'H206',
+            'reason':'PUBLISHED_VERIFIED' if pub_ok else 'PUBLICATION_PENDING','deficits':gaps}
+
+
 def recovery_plan(now,day,checks):
     """Only on the same evening; dispatch the earliest unresolved prerequisite.
     No request after midnight, no guessed holiday, no authority mutation.
@@ -192,6 +229,9 @@ def recovery_plan(now,day,checks):
     if day!=now.date().isoformat() or not checks.get('calendar') or not checks.get('both_quotes'):return ['H190']
     # H194 and H195 can proceed independently after official quotes; H209 follows H194.
     out=[]
+    # Reuse the existing H213 cooldown, daily dispatch cap and active-run guard.
+    h206_route=checks.get('H206_recovery')
+    if h206_route in ('H190','H206'):out.append(h206_route)
     if not checks.get('H194'):out.append('H194')
     elif not checks.get('H209'):out.append('H209')
     if not checks.get('H195'):out.append('H195')
@@ -219,7 +259,7 @@ def jump_audit(root,now,gap):
 
 def quality(root=ROOT,now=None,*,technical=None,market_report=None,recovery_report=None):
     from godpick_h212_data_recovery import run
-    from godpick_h206_market_gap import build
+    from godpick_h206_market_gap import build, load
     from godpick_h209_rolling_backtest import read_signals
     from godpick_h211_counterevidence import read_history
     from godpick_h195_command_center import VERSION as JV,REL as JR
@@ -234,6 +274,9 @@ def quality(root=ROOT,now=None,*,technical=None,market_report=None,recovery_repo
     except FileNotFoundError:checks['H195']=False
     except Exception as e:checks['H195']=False;errors.append('H195: '+str(e)[:150])
     hist,errs=read_history(root,[target] if target else [],now);checks['H211']=bool(hist.get(target));errors+=errs
+    # Independently inspect the published H206 artifact, not just H190 day availability.
+    h206=h206_recovery_route(b,load(root,now),target)
+    checks['H206_recovery']=h206['route']
     coverage=h['gap']['coverage'];complete=all(coverage.get(x,{}).get('ratio',0)>=.95 for x in URLS)
     leader=[]
     for x in URLS:
@@ -241,14 +284,14 @@ def quality(root=ROOT,now=None,*,technical=None,market_report=None,recovery_repo
         eligible=b['status']=='MARKET_READY' and not errors and prior_n>0 and bool(rr) and v.get('可比較強勢股')==len(rr) and (cv.get('雙日覆蓋率%') or 0)>=95
         hits=sum((prev,x,r['股票代號']) in prior and r['前日研究對帳']=='前日已入研究封存' for r in rr) if eligible else None
         leader.append({'市場':x,'日期':day,'前日':prev,'強勢榜樣本':len(rr),'前日研究數':prior_n or None,'命中數':hits,'研究榜召回率':hits/len(rr) if eligible else None,'狀態':'VALID_RESEARCH_RECALL' if eligible else 'PENDING','限制':'前日已存在研究清單之命中比例，不代表完整策略漏選率；H206每市場最多20檔、原始價格強勢榜；非全市場預測勝率或正式買進績效'})
-    gates=[('歷史60日雙市場覆蓋',complete),('原始封存完整',checks['archive_ok'] and not errors),('驗收日官方交易日曆',checks['calendar']),('驗收日雙市場行情',checks['both_quotes']),('H194驗收日研究',checks['H194']),('H209驗收日召回封存',checks['H209']),('H195驗收日研究',checks['H195']),('H211驗收日證據',checks['H211']),('成熟含成本淨績效',h['counts']['valid_rows']>0)]
+    gates=[('歷史60日雙市場覆蓋',complete),('原始封存完整',checks['archive_ok'] and not errors),('驗收日官方交易日曆',checks['calendar']),('驗收日雙市場行情',checks['both_quotes']),('H194驗收日研究',checks['H194']),('H209驗收日召回封存',checks['H209']),('H195驗收日研究',checks['H195']),('H211驗收日證據',checks['H211']),('H206同日雙市場發布驗收',h206['ready']),('成熟含成本淨績效',h['counts']['valid_rows']>0)]
     # No arbitrary weighted score masquerading as selection accuracy.
     status='RESEARCH_PIPELINE_READY' if all(v for _,v in gates) else 'WAITING_EVIDENCE'
     plan=recovery_plan(now,day,checks) if not errors else []
     try:
         mh=ar._read(root/REL/'monthly_health.json');mh=mh if mh['version']==VERSION and perf.stamp(mh['asof'])<=now else {}
     except (OSError,ValueError,KeyError,TypeError):mh={}
-    return {'version':VERSION,'asof':now.isoformat(),'session':target,'leader_session':day,'status':status,'checks':[{'環節':k,'狀態':'PASS' if v else 'PENDING'} for k,v in gates],'passed':sum(bool(v) for _,v in gates),'total':len(gates),'coverage':coverage,'counts':h['counts'],'capture':h['capture'],'recall':leader,'monthly':mh.get('tried',[]),'monthly_detail':[r for v in mh.get('attempts',{}).values() if perf.stamp(v['at'])<=now for r in v.get('detail',[])],'jumps':jump_audit(root,now,h['gap']),'repair_plan':plan,'errors':errors+m.errors,'trade_authority_changed':False}
+    return {'version':VERSION,'asof':now.isoformat(),'session':target,'leader_session':day,'status':status,'checks':[{'環節':k,'狀態':'PASS' if v else 'PENDING'} for k,v in gates],'passed':sum(bool(v) for _,v in gates),'total':len(gates),'coverage':coverage,'counts':h['counts'],'capture':h['capture'],'recall':leader,'monthly':mh.get('tried',[]),'monthly_detail':[r for v in mh.get('attempts',{}).values() if perf.stamp(v['at'])<=now for r in v.get('detail',[])],'jumps':jump_audit(root,now,h['gap']),'repair_plan':plan,'h260r17_h206':h206,'errors':errors+m.errors,'trade_authority_changed':False}
 
 
 def excel(r):

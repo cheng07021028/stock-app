@@ -125,7 +125,7 @@ def build(root=ROOT,now=None):
             else:status='未入前日已封存研究（非正式漏選）';known+=1
             r['前日研究對帳']=status
         body['prior_research'][m]={'前日封存研究股數':len(prior) if prior else None,'可比較強勢股':known,'前日研究命中':hits if known else None,'命中比例%':round(100*hits/known,2) if known else None}
-    ready=len(body['coverage'])==2 and all((v['雙日覆蓋率%'] or 0)>=95 for v in body['coverage'].values())
+    ready=len(body['coverage'])==2 and all(v['主檔一般股']>0 and v['雙日有價']*100>=v['主檔一般股']*95 for v in body['coverage'].values())
     # Current weekday freshness is conservative; holiday exceptions must be checked, never invented.
     expected=date.fromisoformat(cutoff)
     while expected.weekday()>=5:expected-=timedelta(days=1)

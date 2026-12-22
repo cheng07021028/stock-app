@@ -414,6 +414,7 @@ if callable(load_auto_scheduler_settings):
         _m4.metric("最後喚醒", _last_wakeup_text or "尚未執行")
         _m5.metric("喚醒來源", str((_auto_status or {}).get("last_wakeup_source") or "未標記"))
         st.caption("例行排程各工作最後狀態與上方手動批次回執為不同驗收口徑；手動成功不會覆寫例行歷史。")
+        st.info("H260-R17｜下方為中央例行排程歷史（非人工14項結果）；請用最後執行、最後批次判斷是否已重新執行。上方人工派工可下載獨立完整回執。喚醒但執行0項不會更新各工作結果。")
         # H158: central heartbeat success is NOT the same as completed Page07.
         # Surface the last authoritative per-job result without rewriting history.
         _h158_jobs = (_auto_status.get("jobs") or {}) if isinstance(_auto_status, dict) else {}
