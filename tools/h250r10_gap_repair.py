@@ -93,6 +93,8 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
                 if stamp.tzinfo is None or stamp>now:raise ValueError('invalid review time')
                 stamps.append(stamp.isoformat())
                 end=next_due('monthly',old.get('monthly_status'),stamp,now,manual=manual)
+                if old.get('monthly_status')=='OFFICIAL_ZERO_VOLUME' and not old.get('monthly_activity'):
+                    end=min(end,stamp+timedelta(hours=1)) if end else None
                 if end is None or now>=end:due=True
                 else:retry_times.append(end)
             except (TypeError,ValueError):due=True
@@ -105,11 +107,13 @@ def monthly_review(items,a,*,http=None,budget=8,max_seconds=75,now=None,prior_re
         try:
             params={'date':month.replace('-','')+'01','stockNo':c,'response':'json'} if m=='TWSE' else {'date':month.replace('-','/')+'/01','code':c,'id':'','response':'json'}
             raw=ar._get(http,URLS[m],params,12)
-            _,states=monthly(raw,m,c,month,now)
+            audit={}
+            _,states=monthly(raw,m,c,month,now,audit=audit)
             for d in sorted(days):
                 status=states.get(d,'NOT_LISTED_IN_REPORT')
                 if status=='POSITIVE_QUOTE':status='MONTHLY_POSITIVE_SCOPE_REVIEW'
-                out.append(dict(market=m,day=d,code=c,monthly_status=status,monthly_observed_at=now.isoformat()))
+                out.append(dict(market=m,day=d,code=c,monthly_status=status,monthly_observed_at=now.isoformat(),
+                    **({'monthly_activity':audit[d],'monthly_report_sha256':ar._seal(raw)['sha256']} if d in audit else {})))
         except Exception as exc:
             code=source_error(exc)
             if code=='HTTP_429':limited.add(m)
@@ -163,6 +167,8 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
                     # Positive additions are immutable. A genuinely missing
                     # target is not repeatedly requested every new runner.
                     end=next_due('daily',status,stamp,now,manual=manual)
+                    if status=='NO_TARGET_QUOTES_CONFIRMED' and prior.get('monthly_status')=='OFFICIAL_ZERO_VOLUME' and not prior.get('daily_activity'):
+                        end=min(end,stamp+timedelta(hours=1)) if end else None
                     if end is not None and now<end:
                         cooled.append(c)
                         row['next_retry_epoch']=min(row.get('next_retry_epoch',int(end.timestamp())),int(end.timestamp()))
@@ -192,7 +198,13 @@ def recover(items,root=ROOT,*,apply=False,budget=8,http=None,now=None,pause=1.2,
             else:n=ar.save_supplement(p,m,d,raw,obs)
             verified=ar.quote_rows(p,m,d,datetime.fromisoformat(obs))
             found=[c for c in codes if c in verified]
-            row.update(status='TARGET_QUOTES_VERIFIED' if found else 'NO_TARGET_QUOTES_CONFIRMED',added=n,verified_codes=found,remaining_codes=[c for c in codes if c not in verified])
+            row.update(status='TARGET_QUOTES_VERIFIED' if found else 'NO_TARGET_QUOTES_CONFIRMED',added=n,verified_codes=found,remaining_codes=[c for c in codes if c not in verified],observed_at=obs)
+            # Reuse the validated daily parser. Absence is not zero activity.
+            if row['remaining_codes']:
+                try:
+                    from godpick_h212_data_recovery import daily_gap_audit
+                    row['daily_gap_audit']=daily_gap_audit(raw,m,d,obs,row['remaining_codes'])
+                except Exception:pass
         except Exception as exc:
             row.update(status='SOURCE_OR_ARCHIVE_CONFLICT',error_type=type(exc).__name__,source_reason=source_error(exc))
             if str(exc)=='HTTP 429':rate_limited=True

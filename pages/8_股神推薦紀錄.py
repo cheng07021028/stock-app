@@ -4569,6 +4569,13 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
                     verified_completed_day = ''
                     reason = ''
                     r30_stale_recovered += 1
+            # R19: a stale provider time is a symptom; after a verified full-market
+            # archive lacks this symbol, disclose the actual missing official close.
+            # Keep the old quote tuple; never fabricate a new trade or waive the gap.
+            if reason in ('STALE_TIME','STALE_DATE','NO_VALID_PRICE','DATE_UNVERIFIED') and archive_status=='VERIFIED' and code not in archive_map:
+                from godpick_h260_r19_evidence import missing_close_day
+                missing_day=missing_close_day(archive_map,today_text,quote_date,old_quote_date,_safe_str(payload.get('市場別')))
+                if missing_day:reason='OFFICIAL_CLOSE_MISSING'
             verified_wait = verified_quote_wait(reason=reason, verified_day=verified_completed_day,
                 quote_day=quote_date, recommendation_day=rec_date, old_day=old_quote_date,
                 old_price=old_latest, now=_tw_now())
@@ -4589,6 +4596,9 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
             elif reason == "WAIT_NEW_TRADE":
                 waiting_new_trade += 1
                 status_text = f"等待新交易日｜來源日期 {quote_date} 未晚於推薦日 {rec_date}"
+            elif reason == "OFFICIAL_CLOSE_MISSING":
+                stale_quote += 1
+                status_text = f"保留舊價｜官方有效交易日 {missing_day} 未取得唯一有效官方收盤價（非時間錯誤）"
             elif reason == "STALE_TIME":
                 stale_time += 1
                 status_text = "保留舊價｜同日行情時間過舊或未驗證"
@@ -4632,7 +4642,7 @@ def _refresh_latest_prices(df: pd.DataFrame, only_active: bool = False) -> pd.Da
                         "reason_code": reason or 'UNKNOWN',
                         "狀態": status_text,
                         "來源": source_key,
-                        "行情日期": quote_date,
+                        "行情日期": missing_day if reason=="OFFICIAL_CLOSE_MISSING" else quote_date,
                         "推薦日期": rec_date,
                     })
 

@@ -41,7 +41,7 @@ REQUIRED=frozenset({
     'godpick_h126_authority_report.py','godpick_h94_research_selection_intelligence.py','godpick_h260_frame_contract.py','godpick_h260_r5_completion.py',
     'godpick_h241_github_records.py','godpick_h260_r9_quote_receipt.py',
     'godpick_h206_market_gap.py','godpick_h212_data_recovery.py',
-    'godpick_h260_r18_evidence.py','godpick_h259r12_research_audit.py','godpick_h259r16_gap_triage.py',
+    'godpick_h260_r18_evidence.py','godpick_h260_r19_evidence.py','godpick_h259r12_research_audit.py','godpick_h259r16_gap_triage.py',
     'tools/h213_dispatch.py','.github/workflows/h213_quality_gate.yml',
 })
 

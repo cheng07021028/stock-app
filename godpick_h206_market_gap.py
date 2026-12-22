@@ -168,6 +168,8 @@ def publish(root=ROOT,now=None):
         if perf.stamp(old['asof'])>perf.stamp(b['asof']):raise ValueError('refuse H206 rollback')
         # Do not overwrite a useful earlier-day market report with an empty failure.
         if not b['coverage'] and old.get('coverage'):return b
+        # Never let a weaker same-session retry replace verified evidence.
+        if old.get('day','')>b.get('day','') or (old.get('day')==b.get('day') and old.get('status')=='MARKET_READY' and b.get('status')!='MARKET_READY'):return b
     ar._write(p,ar._seal(b));return b
 
 def load(root=ROOT,now=None):

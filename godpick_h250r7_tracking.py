@@ -459,7 +459,9 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
                         v=prior.setdefault(k,{})
                         for prefix in ('daily','monthly','esb'):
                             if str(item.get(prefix+'_observed_at',''))>str(v.get(prefix+'_observed_at','')):
-                                v.update({x:item[x] for x in (prefix+'_observed_at',prefix+'_status') if x in item})
+                                keys=(prefix+'_observed_at',prefix+'_status',prefix+'_activity',prefix+'_report_sha256')
+                                for x in keys:v.pop(x,None)
+                                v.update({x:item[x] for x in keys if x in item})
         kwargs={'prior_reviews':prior} if extended else {}
         if local_manual:kwargs['manual']=True
         result=recover(items,root,apply=True,durable=True,archive=a,budget=budget,max_seconds=120 if extended else 45,**kwargs)
@@ -491,6 +493,10 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
                     if status=='TARGET_QUOTES_VERIFIED' and c not in target.get('verified_codes',[]):status='NO_TARGET_QUOTES_CONFIRMED'
                     review.setdefault(k,dict(market=m,day=d,code=c)).update(daily_status=status)
                     if target.get('observed_at'):review[k]['daily_observed_at']=target['observed_at']
+                    for name in ('daily_activity','daily_report_sha256'):review[k].pop(name,None)
+                    audit=target.get('daily_gap_audit') or {}
+                    match=[x for x in audit.get('rows',[]) if x.get('code')==c]
+                    if len(match)==1:review[k].update(daily_activity=match[0],daily_report_sha256=audit.get('report_sha256'))
         try:
             # Daily and monthly endpoints can share the same exchange limit.
             limited={t['market'] for t in result['targets'] if t.get('source_reason')=='HTTP_429'}
@@ -503,7 +509,9 @@ def recover_live_gaps(rows,a,root,*,budget=4,extended=False,local_manual=False,k
             for field in ('target_groups','eligible_groups','next_retry_epoch'):summary['monthly_'+field]=monthly.get(field,0)
             for item in monthly['reviews']:
                 k=(item['market'],item['day'],item['code'])
-                review.setdefault(k,dict(market=k[0],day=k[1],code=k[2])).update(item)
+                v=review.setdefault(k,dict(market=k[0],day=k[1],code=k[2]))
+                for name in ('monthly_activity','monthly_report_sha256'):v.pop(name,None)
+                v.update(item)
         except Exception as exc:
             summary['monthly_error']=type(exc).__name__
         try:

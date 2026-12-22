@@ -361,7 +361,14 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
             for item in diag['missing']:
                 k=(item['market'],item['day'],item['code'])
                 scope=scope_review(k[0],k[2],k[1],a)
-                v={**prior.get(k,{}),**reviews.get(k,{})}
+                v=dict(prior.get(k,{}));incoming=reviews.get(k,{})
+                for prefix in ('daily','monthly'):
+                    if prefix+'_status' in incoming:
+                        for name in (prefix+'_activity',prefix+'_report_sha256'):v.pop(name,None)
+                v.update(incoming)
+                if v:
+                    from godpick_h260_r19_evidence import source_state
+                    v['h260r19_source_state']=source_state(v,a.cal.now)
                 if 'esb_status' in reviews.get(k,{}) and v.get('esb_status')!='ESB_LAST_TRADE_VERIFIED_SEPARATE_SCOPE':
                     for name in ('esb_last','esb_high','esb_low','esb_volume','esb_receipts'):v.pop(name,None)
                 if 'esb_status' in reviews.get(k,{}) and v.get('esb_status')!='ESB_AVERAGE_VERIFIED_SEPARATE_SCOPE':
@@ -370,7 +377,12 @@ def plan(rows,a,kind,limit,cfg,fetch=None,*,fallback_fetch=None):
                 else:
                     for key in ('scope_status','scope_source','successor','target_market'):v.pop(key,None)
                 if v:available.append(v)
-            if available:diag['source_review']=available
+            if available:
+                diag['source_review']=available
+                if all(x.get('h260r19_source_state')=='DUAL_REPORT_ZERO_ACTIVITY_NO_PRICE' for x in available) and len(available)==len(diag['missing']):
+                    stats['R19_DUAL_ZERO_NO_PRICE']+=1
+                elif any(x.get('h260r19_source_state')=='MONTHLY_ZERO_DAILY_UNPROVEN' for x in available):
+                    stats['R19_ZERO_ACTIVITY_REVIEW']+=1
             if any(x.get('scope_status') for x in available):stats['MARKET_SCOPE_REVIEW']+=1
     # Distinguish the full unresolved record population from network targets.
     for _,diag in diags.values():

@@ -206,10 +206,41 @@ def check_h206(root, *, require_snapshot=False):
     return market.get('status')=='SEALED_RESEARCH_ONLY' and market.get('snapshot_day')==pair['latest'],result
 
 
+def check_h206_publication(root, health, *, now=None):
+    """Publish same-session diagnostics, not authorization or readiness.
+    Require a verified paired archive, exact persisted snapshot and sane coverage.
+    A partial snapshot remains partial and the post-publication gate still fails.
+    """
+    from godpick_h206_market_gap import load
+    now=now or datetime.now(TZ)
+    pair=archive_status(root,now); b=load(root,now); day=pair.get('latest')
+    ok=bool(pair.get('paired_ready') is True and day and b and b.get('day')==day
+        and b.get('expected_day')==day and b.get('asof')==health.get('asof')
+        and health.get('day')==day and health.get('status')==b.get('status')
+        and b.get('status') in ('MARKET_READY','PARTIAL_OR_STALE')
+        and b.get('trade_authority_changed') is False and not b.get('errors')
+        and health.get('coverage')==b.get('coverage'))
+    cov=b.get('coverage') or {}
+    ok=ok and set(cov)=={'TWSE','TPEX'}
+    for v in cov.values():
+        if not isinstance(v,dict):return False,{'publication_allowed':False}
+        n,k=v.get('主檔一般股'),v.get('雙日有價')
+        x=v.get('雙日覆蓋率%')
+        ok=ok and type(n) is int and type(k) is int and 0<=k<=n<=100000 and n>0 and type(x) in (int,float) and abs(x-round(100*k/n,2))<0.005
+    if b.get('status')=='MARKET_READY':
+        ok=ok and all(v['雙日有價']*100>=v['主檔一般股']*95 for v in cov.values()) if ok else False
+    return bool(ok),{'version':'H260-R19','publication_allowed':bool(ok),'research_ready':bool(ok and b.get('status')=='MARKET_READY'),'day':day,'status':b.get('status')}
+
+
 if __name__=='__main__':
     import argparse,json
-    ap=argparse.ArgumentParser();ap.add_argument('--root',type=Path,default=Path(__file__).resolve().parent);ap.add_argument('--snapshot',action='store_true');ap.add_argument('--health',type=Path)
-    args=ap.parse_args();ok,report=check_h206(args.root,require_snapshot=args.snapshot)
+    ap=argparse.ArgumentParser();ap.add_argument('--root',type=Path,default=Path(__file__).resolve().parent);ap.add_argument('--snapshot',action='store_true');ap.add_argument('--health',type=Path);ap.add_argument('--publication',action='store_true')
+    args=ap.parse_args()
+    if args.publication:
+        try:ok,report=check_h206_publication(args.root,json.loads(args.health.read_text(encoding='utf-8')))
+        except Exception:ok,report=False,{'publication_allowed':False}
+        print(json.dumps(report,ensure_ascii=False));raise SystemExit(0 if ok else 2)
+    ok,report=check_h206(args.root,require_snapshot=args.snapshot)
     if args.health:
         from godpick_h206_market_gap import load
         try:

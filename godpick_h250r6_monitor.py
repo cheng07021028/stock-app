@@ -233,6 +233,7 @@ def safe_tracking_message(job,message):
     day=re.search(r'官方至 (\d{4}-\d{2}-\d{2})',text)
     if day:result.append('官方至 '+day.group(1))
     labels['ADJUSTED_EVENT_SCALE_VERIFIED']='事件支持還原已核實'
+    labels.update({'R19_DUAL_ZERO_NO_PRICE':'雙官方報表零活動（無有效價格）','R19_ZERO_ACTIVITY_REVIEW':'月報零成交／日報待核'})
     for k,label in labels.items():
         m=re.search(r'(?<![A-Z_])'+k+r' (\d{1,7})(?!\d)',text)
         if m:result.append(label+' '+m.group(1))

@@ -31,7 +31,7 @@ def receipt_text(r):
 def quote_issue_text(summary):
     """Public code/date and fixed reason only; never raw provider messages."""
     s=summary if isinstance(summary,dict) else {}
-    allowed={'NO_VALID_PRICE','DATE_UNVERIFIED','FUTURE_QUOTE','STALE_DATE','STALE_TIME','WAIT_NEW_TRADE','UNKNOWN'}
+    allowed={'NO_VALID_PRICE','DATE_UNVERIFIED','FUTURE_QUOTE','STALE_DATE','STALE_TIME','OFFICIAL_CLOSE_MISSING','WAIT_NEW_TRADE','UNKNOWN'}
     items=[]
     for row in (s.get('issue_samples') or [])[:12]:
         if not isinstance(row,dict):continue
