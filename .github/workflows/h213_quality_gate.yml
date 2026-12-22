@@ -2,11 +2,12 @@ name: H213 daily research quality and bounded recovery
 on:
   workflow_dispatch:
   schedule:
-    # Taipei 21:55 / 22:40 / 23:15 / 08:20. Morning is report-only.
+    # Taipei 21:55 / 22:40 / 23:15 / 08:20 / 13:20. Daytime may only repair a verified previous session H206 pair.
     - cron: '55 13 * * *'
     - cron: '40 14 * * *'
     - cron: '15 15 * * *'
     - cron: '20 0 * * *'
+    - cron: '20 5 * * *'
 permissions:
   contents: read
   actions: write
