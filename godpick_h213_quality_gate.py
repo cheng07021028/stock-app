@@ -220,11 +220,20 @@ def h206_recovery_route(candidate, published, target):
 
 
 def recovery_plan(now,day,checks):
-    """Only on the same evening; dispatch the earliest unresolved prerequisite.
+    """Evening prerequisites or daytime repair of a verified prior session.
     No request after midnight, no guessed holiday, no authority mutation.
     """
     now=perf.stamp(now)
-    if now.time()<time(18,15) or now.time()>=time(23,35) or now.weekday()>=5:return []
+    if now.weekday()>=5:return []
+    if time(8)<=now.time()<time(18,15):
+        proof=checks.get('h260r18_prior_pair') or {}
+        if (checks.get('archive_ok') and checks.get('calendar') and checks.get('both_quotes')
+                and proof.get('version')=='H260-R18' and proof.get('verified') is True
+                and proof.get('day')==day and day<now.date().isoformat()
+                and proof.get('route')==checks.get('H206_recovery') and proof.get('route') in ('H190','H206')):
+            return [proof['route']]
+        return []
+    if now.time()<time(18,15) or now.time()>=time(23,35):return []
     if not checks.get('archive_ok'):return [] # corruption requires manual audit
     if day!=now.date().isoformat() or not checks.get('calendar') or not checks.get('both_quotes'):return ['H190']
     # H194 and H195 can proceed independently after official quotes; H209 follows H194.
@@ -276,7 +285,18 @@ def quality(root=ROOT,now=None,*,technical=None,market_report=None,recovery_repo
     hist,errs=read_history(root,[target] if target else [],now);checks['H211']=bool(hist.get(target));errors+=errs
     # Independently inspect the published H206 artifact, not just H190 day availability.
     h206=h206_recovery_route(b,load(root,now),target)
+    from godpick_h259r16_gap_triage import audit as gap_audit
+    h206['gap_audit']=gap_audit(root,b,now) if b.get('day')==target else {'rows':[],'classification':{},'status':'PAIR_DATE_MISMATCH'}
     checks['H206_recovery']=h206['route']
+    from godpick_h258_calendar import latest_quote_status
+    prior_pair={}
+    if time(8)<=now.time()<time(18,15) and day and day==target and day<today and h206['route'] in ('H190','H206'):
+        try:
+            pair=latest_quote_status(root/'data/h190',now)
+            if pair.get('paired_ready') is True and pair.get('latest')==day and not b.get('errors'):
+                prior_pair={'version':'H260-R18','day':day,'verified':True,'route':h206['route']}
+        except (OSError,ValueError,TypeError,KeyError):pass
+    checks['h260r18_prior_pair']=prior_pair
     coverage=h['gap']['coverage'];complete=all(coverage.get(x,{}).get('ratio',0)>=.95 for x in URLS)
     leader=[]
     for x in URLS:
@@ -291,7 +311,7 @@ def quality(root=ROOT,now=None,*,technical=None,market_report=None,recovery_repo
     try:
         mh=ar._read(root/REL/'monthly_health.json');mh=mh if mh['version']==VERSION and perf.stamp(mh['asof'])<=now else {}
     except (OSError,ValueError,KeyError,TypeError):mh={}
-    return {'version':VERSION,'asof':now.isoformat(),'session':target,'leader_session':day,'status':status,'checks':[{'環節':k,'狀態':'PASS' if v else 'PENDING'} for k,v in gates],'passed':sum(bool(v) for _,v in gates),'total':len(gates),'coverage':coverage,'counts':h['counts'],'capture':h['capture'],'recall':leader,'monthly':mh.get('tried',[]),'monthly_detail':[r for v in mh.get('attempts',{}).values() if perf.stamp(v['at'])<=now for r in v.get('detail',[])],'jumps':jump_audit(root,now,h['gap']),'repair_plan':plan,'h260r17_h206':h206,'errors':errors+m.errors,'trade_authority_changed':False}
+    return {'version':VERSION,'asof':now.isoformat(),'session':target,'leader_session':day,'status':status,'checks':[{'環節':k,'狀態':'PASS' if v else 'PENDING'} for k,v in gates],'passed':sum(bool(v) for _,v in gates),'total':len(gates),'coverage':coverage,'counts':h['counts'],'capture':h['capture'],'recall':leader,'monthly':mh.get('tried',[]),'monthly_detail':[r for v in mh.get('attempts',{}).values() if perf.stamp(v['at'])<=now for r in v.get('detail',[])],'jumps':jump_audit(root,now,h['gap']),'repair_plan':plan,'h260r17_h206':h206,'h260r18_prior_pair':prior_pair,'errors':errors+m.errors,'trade_authority_changed':False}
 
 
 def excel(r):

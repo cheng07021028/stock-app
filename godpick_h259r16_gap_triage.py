@@ -34,6 +34,8 @@ def pair_targets(snapshot):
 def audit(root,snapshot,now):
     import godpick_h190_market_archive as ar
     import godpick_h194_performance as perf
+    import godpick_h259r22_scope_governance as scope22
+    from collections import Counter
     from godpick_h214_universe import load_rosters
     from godpick_h212_data_recovery import VERSION as V212, REL as R212
     from godpick_h213_quality_gate import VERSION as V213, REL as R213
@@ -65,6 +67,13 @@ def audit(root,snapshot,now):
             def observed(x):
                 try:return d<=perf.stamp(x['at']).date().isoformat() and perf.stamp(x['at'])<=now
                 except (KeyError,ValueError,TypeError):return False
-            evidence=next((x.get('補證狀態') for x in b.get('detail',[]) if x.get('市場')==m and x.get('股票代號')==c and x.get('交易日')==d),None) if observed(b) else None
-            out['rows'].append({'市場':m,'股票代號':c,'缺價日':d,'尚缺日數':len(dates),'名冊狀態':roster_state,'名冊上市日':listing,'H212狀態':a.get('status','NO_ATTEMPT') if observed(a) else 'NO_CURRENT_ATTEMPT','H212時間':a.get('at') if observed(a) else None,'H213狀態':evidence or (('ERROR' if b.get('status')=='ERROR' else 'NO_DATE_EVIDENCE') if observed(b) else 'NO_CURRENT_ATTEMPT'),'H213時間':b.get('at') if observed(b) else None,'H213錯誤':b.get('reason') if observed(b) else None})
+            monthly_entry=scope22.monthly_evidence(':'.join((m,c,d[:7])),b,now).get(d,{})
+            monthly_detail=monthly_entry.get('detail',{})
+            evidence=monthly_detail.get('補證狀態')
+            daily_audit=a.get('daily_gap_audit')
+            matched=[x for x in daily_audit.get('rows',[]) if isinstance(x,dict) and x.get('code')==c] if scope22.valid_daily(m+':'+d,daily_audit,now) else []
+            daily_detail=matched[0] if len(matched)==1 else {}
+            classification=scope22.classify(daily_detail,monthly_detail)
+            out['rows'].append({'市場':m,'股票代號':c,'缺價日':d,'尚缺日數':len(dates),'名冊狀態':roster_state,'名冊上市日':listing,'H212狀態':a.get('status','NO_ATTEMPT') if observed(a) else 'NO_CURRENT_ATTEMPT','H212時間':a.get('at') if observed(a) else None,'H213狀態':evidence or (('ERROR' if b.get('status')=='ERROR' else 'NO_DATE_EVIDENCE') if observed(b) else 'NO_CURRENT_ATTEMPT'),'H213時間':b.get('at') if observed(b) else None,'H213錯誤':b.get('reason') if observed(b) else None, '同日官方日報狀態':daily_detail.get('status','NO_DATED_DAILY_AUDIT'), '跨來源缺口分類':classification, '月報原觀測時間':monthly_entry.get('at')})
+    out['classification']={m:dict(Counter(x['跨來源缺口分類'] for x in out['rows'] if x['市場']==m)) for m in out['markets']}
     return out

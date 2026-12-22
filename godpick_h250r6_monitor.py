@@ -204,6 +204,8 @@ def safe_tracking_message(job,message):
         if r14:result+=(('｜' if result else '')+'H259R14｜前置 '+r14[1]+'／N日待補 '+r14[2]+'／H206 '+r14[3])
         h206=re.search(r'｜H260R17 H206 snapshot (?:\d{4}-\d{2}-\d{2}|UNKNOWN) expected (?:\d{4}-\d{2}-\d{2}|UNKNOWN) TWSE (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN) TPEX (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN)(?=｜|$)',text)
         if h206:result+=h206.group(0)
+        health=re.search(r'｜H260R18 AI process (?:VERIFIED|UNPROVEN) H206 (?:VERIFIED|PENDING|UNPROVEN) research (?:AVAILABLE|NO_EVIDENCE|PENDING|UNPROVEN) model (?:WAIT|SAMPLES_AVAILABLE|UNPROVEN) recheck [01](?=｜|$)',text)
+        if health:result+=health.group(0)
         r29=re.search(r'｜H259R29 RESULT (SUCCESS|WARNING|FAILED|BLOCKED)／RESEARCH (AVAILABLE|NO_EVIDENCE)／T1 (\d{1,8})／T3 (\d{1,8})／T5 (\d{1,8})／T10 (\d{1,8})／T20 (\d{1,8})／H103 (\d{1,8})／SHADOW (WAIT_TRAINING_EVIDENCE|WAIT_WALK_FORWARD_EVIDENCE|SHADOW_BEATS_BASELINE|SHADOW_NOT_BETTER)／FORMAL (WAIT|SAMPLES_AVAILABLE)(?=｜|$)',text)
         if r29:
             result+=('｜' if result else '')+'R29｜執行 '+r29[1]+'／研究 '+r29[2]+'／T+1 '+r29[3]+'／T+3 '+r29[4]+'／T+5 '+r29[5]+'／T+10 '+r29[6]+'／T+20 '+r29[7]+'／H103 '+r29[8]+'／影子 '+r29[9]+'／正式模型 '+('等待樣本' if r29[10]=='WAIT' else '有樣本')

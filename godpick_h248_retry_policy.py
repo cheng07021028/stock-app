@@ -22,6 +22,7 @@ LABELS = {
     'PERMISSION': ('權限或憑證異常','修復授權後人工確認'),
     'CODE_ENV': ('程式或相依套件異常','修正程式／執行環境'),
     'EVIDENCE_PENDING': ('官方資料／原始證據未齊','等待官方或補證流程，不重算'),
+    'WAIT_H206_READY': ('H206證據待補；學習程序已驗收','僅在新版同交易日證據核實後限次重驗AI'),
     'WAIT_DEPENDENCY': ('前置工作未通過','前置條件改變後再判定'),
     'DURABILITY_ONLY': ('封存或遠端保存未確認','使用17永久化／H246核對；勿重跑選股'),
     'CONTINUATION': ('工作明示尚有待續資料','限次續跑原工作'),
@@ -129,6 +130,9 @@ def classify(job, result, *, status=None):
             if _any(msg, ('http_401','http_403')): return _out('PERMISSION')
             return _out('UNKNOWN')
         return _out('UNKNOWN')
+    if job=='feedback_learning' and status=='WARNING':
+        from godpick_h260_r18_evidence import learning_wait_receipt
+        if learning_wait_receipt(r):return _out('WAIT_H206_READY')
     if job=='record_latest_price':
         from godpick_h260_r9_quote_receipt import retry_class
         code=retry_class(d.get('h260r9_quote_persistence'))
@@ -200,7 +204,9 @@ def decision(job, row, slot, now, *, dependency_ready=False):
     if attempts>=MAX_ATTEMPTS:return {**out,'reason':'RETRY_LIMIT'}
     if code=='WAIT_DEPENDENCY':
         return {**out,'allow':bool(dependency_ready),'retry':bool(dependency_ready),'reason':'DEPENDENCY_READY' if dependency_ready else code}
-    if code not in ('CONTINUATION','TRANSIENT'):return out
+    if code=='WAIT_H206_READY':
+        if job!='feedback_learning' or not dependency_ready:return out
+    elif code not in ('CONTINUATION','TRANSIENT'):return out
     at=_clock(rec.get('at'))
     if at is None or now.tzinfo is None or at>now:return {**out,'reason':'RETRY_CLOCK_UNVERIFIED'}
     next_at=at+timedelta(minutes=COOLDOWN_MINUTES)
@@ -220,6 +226,11 @@ def record_result(job, js, result, row, slot, *, force=False, simulate=False):
     count=prior['attempts'] if prior else 0
     actual=0 if row['status']=='BLOCKED' else max(1,int(result.get('attempt') or 1))
     js['h248_scheduled']={'slot':diag['slot'],'code':diag['code'],'attempts':count+actual,'at':diag['at'],'batch_id':diag['batch_id']}
+    if job=='feedback_learning':
+        from godpick_h260_r18_evidence import learning_wait_receipt
+        js.pop('h260r18_learning_wait',None)
+        if diag['code']=='WAIT_H206_READY':
+            js['h260r18_learning_wait']={**learning_wait_receipt(result),'slot':diag['slot'],'batch_id':diag['batch_id']}
 
 
 def immediate_retry_allowed(job,result):

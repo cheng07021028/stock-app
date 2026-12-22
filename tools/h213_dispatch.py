@@ -17,7 +17,13 @@ def due(runs,now):
 
 def dispatch(report,now,*,invoke=subprocess.run):
     now=stamp(now);obs=stamp(report['asof'])
-    if report.get('version')!=VERSION or report.get('trade_authority_changed') is not False or obs>now or now-obs>timedelta(minutes=10) or obs.date()!=now.date() or now.weekday()>=5 or not time(18,15)<=now.time()<time(23,35):return [{'status':'REPORT_STALE_OR_OUTSIDE_WINDOW'}]
+    if report.get('version')!=VERSION or report.get('trade_authority_changed') is not False or obs>now or now-obs>timedelta(minutes=10) or obs.date()!=now.date() or now.weekday()>=5:return [{'status':'REPORT_STALE_OR_OUTSIDE_WINDOW'}]
+    if not time(18,15)<=now.time()<time(23,35):
+        proof=report.get('h260r18_prior_pair') or {};r=proof.get('route')
+        if not (time(8)<=now.time()<time(18,15) and proof.get('version')=='H260-R18' and proof.get('verified') is True
+                and isinstance(proof.get('day'),str) and proof['day']==report.get('session')==report.get('leader_session')
+                and proof['day']<now.date().isoformat() and r in ('H190','H206') and report.get('repair_plan')==[r]):
+            return [{'status':'REPORT_STALE_OR_OUTSIDE_WINDOW'}]
     if report.get('errors'):return [{'status':'ERROR_REQUIRES_REVIEW'}]
     out=[]
     for name in dict.fromkeys(report['repair_plan']):

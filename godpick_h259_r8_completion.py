@@ -127,7 +127,15 @@ def add_advisory(result, message):
                            independent_advisory({'record_latest_price':'WARNING','feedback_learning':'WARNING'}))
     independent = bool(isolated and r.get('warning') is False and sealed_decision(d)
                        and mapping(d.get('h138_auto_seal')).get('trading_authority') is False)
-    if independent:
+    from godpick_h260_r5_completion import research_wait
+    independent_research = bool((isolated or message == SAMPLE_ADVISORY)
+                                and r.get('warning') is False
+                                and d.get('h260r5_formal_seal_status') == 'NOT_DUE'
+                                and research_wait(d))
+    if independent_research:
+        d['h260r18_independent_research'] = True
+        message += '（07研究已完成；正式封存未到期；其他工作仍保留原狀態；非交易授權）'
+    elif independent:
         d['h260r15_independent_seal'] = True
         message += '（07研究封存已核實；其他工作仍WARNING；非交易授權）'
     elif not sample_only: r['warning']=True
@@ -327,4 +335,5 @@ def apply_research_completion(result):
         r['message'] = str(r.get('message',''))+'｜H259R29 RESULT '+task_state+'／RESEARCH PENDING'
         issues=[x for x in tracks['issues'] if re.fullmatch(r'(?:RESEARCH_RECEIPT_UNVERIFIED|SAMPLE_ACCOUNTING_MISMATCH|INVALID_OR_DUPLICATE_AUTHORITY_ROWS|RAW_HORIZON_RECEIPT_INVALID_(?:1|3|5|10|20)|RAW_RETURN_CONFLICT_(?:1|3|5|10|20)|H103_RECEIPT_INVALID|H103_RETURN_CONFLICT|SHADOW_RECEIPT_INVALID|SHADOW_EVIDENCE_CONFLICT|SHADOW_MATURITY_MISMATCH)',x)]
         r['message']+='｜H260R16 R29_ISSUES '+(','.join(issues) or 'UNKNOWN')
-    return r
+    from godpick_h260_r18_evidence import annotate_learning
+    return annotate_learning(r)

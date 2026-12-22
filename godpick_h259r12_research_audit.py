@@ -131,7 +131,14 @@ def market_review(root, *, now=None, latest=None):
         v=coverage.get(m);x=v.get('雙日覆蓋率%') if isinstance(v,dict) else None
         if not isinstance(x,(int,float)) or isinstance(x,bool) or not isfinite(x) or not 0<=x<=100:
             reasons.append(m+'_COVERAGE_UNKNOWN')
-        elif x<95:reasons.append(m+'_COVERAGE_BELOW_95')
+        else:
+            n,k=v.get('主檔一般股'),v.get('雙日有價')
+            if type(n) is not int or type(k) is not int or not 0<=k<=n<=100000 or not n:
+                reasons.append(m+'_COVERAGE_COUNT_UNVERIFIED')
+            elif k*100<n*95 or x<95:
+                reasons.append(m+'_COVERAGE_BELOW_95')
+            elif abs(x-round(100*k/n,2))>0.005:
+                reasons.append(m+'_COVERAGE_COUNT_MISMATCH')
     if not latest or not b or b.get('day')!=latest or b.get('status')!='MARKET_READY' or out['errors']:
         return {**out,'status':'STALE_OR_PENDING'}
     if reasons:return {**out,'status':'COVERAGE_PENDING'}

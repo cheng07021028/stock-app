@@ -473,6 +473,9 @@ def journal_path(job,slot,force,identity):
     return (f'{ROOT}/manual/{identity.split(".")[0]}/{job}.json' if force else f'{ROOT}/slots/{slot.strftime("%Y%m%d")}/{job}_{slot.strftime("%H%M")}.json')
 
 def journal_begin(store,path,identity,prior,*,force=False):
+    if isinstance(prior,dict) and prior.get('code')=='WAIT_H206_READY':
+        if force or prior.get('h260r18_ready') is not True or not re.search(r'/slots/\d{8}/feedback_learning_\d{4}\.json$',path):
+            raise GuardError('H249 H206 recheck scope not verified')
     def update(d):
         if d is None:d={'version':VERSION,'attempts':[]}
         if d.get('version')!=VERSION or not isinstance(d.get('attempts'),list):raise GuardError('H249 invalid journal')
@@ -481,7 +484,7 @@ def journal_begin(store,path,identity,prior,*,force=False):
             last=rows[-1]
             if force or last.get('state')!='RETURNED':raise GuardError('H249 prior invocation uncertain or manual rerun; review')
             if last.get('status')=='SUCCESS':raise GuardError('H249 prior success already recorded; no repeat')
-            if not isinstance(prior,dict) or prior.get('batch_id')!=last.get('owner') or prior.get('attempts')!=len(rows)+int(d.get('legacy_attempts',0)) or prior.get('code') not in ('TRANSIENT','CONTINUATION'):raise GuardError('H249 scheduler checkpoint mismatch; review')
+            if not isinstance(prior,dict) or prior.get('batch_id')!=last.get('owner') or prior.get('attempts')!=len(rows)+int(d.get('legacy_attempts',0)) or (prior.get('code') not in ('TRANSIENT','CONTINUATION') and not (prior.get('code')=='WAIT_H206_READY' and prior.get('h260r18_ready') is True and last.get('status')=='WARNING' and re.search(r'/slots/\d{8}/feedback_learning_\d{4}\.json$',path))):raise GuardError('H249 scheduler checkpoint mismatch; review')
             if len(rows)+int(d.get('legacy_attempts',0))>=3:raise GuardError('H249 durable slot attempt limit')
             at=parsed(last.get('finished_at'))
             if not at or clock()-at<timedelta(minutes=20):raise GuardError('H249 durable cooldown')
@@ -531,7 +534,13 @@ def guarded_execute(job,slot,force,identity,status,invoke):
     try:
         store=Store.worker();path=journal_path(job,slot,force,identity)
         from godpick_h248_retry_policy import slot_record
-        prior=slot_record((status.get('jobs') or {}).get(job) or {},slot) if not force else None
+        job_state=(status.get('jobs') or {}).get(job) or {}
+        prior=slot_record(job_state,slot) if not force else None
+        if prior and prior.get('code')=='WAIT_H206_READY':
+            from godpick_h260_r18_evidence import ready_for_recheck
+            if job!='feedback_learning' or not ready_for_recheck(Path(__file__).resolve().parent,job_state,slot,clock()):
+                raise GuardError('H249 H206 evidence not ready; learning not invoked')
+            prior={**prior,'h260r18_ready':True}
         journal_begin(store,path,identity,prior,force=force)
         if rid:note_job(store,rid,identity,job,'STARTED')
     except GuardError as exc:return {'ok':False,'blocked':True,'message':'H249 永久認領未通過；未執行工作：'+str(exc)}

@@ -43,7 +43,7 @@ def test_cohorts_equal_dates_and_conflicts():
 @pytest.mark.parametrize('latest,day,cover,expected',[('2026-12-14','2026-12-11',100,'STALE_OR_PENDING'),('2026-12-14','2026-12-14',94,'COVERAGE_PENDING'),('2026-12-14','2026-12-14',100,'SEALED_RESEARCH_ONLY'),(None,'2026-12-14',100,'STALE_OR_PENDING')])
 def test_market_review(latest,day,cover,expected,tmp_path,monkeypatch):
     import godpick_h206_market_gap as h
-    monkeypatch.setattr(h,'load',lambda *a:{'status':'MARKET_READY','day':day,'coverage':{m:{'雙日覆蓋率%':cover} for m in ('TWSE','TPEX')},'prior_research':{},'h251_summary':{'status':'BASELINE_ONLY'}})
+    monkeypatch.setattr(h,'load',lambda *a:{'status':'MARKET_READY','day':day,'coverage':{m:{'雙日覆蓋率%':cover,'主檔一般股':100,'雙日有價':cover} for m in ('TWSE','TPEX')},'prior_research':{},'h251_summary':{'status':'BASELINE_ONLY'}})
     assert market_review(tmp_path,now=NOW,latest=latest)['status']==expected
 
 def test_current_action_no_model_writes(monkeypatch):

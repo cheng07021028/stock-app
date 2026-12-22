@@ -296,6 +296,8 @@ def execute(store,rid,identity,cfg,plan,handlers,*,emit=None,full_scope=False):
         scope=detail.get('h260r5_formal_seal_status') if job==REC else None
         if scope in ('NOT_DUE','CONFIRMED','UNCONFIRMED'):
             safe=('H260R5 FORMAL_SEAL_'+scope+'｜'+safe)[:500]
+        if job==REC and detail.get('h260r18_independent_research') is True:
+            safe=('H260R18 INDEPENDENT_RESEARCH｜'+safe)[:500]
         if job==REC and detail.get('h260r15_independent_seal') is True:
             safe=('H260R15 INDEPENDENT_SEAL｜'+safe)[:500]
         if job=='record_latest_price' and isinstance(detail.get('h260r9_quote_persistence'),dict):

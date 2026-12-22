@@ -430,7 +430,9 @@ def _already_done(status:dict[str,Any],run_key:str)->bool:
     job, _, slot = run_key.partition("|")
     row = (status.get("jobs") or {}).get(job) or {}
     if isinstance(row, dict) and _h243_same_due_warning(row, slot) and _h243_retry_warning(job, row):
-        return False
+        # Evidence retries bind to the exact slot, never reopen older slots.
+        if job!='feedback_learning' or (row.get('h248_scheduled') or {}).get('code')!='WAIT_H206_READY' or row.get('last_slot')==slot:
+            return False
     return run_key in set(status.get("completed_run_keys",[]) or [])
 
 
@@ -446,6 +448,9 @@ def _h248_plan(status, job, slot, now, cfg=None):
         ready, _ = _dependency_check(jc, status, now)
         if ready:
             ready, _ = _recommendation_final_gate(cfg, status, now, job, recommendation_slot=slot)
+    if job=='feedback_learning' and prior and prior.get('code')=='WAIT_H206_READY':
+        from godpick_h260_r18_evidence import ready_for_recheck
+        ready=ready_for_recheck(BASE_DIR,row,slot,now)
     plan=decision(job, row, slot, now, dependency_ready=ready)
     # H243 migration: an older completed key may have been reopened by a
     # later same-day legacy warning. Respect its original cooldown, without
@@ -1249,6 +1254,8 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                 js.update({"label":JOB_LABELS.get(job,job),"last_status":row["status"],"last_run_at":row["finished_at"],"last_message":row["message"],"last_duration_seconds":row.get("duration_seconds"),"last_slot":row["slot"]})
                 completed=list(status.get("completed_run_keys",[]) or [])
                 js["retry_pending"] = bool(row["status"] == "WARNING" and (job in H155_REQUIRED_REFRESH_JOBS or result.get("retry_pending") is True))
+                if job=='feedback_learning':
+                    js['retry_pending']=bool(js['retry_pending'] and (js.get('h248_diagnostic') or {}).get('code')=='WAIT_H206_READY')
                 if row["status"] in {"SUCCESS","WARNING"}:
                     if row["status"]=="SUCCESS":
                         js["last_success_at"]=row["finished_at"]
@@ -1257,6 +1264,11 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
                     if js["retry_pending"]:
                         overall=False
                         completed=[x for x in completed if x != key]
+                        # The H206 warning is an attempted, independently verified
+                        # non-core job; keep its historical completion key for the
+                        # advisory gate. _already_done still reopens its exact slot.
+                        if job=='feedback_learning' and (js.get('h248_scheduled') or {}).get('code')=='WAIT_H206_READY':
+                            completed.append(key)
                     else:
                         js["last_completed_at"]=row["finished_at"]
                         if key not in completed: completed.append(key)
@@ -1513,7 +1525,7 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
         from godpick_h248_retry_policy import display
         _h248_due=bool(cfg.get("enabled") and jc.get("enabled") and trading_day_today and latest_past and not _already_done(status,_run_key(job,latest_past)) and (catch_up or now<=latest_past+timedelta(minutes=grace)))
         _h248_plan_row=_h248_plan(status,job,latest_past,now,cfg) if latest_past else {}
-        _h248_cols=display(job,js,latest_past,now,dependency_ready=_h248_plan_row.get("reason")=="DEPENDENCY_READY",due=_h248_due)
+        _h248_cols=display(job,js,latest_past,now,dependency_ready=_h248_plan_row.get("reason") in ("DEPENDENCY_READY","RETRY_READY","COOLDOWN"),due=_h248_due)
         if _h248_due and not _h248_plan_row.get("allow") and not (live_active and job in active_planned):
             due_state="H248｜"+_h248_cols["H248補跑資格"]
         rows.append({
