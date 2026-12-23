@@ -226,17 +226,28 @@ def repair(root=ROOT,now=None,*,budget=8,http=None,pause=1.2,timeout=12):
         if pair.get('paired_ready') is True:
             market=market_build(root,now)
             if market.get('day')==pair.get('latest') and market.get('previous_day'):
+                from godpick_h259r16_gap_triage import pair_targets
+                targets=pair_targets(market)
+                by_pair=defaultdict(set)
+                for (m,c,_),v in targets.items():
+                    for day in v['days']:by_pair[m,day].add(c)
+                # Historical diagnostic-only inputs predate integer counts.
+                # Never use the legacy percentage if either count is present.
                 for m,v in market.get('coverage',{}).items():
-                    if m not in ar.URLS or v.get('雙日覆蓋率%') is None or v['雙日覆蓋率%']>=95:continue
-                    missing=v.get('缺價代號',{})
+                    if m not in ar.URLS or not isinstance(v,dict) or any(k in v for k in ('主檔一般股','雙日有價')):continue
+                    ratio=v.get('雙日覆蓋率%')
+                    if type(ratio) not in (int,float) or not 0<=ratio<95:continue
                     for day,key in ((market['day'],'當日缺價'),(market['previous_day'],'前日缺價')):
-                        codes=missing.get(key,[])
-                        if codes:priority[(m,day)]={'市場':m,'交易日':day,'缺檔數':len(codes),'priority':'H206_LATEST_PAIR','缺價代號':sorted(set(codes))}
+                        codes=(v.get('缺價代號') or {}).get(key,[])
+                        by_pair[m,day].update(c for c in codes if isinstance(c,str) and len(c)==4 and c.isascii() and c.isdigit() and c[0]!='0')
+                for (m,day),codes in by_pair.items():
+                    if codes:priority[m,day]={'市場':m,'交易日':day,'缺檔數':len(codes),'priority':'H206_LATEST_PAIR','缺價代號':sorted(codes)}
     except Exception as exc:priority_error=type(exc).__name__
     queue={(x['市場'],x['交易日']):x for x in before['day_queue']}
     for key,row in priority.items():
         base=queue.get(key,{})
-        queue[key]={**base,**row,'缺價代號':sorted(set(base.get('缺價代號',[]))|set(row.get('缺價代號',[])))}
+        codes=sorted(set(base.get('缺價代號',[]))|set(row.get('缺價代號',[])))
+        queue[key]={**base,**row,'缺價代號':codes,'缺檔數':len(codes)}
     evidence=targeted_monthly_candidates(queue,monthly_state,now)
     cooldown_skips=[];history_skips=[];chain_skips=[];legacy_audit_due=[]
     for row in sorted(queue.values(),key=lambda x:((x['市場'],x['交易日']) not in priority,-len(evidence.get((x['市場'],x['交易日']),{})), -x.get('補一日可完成原價視窗',0),-x.get('尚缺兩日股票',0),-(x['缺檔數']-len(x.get('r27_other_market_review_codes',[]))),-x['缺檔數'],x['市場'],x['交易日'])):

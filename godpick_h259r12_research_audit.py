@@ -170,6 +170,7 @@ def market_review(root, *, now=None, latest=None, refresh_worker=False):
             n,k=v.get('主檔一般股'),v.get('雙日有價')
             if type(n) is not int or type(k) is not int or not 0<=k<=n<=100000 or not n:
                 reasons.append(m+'_COVERAGE_COUNT_UNVERIFIED')
+                if x<95:reasons.append(m+'_COVERAGE_BELOW_95')
             elif k*100<n*95 or x<95:
                 reasons.append(m+'_COVERAGE_BELOW_95')
             elif abs(x-round(100*k/n,2))>0.005:

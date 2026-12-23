@@ -237,8 +237,32 @@ def _parse_tpex_margin_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, A
     return out
 
 
+def _margin_date_bound_rows(rows, day, report_dates):
+    """A report title can bind undated rows; explicit row dates must agree.
+    Never overwrite a contradictory response date with the requested date.
+    """
+    from godpick_h190_market_archive import _day
+    if report_dates and report_dates != {day}:return {}
+    date_keys={'date','資料日期','日期','datadate','reportdate'}
+    normalized=[]
+    for row in rows:
+        if not isinstance(row,dict):return {}
+        # Ignore non-security totals; malformed securities still fail parser.
+        code=_safe_str(next((row[k] for k in row if re.sub(r'\s+','',str(k)).lower() in {'securitiescompanycode','股票代號','證券代號','代號','code'}),''))
+        if not re.fullmatch(r'\d{4,6}',code):continue
+        ds=[]; clean={}
+        for k,v in row.items():
+            if re.sub(r'\s+','',str(k)).lower() in date_keys:
+                try:ds.append(_day(v))
+                except (ValueError,TypeError):return {}
+            else:clean[k]=v
+        if (ds and set(ds)!={day}) or (not ds and report_dates!={day}):return {}
+        clean['Date']=day;normalized.append(clean)
+    return _parse_tpex_margin_rows(normalized)
+
+
 def _dated_tpex_report(payload, day):
-    """Accept only named report columns and response-side date, not requested date alone."""
+    """Accept only named report columns and response-side date."""
     from godpick_h190_market_archive import _date_evidence
     if not isinstance(payload,dict) or str(payload.get('stat','')).lower() not in ('','ok'): return {}
     candidates=[]
@@ -247,12 +271,49 @@ def _dated_tpex_report(payload, day):
         fields=table.get('fields') or table.get('headers') or []
         data=table.get('data') or table.get('aaData') or []
         if not fields or not data or len(set(map(str,fields)))!=len(fields): continue
-        if _date_evidence(payload,table)!={day}: continue
-        rows=[dict(zip(fields,v),Date=day) for v in data if isinstance(v,(list,tuple)) and len(v)==len(fields)]
-        out=_parse_tpex_margin_rows(rows)
-        if out: candidates.append(out)
+        try:dates=_date_evidence(payload,table)
+        except (ValueError,TypeError):continue
+        rows=[dict(zip(fields,v)) for v in data if isinstance(v,(list,tuple)) and len(v)==len(fields)]
+        out=_margin_date_bound_rows(rows,day,dates)
+        if out:candidates.append(out)
     if len(candidates)!=1:return {}
     return {k:dict(v,來源='TPEX_OFFICIAL_DATED_MARGIN_REPORT') for k,v in candidates[0].items()}
+
+
+def _dated_tpex_csv(content,day):
+    """Official CSV may carry the report date in a title rather than each row.
+    Only a named header, an explicitly dated report or dated rows can bind it.
+    Do not accept arbitrary footer dates, HTML error pages or a mixed-day report.
+    """
+    from godpick_h190_market_archive import _date_evidence
+    if not isinstance(content,bytes) or not content or len(content)>8_000_000:return {}
+    for encoding in ('utf-8-sig','cp950'):
+        try:text=content.decode(encoding);break
+        except UnicodeDecodeError:continue
+    else:return {}
+    try:
+        rows=list(csv.reader(StringIO(text),strict=True))
+        if len(rows)>20000:return {}
+        headers=[]
+        for i,row in enumerate(rows[:16]):
+            fields=[re.sub(r'\s+','',str(x)).lower() for x in row]
+            if any(x in fields for x in ('代號','股票代號','證券代號','securitiescompanycode','code')) and len(fields)>=5 and len(set(fields))==len(fields):headers.append(i)
+        if len(headers)!=1:return {}
+        i=headers[0];fields=rows[i];dates=set()
+        for row in rows[:i]:
+            line=' '.join(row).strip()
+            if '上櫃' in line and '融資融券餘額' in line or re.match(r'^資料日期\s*[:：]?',line):
+                dates.update(_date_evidence({'title':line},{}))
+                # Some CSV exports use a compact date in the labelled date cell.
+                if re.match(r'^資料日期',line):
+                    from godpick_h190_market_archive import _day
+                    for token in re.findall(r'(?<!\d)\d{7,8}(?!\d)',line):dates.add(_day(token))
+        # Only structurally valid security rows are accepted. Footer lines do
+        # not participate in date proof, and a conflicting row is never ignored.
+        values=[dict(zip(fields,row)) for row in rows[i+1:] if len(row)==len(fields)]
+        out=_margin_date_bound_rows(values,day,dates)
+        return {k:dict(v,來源='TPEX_OFFICIAL_DATED_MARGIN_CSV') for k,v in out.items()}
+    except (ValueError,TypeError,csv.Error):return {}
 
 
 def _tpex_day(rows):
@@ -261,64 +322,67 @@ def _tpex_day(rows):
 
 
 def fetch_tpex_margin(*, timeout: int = 12, expected_day: str | None = None) -> tuple[dict[str, dict[str, Any]], str]:
-    # Direct callers may inspect undated legacy rows; production refresh always
-    # demands a verified date matching the requested completed margin session.
+    # Keep all production date and coverage gates. At most five HTTP requests;
+    # a final recovery probe is allowed only after transport-only failures.
     headers={"User-Agent":"Mozilla/5.0","Accept":"application/json","Cache-Control":"no-cache"}
     if expected_day is not None:
         d=datetime.fromisoformat(expected_day)
         if d.date().isoformat()!=expected_day:raise ValueError('invalid expected margin date')
         roc=f'{d.year-1911}/{d.month:02d}/{d.day:02d}'
-    diagnostics=[]; out={}
+    diagnostics=[]; errors=[];best={};requests_made=0;rejected=False
+    transient={'Timeout','ConnectionError','HTTP_408','HTTP_500','HTTP_502','HTTP_503','HTTP_504'}
+    def error(label,exc):
+        nonlocal rejected
+        code=_official_read_error(exc);errors.append(code);diagnostics.append(label+' '+code)
+        if code in ('HTTP_401','HTTP_403','HTTP_429','TLS_ERROR'):rejected=True
+        return code
+    def choose(out):
+        nonlocal best
+        if _tpex_day(out)==expected_day and len(out)>len(best):best=out
+        return _tpex_day(out)==expected_day and len(out)>=30
+    def openapi():
+        nonlocal requests_made
+        requests_made+=1
+        r=requests.get(TPEX_MARGIN_URL,timeout=(5,timeout),headers=headers)
+        r.raise_for_status();rows=r.json()
+        if isinstance(rows,dict):rows=rows.get('data') or rows.get('aaData') or []
+        rows=rows if isinstance(rows,list) else []
+        return _margin_date_bound_rows(rows,expected_day,set()) if expected_day is not None else _parse_tpex_margin_rows(rows)
     for attempt in range(2):
         try:
-            r=requests.get(TPEX_MARGIN_URL,timeout=(5,timeout),headers=headers)
-            r.raise_for_status(); rows=r.json()
-            if isinstance(rows,dict): rows=rows.get('data') or rows.get('aaData') or []
-            out=_parse_tpex_margin_rows(rows if isinstance(rows,list) else [])
-            day=_tpex_day(out)
-            if expected_day is None or (day==expected_day and len(out)>=30):
+            out=openapi();day=_tpex_day(out)
+            if expected_day is None or choose(out):
                 return out,f"TPEx margin {len(out)}｜資料日 {day or '未核實'}"+('｜逾時後成功' if attempt else '')
-            diagnostics.append(f'OpenAPI {len(out)}檔／日期 {day or "未核實"}')
-            break
-        except requests.exceptions.Timeout as exc:
-            if attempt==0:continue
-            diagnostics.append('OpenAPI Timeout (2 bounded attempts)')
+            diagnostics.append(f'OpenAPI {len(out)}檔／日期 {day or "未核實"}');errors.append('EVIDENCE_PENDING');break
         except Exception as exc:
-            diagnostics.append('OpenAPI '+_official_read_error(exc))
-            status=getattr(getattr(exc,'response',None),'status_code',None)
-            if expected_day is None or status==429:return {},'TPEx margin failed: '+diagnostics[-1]
-            if attempt==0 and _official_read_error(exc) in ('ConnectionError','HTTP_408','HTTP_500','HTTP_502','HTTP_503','HTTP_504'):continue
+            code=error('OpenAPI',exc)
+            if rejected or (expected_day is None and code!='Timeout'):break
+            if attempt==0 and code in transient:continue
             break
-    if expected_day is None:return {},'TPEx margin failed: '+'；'.join(diagnostics)
-    # Same official exchange, explicit ROC date, no fabricated response date.
-    try:
-        resp=requests.get(TPEX_MARGIN_REPORT_URL,params={'l':'zh-tw','d':roc,'o':'json'},timeout=(5,timeout),headers=headers)
-        resp.raise_for_status(); fallback=_dated_tpex_report(resp.json(),expected_day)
-        if len(fallback)>=30:return fallback,f'H258R7 TPEx官方指定日備援 {len(fallback)}檔／{expected_day}'
-        diagnostics.append(f'指定日備援 {len(fallback)}檔，未通過日期／欄位／覆蓋核實')
-    except Exception as exc:
-        diagnostics.append('指定日備援 '+_official_read_error(exc))
-        if getattr(getattr(exc,'response',None),'status_code',None)==429:
-            return {},'H258R7 TPEx margin rate limited｜'+'；'.join(diagnostics)
-    # Government open-data CSV is a separate official representation. Date
-    # must be present on every accepted row; never infer it from the request.
-    try:
-        resp=requests.get(TPEX_MARGIN_REPORT_URL,params={'l':'zh-tw','d':roc,'o':'data'},timeout=(5,timeout),headers={'User-Agent':'Mozilla/5.0','Accept':'text/csv'})
-        resp.raise_for_status()
-        content=resp.content
-        if len(content)>8_000_000:raise ValueError('CSV too large')
-        for encoding in ('utf-8-sig','cp950'):
-            try: text=content.decode(encoding);break
-            except UnicodeDecodeError:continue
-        else:raise ValueError('CSV encoding')
-        reader=csv.DictReader(StringIO(text))
-        if not reader.fieldnames or len(set(reader.fieldnames))!=len(reader.fieldnames):raise ValueError('CSV headers')
-        fallback=_parse_tpex_margin_rows(list(reader))
-        if _tpex_day(fallback)==expected_day and len(fallback)>=30:
-            return {k:dict(v,來源='TPEX_OFFICIAL_DATED_MARGIN_CSV') for k,v in fallback.items()},f'H258R7 TPEx官方CSV備援 {len(fallback)}檔／{expected_day}'
-        diagnostics.append(f'CSV備援 {len(fallback)}檔／日期 {_tpex_day(fallback) or "未核實"}')
-    except Exception as exc:diagnostics.append('CSV備援 '+_official_read_error(exc))
-    if _tpex_day(out)==expected_day:return out,'H258R7 TPEx部分有效｜'+'；'.join(diagnostics)
+    if expected_day is None or rejected:return best,'TPEx margin failed: '+'；'.join(diagnostics)
+    for mode in ('json','data','csv'):
+        # When every previous request was a transport failure, the fifth request
+        # is better spent on a fresh OpenAPI probe than another representation
+        # on the same report URL. No extra probe on denied/rate-limited sources.
+        if requests_made>=5 or rejected:break
+        if mode=='csv' and errors and all(x in transient for x in errors):break
+        try:
+            requests_made+=1
+            resp=requests.get(TPEX_MARGIN_REPORT_URL,params={'l':'zh-tw','d':roc,'o':mode},timeout=(5,timeout),headers=headers if mode=='json' else {'User-Agent':'Mozilla/5.0','Accept':'text/csv'})
+            resp.raise_for_status()
+            out=_dated_tpex_report(resp.json(),expected_day) if mode=='json' else _dated_tpex_csv(resp.content,expected_day)
+            if choose(out):
+                label='指定日備援' if mode=='json' else 'CSV備援'
+                return out,f'H258R7 TPEx官方{label} {len(out)}檔／{expected_day}'
+            diagnostics.append(f'{mode} 備援 {len(out)}檔，未通過日期／欄位／覆蓋核實');errors.append('EVIDENCE_PENDING')
+        except Exception as exc:error(mode+'備援',exc)
+    if not rejected and requests_made<5 and errors and all(x in transient for x in errors):
+        try:
+            out=openapi()
+            if choose(out):return out,f'H260R21 TPEx官方限次恢復成功 {len(out)}檔／{expected_day}'
+            diagnostics.append(f'限次恢復 {len(out)}檔，未通過日期／覆蓋核實')
+        except Exception as exc:error('限次恢復',exc)
+    if best:return best,'H258R7 TPEx部分有效｜'+'；'.join(diagnostics)
     return {},'H258R7 TPEx margin failed｜'+'；'.join(diagnostics)
 
 

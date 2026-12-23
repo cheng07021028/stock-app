@@ -52,25 +52,27 @@ def _process_verified(result):
 
 def learning_wait_receipt(result):
     """Wait for verified dependencies only; never repeat an incomplete write.
-    R20 supports H206 plus a proven N-day evidence deficit. Both must pass a
-    fresh audit before the original slot may be retried.
+    R21 also handles N-day-only pending after H206 has recovered. Both must
+    pass a fresh audit before the original slot may be retried.
     """
     r=obj(result); d=obj(r.get('details')); a=obj(d.get('h259r14_dependencies')); m=obj(a.get('market_review')); arc=obj(a.get('archive'))
     if not (r.get('warning') is True and _process_verified(r) and a.get('status')=='PENDING'
             and obj(d.get('h259r29_learning_tracks')).get('status')=='AVAILABLE'
-            and a.get('market_ready') is False
             and a.get('trade_authority_changed') is False and arc.get('paired_ready') is True
             and iso_day(arc.get('latest')) and m.get('expected_day')==arc['latest']):return {}
     issues=a.get('issues');scope='H206_ONLY_VERIFIED_LEARNING_RECHECK'
-    if issues==['H206_PENDING'] and a.get('raw_ready') is True:pass
-    elif issues==['N_DAY_EVIDENCE_PENDING','H206_PENDING'] and a.get('raw_ready') is False:
+    if issues==['H206_PENDING'] and a.get('raw_ready') is True and a.get('market_ready') is False:pass
+    elif (issues in (['N_DAY_EVIDENCE_PENDING','H206_PENDING'],['N_DAY_EVIDENCE_PENDING'])
+          and a.get('raw_ready') is False and a.get('market_ready') is ('H206_PENDING' not in issues)):
         c=obj(a.get('current_audit')); due=c.get('due_missing_periods')
         if not (c.get('status')=='AUDITED' and obj(c.get('calendar')).get('latest')==arc['latest']
                 and type(due) is int and due>0 and c.get('unknown_periods')==0):return {}
-        scope='H206_AND_NDAY_VERIFIED_LEARNING_RECHECK'
+        scope='H206_AND_NDAY_VERIFIED_LEARNING_RECHECK' if 'H206_PENDING' in issues else 'NDAY_ONLY_VERIFIED_LEARNING_RECHECK'
+        if scope=='NDAY_ONLY_VERIFIED_LEARNING_RECHECK' and not (m.get('status')=='SEALED_RESEARCH_ONLY' and m.get('snapshot_day')==arc['latest']):return {}
     else:return {}
     observed=m.get('snapshot_asof'); at=stamp(observed)
     if observed and at is None:return {}
+    if scope=='NDAY_ONLY_VERIFIED_LEARNING_RECHECK' and at is None:return {}
     return {'version':VERSION,'expected_day':arc['latest'], 'snapshot_asof':at.isoformat() if at else '', 'scope':scope}
 
 
@@ -116,7 +118,7 @@ def ready_for_recheck(root,row,slot,now):
         r=obj(row);w=obj(r.get('h260r18_learning_wait'));prior=obj(r.get('h248_scheduled'))
         if now.tzinfo is None or slot.tzinfo is None:return False
         now=now.astimezone(TZ);tag=slot.astimezone(TZ).strftime('%Y-%m-%d %H:%M')
-        if not (w.get('version')==VERSION and w.get('scope') in ('H206_ONLY_VERIFIED_LEARNING_RECHECK','H206_AND_NDAY_VERIFIED_LEARNING_RECHECK')
+        if not (w.get('version')==VERSION and w.get('scope') in ('H206_ONLY_VERIFIED_LEARNING_RECHECK','H206_AND_NDAY_VERIFIED_LEARNING_RECHECK','NDAY_ONLY_VERIFIED_LEARNING_RECHECK')
                 and w.get('slot')==prior.get('slot')==r.get('last_slot')==tag
                 and prior.get('code')=='WAIT_H206_READY' and r.get('last_status')=='WARNING'
                 and r.get('retry_pending') is True and w.get('batch_id') and w['batch_id']==prior.get('batch_id')
@@ -129,8 +131,8 @@ def ready_for_recheck(root,row,slot,now):
         m=market_review(root,now=now,latest=day,refresh_worker=True);new=stamp(m.get('snapshot_asof'));old=stamp(w.get('snapshot_asof'))
         if w.get('snapshot_asof') and old is None:return False
         ready=bool(m.get('status')=='SEALED_RESEARCH_ONLY' and m.get('snapshot_day')==day and new is not None and new<=now
-                    and (old is None or new>old))
-        if ready and w['scope']=='H206_AND_NDAY_VERIFIED_LEARNING_RECHECK':
+                    and (old is None or new>old or (w['scope']=='NDAY_ONLY_VERIFIED_LEARNING_RECHECK' and new==old and day==w['expected_day'])))
+        if ready and w['scope'] in ('H206_AND_NDAY_VERIFIED_LEARNING_RECHECK','NDAY_ONLY_VERIFIED_LEARNING_RECHECK'):
             ready=current_raw_ready(root,day,now)
         return ready
     except Exception:return False

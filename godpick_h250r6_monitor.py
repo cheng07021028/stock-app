@@ -176,7 +176,14 @@ def superai_evidence_suffix(evidence, refresh, diagnostics):
         for token in re.findall(r'(?<![A-Za-z0-9_])'+_SUPERAI_ERROR+r'(?![A-Za-z0-9_])',text):
             if token not in errors:errors.append(token)
     msg=f"｜H260R7 SUPERAI {'VERIFIED' if e.get('verified') is True else 'PENDING'} persist {persist} retained {int(r.get('status')=='RETAINED_PREVIOUS')} stocks {n('stock_count')} tpex {n('tpex_count')} margin {day('margin_day')} tpexday {day('tpex_margin_day')} expected {day('margin_expected_day')} pcr {day('pcr_day')} futures {day('futures_day')} taiexpected {day('taifex_expected_day')} reasons {','.join(reasons[:8]) or 'NONE'} errors {','.join(errors[:8]) or 'NONE'}"
-    return msg if re.fullmatch(_SUPERAI_PATTERN,msg) else ''
+    if not re.fullmatch(_SUPERAI_PATTERN,msg):return ''
+    # Preserve only the fixed machine receipt of the successful extra probe.
+    for line in diagnostics or []:
+        probe=re.fullmatch(r'H260R21 TPEx官方限次恢復成功 (\d{1,7})檔／(\d{4}-\d{2}-\d{2})',str(line))
+        if probe and e.get('verified') is True and int(probe[1])==n('tpex_count') and probe[2]==day('tpex_margin_day')==day('margin_expected_day'):
+            msg+=f'｜H260R21 TPEX_RECOVERY_PROBE rows {probe[1]} day {probe[2]}'
+            break
+    return msg
 
 
 def safe_tracking_message(job,message):
@@ -187,7 +194,8 @@ def safe_tracking_message(job,message):
     if job=='super_ai_context':
         match=re.search(_SUPERAI_PATTERN,str(message or ''))
         recovery=re.search(r'｜H260R16 SUPERAI_RECOVERY (CURRENT|HISTORY|NO_AUTHORITY|HISTORY_UNAVAILABLE|NO_CURRENT_PROOF|READ_UNAVAILABLE|CLOCK_CHANGED)(?=｜|$)',str(message or ''))
-        return (match.group(0).lstrip('｜')+(recovery.group(0) if recovery else '')) if match else ''
+        probe=re.search(r'｜H260R21 TPEX_RECOVERY_PROBE rows \d{1,7} day \d{4}-\d{2}-\d{2}(?=｜|$)',str(message or ''))
+        return (match.group(0).lstrip('｜')+(recovery.group(0) if recovery else '')+(probe.group(0) if probe else '')) if match else ''
     if job=='stock_master':
         match=re.match(r'^H259R7H2 MASTER (VERIFIED|OFFICIAL_MARKET_MISSING|OFFICIAL_BASE_INCOMPLETE|OFFICIAL_BASE_ERROR|NAME_MARKET_ERROR|SEED_REVIEW_ERROR|YAHOO_CLASSIFY_ERROR|OVERRIDE_REVIEW_ERROR|DIAGNOSTICS_ERROR|IDENTITY_CONFLICT|LOCAL_SAVE_FAILED|REMOTE_UNVERIFIED|SAVE_ERROR|ADAPTER_ERROR|LOCAL_OR_QUEUED|UNPROVEN)｜rows (\d{1,7})｜TWSE (\d{1,7})｜TPEX (\d{1,7})｜ESB (\d{1,7})(?=｜|$)',str(message or ''))
         if not match:return ''
