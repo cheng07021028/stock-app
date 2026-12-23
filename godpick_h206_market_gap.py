@@ -180,7 +180,7 @@ def load(root=ROOT,now=None):
     except (OSError,ValueError,KeyError,TypeError):return {}
 
 
-def latest_worker_snapshot(local,expected_day,now,*,http=None):
+def latest_worker_snapshot(local,expected_day,now,diagnostics=None,*,http=None):
     """R20: a Worker checkout can precede a public H206 publication.
     Read only the fixed main artifact, verify its Git blob and internal seal,
     and prefer a newer same-session report. Never regress a ready report.
@@ -189,6 +189,9 @@ def latest_worker_snapshot(local,expected_day,now,*,http=None):
     import base64, gzip, hashlib, json, os
     import requests
     from urllib.parse import quote
+    def rejected(code,source='REMOTE_UNVERIFIED'):
+        if isinstance(diagnostics,dict):diagnostics['reason']=code
+        return local,source
     if (os.getenv('GITHUB_ACTIONS')!='true' or not exact_day(expected_day)
             or not isinstance(local,dict)):
         return local,'LOCAL'
@@ -198,23 +201,30 @@ def latest_worker_snapshot(local,expected_day,now,*,http=None):
     owner,repo=os.getenv('GITHUB_REPO_OWNER',''),os.getenv('GITHUB_REPO_NAME','')
     token=os.getenv('GITHUB_TOKEN','')
     if not token or not all(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',x) for x in (owner,repo)):
-        return local,'REMOTE_UNAVAILABLE'
+        return rejected('REMOTE_CONFIG_MISSING','REMOTE_UNAVAILABLE')
+    stage='REMOTE_TRANSPORT'
     try:
         response=(http or requests).get('https://api.github.com/repos/'+owner+'/'+repo+'/contents/'+quote(REL.as_posix(),safe='/'),
             params={'ref':'main'},headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},timeout=(4,10),allow_redirects=False)
-        if response.status_code!=200: return local,'REMOTE_UNAVAILABLE'
-        obj=response.json(); encoded=obj['content']
+        if response.status_code!=200: return rejected('REMOTE_HTTP_'+str(response.status_code) if type(response.status_code) is int and 100<=response.status_code<=599 else 'REMOTE_HTTP_ERROR','REMOTE_UNAVAILABLE')
+        stage='REMOTE_ENCODING';obj=response.json(); encoded=obj['content']
         if obj.get('encoding')!='base64' or not isinstance(encoded,str) or len(encoded)>1_500_000:raise ValueError('invalid artifact encoding')
         raw=base64.b64decode(''.join(encoded.split()),validate=True)
+        stage='REMOTE_BLOB_MISMATCH'
         if len(raw)>1_000_000 or obj.get('size')!=len(raw) or hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=obj.get('sha'):raise ValueError('invalid Git blob')
+        stage='REMOTE_GZIP_INVALID'
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
             data=stream.read(16_000_001)
         if len(data)>16_000_000:raise ValueError('artifact too large')
-        b=ar._verify(json.loads(data)); ts=perf.stamp(b['asof']); now=perf.stamp(now)
-        if (b.get('version')!=VERSION or b.get('day')!=expected_day or b.get('expected_day')!=expected_day
+        stage='REMOTE_INTERNAL_SEAL';b=ar._verify(json.loads(data));stage='REMOTE_TIMESTAMP';ts=perf.stamp(b['asof']); now=perf.stamp(now)
+        if b.get('day')!=expected_day or b.get('expected_day')!=expected_day:
+            if isinstance(diagnostics,dict):diagnostics['day']=exact_day(b.get('day')) or 'UNKNOWN'
+            return rejected('REMOTE_DAY_MISMATCH')
+        stage='REMOTE_SCOPE'
+        if (b.get('version')!=VERSION
                 or b.get('trade_authority_changed') is not False or ts>now or b.get('errors')!=[]
                 or b.get('status') not in ('MARKET_READY','PARTIAL_OR_STALE')):raise ValueError('artifact scope')
-        cov=b.get('coverage')
+        stage='REMOTE_COVERAGE';cov=b.get('coverage')
         if not isinstance(cov,dict) or set(cov)!={'TWSE','TPEX'}:raise ValueError('coverage scope')
         for v in cov.values():
             n,k,x=v.get('主檔一般股'),v.get('雙日有價'),v.get('雙日覆蓋率%')
@@ -223,7 +233,7 @@ def latest_worker_snapshot(local,expected_day,now,*,http=None):
         if local_day==expected_day and local.get('asof') and ts<=perf.stamp(local['asof']):return local,'LOCAL_NEWER'
         return b,'REMOTE_MAIN_VERIFIED'
     except Exception:
-        return local,'REMOTE_UNVERIFIED'
+        return rejected(stage)
 
 def compare_export(b,*,research_day,parity,bridge,authority,trace):
     """Only same-day actual H154/H126 export; no simulated current buy list."""

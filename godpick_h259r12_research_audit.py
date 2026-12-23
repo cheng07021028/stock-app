@@ -86,7 +86,7 @@ def current_audit(rows, root, *, now=None, archive=None):
         result['calendar']={'ready':True,'latest':archive.latest,'source':'INJECTED_ARCHIVE'}
     if not archive.latest:return result
     ids=Counter(text(r.get('record_id')) for r in rows if isinstance(r,dict)); counts={str(n):Counter() for n in PERIODS}
-    due=not_due=zero_due=0; errors=0
+    due=not_due=zero_due=reviewed_due=0; errors=0
     for i,row in enumerate(rows,1):
         row=row if isinstance(row,dict) else {}; orig=identity(row,now)
         detail={'序號':i,'股票代號':orig[2] if orig else '', '推薦發布日':orig[3] if orig else '', '行情基準日':'','有效市場':''}
@@ -123,12 +123,18 @@ def current_audit(rows, root, *, now=None, archive=None):
                 if state in ('BASE_PENDING','QUOTE_PENDING','PROOF_PENDING'):due+=1
                 if state=='QUOTE_PENDING' and verified_zero_period(row,archive,effective,span,now):
                     zero_due+=1;detail[f'T+{n}缺價證據']='DUAL_REPORT_ZERO_ACTIVITY_NO_PRICE'
+                    from godpick_h260_r19_evidence import reviewed_historical_zero
+                    from godpick_h250r7_tracking import parse,NPROOF
+                    from godpick_h250r10_recovery import GAP_FIELDS
+                    entries=parse(row.get(NPROOF)).get('periods') or {}
+                    if isinstance(entries,dict) and str(n) not in entries and reviewed_historical_zero(archive,effective,span,parse(row.get(GAP_FIELDS[1])).get('source_review'),now):
+                        reviewed_due+=1;detail[f'T+{n}補證狀態']='HISTORICAL_ZERO_NO_PRICE_REVIEWED' 
             if state=='NOT_DUE':not_due+=1
             counts[str(n)][state]+=1;detail[f'T+{n}']=state
             detail[f'T+{n}目標日']=span[-1] if span else ''
         if len(result['rows'])<500:result['rows'].append(detail)
     unknown=sum(v for c in counts.values() for k,v in c.items() if k not in ('VERIFIED','NOT_DUE','BASE_PENDING','QUOTE_PENDING','PROOF_PENDING'))
-    result.update(status='AUDIT_PARTIAL' if errors else 'AUDITED',unknown_periods=unknown,counts={n:dict(c) for n,c in counts.items()},due_missing_periods=due,due_zero_activity_periods=zero_due,due_other_pending_periods=due-zero_due,not_due_periods=not_due,displayed_rows=len(result['rows']),truncated=len(rows)>len(result['rows']))
+    result.update(status='AUDIT_PARTIAL' if errors else 'AUDITED',unknown_periods=unknown,counts={n:dict(c) for n,c in counts.items()},due_missing_periods=due,due_zero_activity_periods=zero_due,due_other_pending_periods=due-zero_due,due_reviewed_no_price_periods=reviewed_due,unresolved_due_periods=due-reviewed_due,not_due_periods=not_due,displayed_rows=len(result['rows']),truncated=len(rows)>len(result['rows']))
     return result
 
 
@@ -140,15 +146,15 @@ def market_review(root, *, now=None, latest=None, refresh_worker=False):
     try:b=load(root,now)
     except Exception as exc:return {'status':'SOURCE_PENDING','expected_day':latest,'reasons':['LOAD_EXCEPTION'],'error_type':type(exc).__name__}
     if not isinstance(b,dict):b={}
-    snapshot_source='LOCAL'
+    snapshot_source='LOCAL';remote_diagnostic={}
     if refresh_worker and latest:
         from godpick_h206_market_gap import latest_worker_snapshot
-        b,snapshot_source=latest_worker_snapshot(b,latest,now)
+        b,snapshot_source=latest_worker_snapshot(b,latest,now,remote_diagnostic)
     coverage=b.get('coverage') or {}; prior=b.get('prior_research') or {}
     if not isinstance(coverage,dict):coverage={}
     out={'snapshot_day':b.get('day'),'expected_day':latest,'snapshot_status':b.get('status'),
          'snapshot_asof':b.get('asof'),'previous_day':b.get('previous_day'),'coverage':coverage,'snapshot_source':snapshot_source,
-         'errors':b.get('errors') or [],'reasons':[]}
+         'errors':b.get('errors') or [],'reasons':[],'remote_diagnostic':remote_diagnostic}
     if latest and b.get('day')==latest:
         try:
             from godpick_h259r16_gap_triage import audit

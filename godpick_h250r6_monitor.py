@@ -212,6 +212,10 @@ def safe_tracking_message(job,message):
         if r14:result+=(('｜' if result else '')+'H259R14｜前置 '+r14[1]+'／N日待補 '+r14[2]+'／H206 '+r14[3])
         h206=re.search(r'｜H260R17 H206 snapshot (?:\d{4}-\d{2}-\d{2}|UNKNOWN) expected (?:\d{4}-\d{2}-\d{2}|UNKNOWN) TWSE (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN) TPEX (?:\d{1,6}/\d{1,6} need \d{1,6}|UNKNOWN)(?=｜|$)',text)
         if h206:result+=h206.group(0)
+        reason=re.search(r'｜H260R22 H206_REASON REMOTE_[A-Z0-9_]{1,40}(?=｜|$)',text)
+        if reason:result+=reason[0]
+        reviewed=re.search(r'｜H260R22 NDAY reviewed_no_price \d{1,7} unresolved \d{1,7}(?=｜|$)',text)
+        if reviewed:result+=reviewed[0]
         proof=re.search(r'｜H260R20 NDAY zero_no_price \d{1,7} other_pending \d{1,7}(?=｜|$)',text)
         if proof:result+=proof.group(0)
         source=re.search(r'｜H260R20 H206_SOURCE (?:LOCAL_NEWER|LOCAL|REMOTE_MAIN_VERIFIED|REMOTE_UNAVAILABLE|REMOTE_UNVERIFIED)(?=｜|$)',text)
@@ -245,7 +249,7 @@ def safe_tracking_message(job,message):
     day=re.search(r'官方至 (\d{4}-\d{2}-\d{2})',text)
     if day:result.append('官方至 '+day.group(1))
     labels['ADJUSTED_EVENT_SCALE_VERIFIED']='事件支持還原已核實'
-    labels={'R19_DUAL_ZERO_NO_PRICE':'雙官方報表零活動（無有效價格）','R19_ZERO_ACTIVITY_REVIEW':'月報零成交／日報待核',**labels}
+    labels={'R22_REVIEWED_NO_PRICE':'已核實歷史無價格（不可計算）','R19_DUAL_ZERO_NO_PRICE':'雙官方報表零活動（無有效價格）','R19_ZERO_ACTIVITY_REVIEW':'月報零成交／日報待核',**labels}
     for k,label in labels.items():
         m=re.search(r'(?<![A-Z_])'+k+r' (\d{1,7})(?!\d)',text)
         if m:result.append(label+' '+m.group(1))

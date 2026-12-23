@@ -35,3 +35,40 @@ def missing_close_day(archive,today,quote_day,old_day,market):
     if len(days)!=1 or markets!={'上市','上櫃'}:return ''
     d=next(iter(days))
     return d if d==today and (not quote_day or quote_day<d) and (not old_day or old_day<d) else ''
+
+
+def reviewed_historical_zero(archive,ident,days,reviews,now):
+    """R22: an observed historical absence is resolved evidence, NOT a price.
+    Bind each exact missing day to both source receipts and current archive.
+    Never exempt an anchor, current session, absent partition or conflicting bar.
+    """
+    from godpick_h250r7_tracking import positive
+    from godpick_h258r19_market_scope import routed_archive,route_market
+    if not isinstance(reviews,list) or not days:return False
+    _,m,c,anchor=ident
+    a=routed_archive(archive,ident);q=a.quotes.get((m,c),{})
+    if not positive(q.get(anchor)):return False
+    missing={d for d in days if not positive(q.get(d))}
+    if not missing or any(not anchor<d<a.latest or d not in a.cal.dayset for d in missing):return False
+    if any(d not in a.markets.get(k,{}) for d in missing for k in ('TWSE','TPEX')):return False
+    # No cross-market quote or rejected duplicate/malformed archive row can
+    # be silently reclassified as an absence of price.
+    if any(d in archive.bars.get((k,c),{}) or d in archive.quotes.get((k,c),{}) or d in getattr(archive,'rejected_bars',{}).get((k,c),set()) for d in missing for k in ('TWSE','TPEX')):return False
+    keys={(route_market(m,c,d),d,c) for d in missing};found={}
+    for v in reviews:
+        if not isinstance(v,dict):continue
+        k=(v.get('market'),v.get('day'),v.get('code'))
+        if k in keys:
+            if k in found:return False
+            found[k]=v
+    return set(found)==keys and all(source_state(v,now)=='DUAL_REPORT_ZERO_ACTIVITY_NO_PRICE' for v in found.values())
+
+
+def raw_evidence_resolved(audit,day):
+    """Old receipts without the R22 reviewed count keep the old strict gate."""
+    if not day or not isinstance(audit,dict) or audit.get('status')!='AUDITED' or (audit.get('calendar') or {}).get('latest')!=day or audit.get('unknown_periods')!=0:return False
+    total=audit.get('due_missing_periods')
+    if type(total) is not int or total<0:return False
+    if total==0:return True
+    reviewed=audit.get('due_reviewed_no_price_periods');zero=audit.get('due_zero_activity_periods');other=audit.get('due_other_pending_periods')
+    return all(type(x) is int for x in (reviewed,zero,other)) and 0<reviewed==zero==total and other==0

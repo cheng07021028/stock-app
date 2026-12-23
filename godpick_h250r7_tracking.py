@@ -45,10 +45,11 @@ def valid_bar(r):
 class Archive:
     def __init__(self,cal,index,markets):
         self.cal=cal; self.latest=cal.days[-1] if cal.days else '';self.markets=markets
-        self.bars={}
+        self.bars={};self.rejected_bars={}
         for k,seq in index.items():
             counts=Counter(r[0] for r in seq)
             self.bars[k]={r[0]:(r[0],*(positive(v) for v in r[1:5])) for r in seq if counts[r[0]]==1 and valid_bar(r)}
+            self.rejected_bars[k]=set(counts)-set(self.bars[k])
         self.quotes={k:{d:float(r[4]) for d,r in seq.items()} for k,seq in self.bars.items()}
     def base(self,r,ident):
         # No latest-price / update timestamp fallback for historical baseline.
@@ -667,11 +668,12 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
             stats['WORK_VERIFIED']=int(ok)
         if kind==TASKS[0]:stats['ADJUSTED_NEW_CONFIRMED']=sum(ADJ_PROOF in d for d in patches.values()) if ok else 0
         outcome=('PARTIAL_SAVED' if pending else 'VERIFIED_SAVED') if ok and patches else 'NO_NEW_DUE' if ok and not pending else 'EVIDENCE_PENDING' if ok else 'REMOTE_PENDING'
+        if ok and not pending and stats.get('R22_REVIEWED_NO_PRICE',0):outcome='REVIEWED_NO_PRICE'
         details={'outcome':outcome,'authority_count':len(full_rows),'latest_official_day':a.latest,'confirmed':confirmed,'diagnostics':stats,'gap_breakdown':gaps,'archive_limit':limit,'sync_messages':report.messages() if report else []}
         if public:details['public_evidence']=public
         if period_details:details['period']=period_details
         if r10:
-            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R22' if cfg.get('h258r22_reprobe') else 'H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
+            details.update(tracking_release='H258R17' if cfg.get('h258r17_gap_review') else 'H258R15',scope_release='H258R22' if cfg.get('h258r22_reprobe') else 'H258R19',execution_outcome='REMOTE_CONFIRMED' if ok and patches else 'NO_CHANGE' if ok else 'REMOTE_UNCONFIRMED', evidence_outcome='EVIDENCE_PENDING' if pending else 'REVIEWED_NO_PRICE' if stats.get('R22_REVIEWED_NO_PRICE',0) else 'ALL_DUE_VERIFIED', quality_gate_unchanged=True)
         msg=f'{"R10" if r10 else "R9"} {title}｜08權威 {len(rows)} 筆／官方至 {a.latest}／永久確認 {confirmed} 筆／'+('、'.join(f'{k} {v}' for k,v in stats.items()) or '無新資料')
         if r10 and ok and pending:
             # Keep evidence and permanent-write outcomes visible even in the
@@ -703,6 +705,7 @@ def task(kind,cfg=None,*,root=ROOT,r10=False):
                 # The scheduler persists the message, not the transient details.
                 diagnostic=getattr(report,'github_message','')
                 if 'H250R12' in diagnostic: msg+='｜'+diagnostic[:650]
+        elif not pending and stats.get('R22_REVIEWED_NO_PRICE',0):msg+='｜已核實歷史無價格，未計算報酬或命中；保留證據及原紀錄'
         elif not patches and not pending:msg+='｜無新到期工作，正常略過'
         elif pending:msg+='｜剩餘可寫 '+str(stats.get('DEFERRED',0))+' 筆；證據缺口仍保留，不冒充全數完成'
         if recovery is not None:

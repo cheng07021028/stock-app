@@ -90,8 +90,8 @@ def current_raw_ready(root,day,now):
         if not rows or proof.get('status')!='VERIFIED' or proof.get('count')!=len(rows):return False
         selected,_=split(rows,policy,'current' if policy is not None else 'all')
         c=current_audit(selected,root,now=now)
-        return bool(c.get('status')=='AUDITED' and obj(c.get('calendar')).get('latest')==day
-                    and c.get('due_missing_periods')==0 and c.get('unknown_periods')==0
+        from godpick_h260_r19_evidence import raw_evidence_resolved
+        return bool(raw_evidence_resolved(c,day)
                     and p.records_authority_signature()==sig and p.records_authority_verification_h240().get('status')=='VERIFIED'
                     and read_policy(p)==policy)
     except Exception:return False

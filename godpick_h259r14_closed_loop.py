@@ -29,9 +29,8 @@ def audit_dependencies(rows, root, *, now=None, policy=None, refresh_worker=Fals
     audit = current_audit(selected, root, now=now)
     day = pair.get('latest')
     market = market_review(root, now=now, latest=day if pair.get('paired_ready') is True else None, **({'refresh_worker':True} if refresh_worker else {}))
-    raw_ready = bool(pair.get('paired_ready') is True and audit.get('status') == 'AUDITED'
-                     and audit.get('calendar', {}).get('latest') == day
-                     and audit.get('due_missing_periods') == 0 and audit.get('unknown_periods') == 0)
+    from godpick_h260_r19_evidence import raw_evidence_resolved
+    raw_ready = bool(pair.get('paired_ready') is True and raw_evidence_resolved(audit,day))
     market_ready = bool(market.get('status') == 'SEALED_RESEARCH_ONLY' and market.get('snapshot_day') == day)
     issues = []
     if not pair.get('paired_ready'): issues.append('OFFICIAL_ARCHIVE_PENDING')
@@ -77,7 +76,8 @@ def apply_audit(result, audit):
         if out.get('ok') is True: out['warning'] = True
         out['message'] = str(out.get('message','')) + '｜R14 前置證據待核：' + '、'.join(audit.get('issues') or ['UNKNOWN'])
     else:
-        out['message'] = str(out.get('message','')) + '｜R14 同交易日原價績效／H206 已核實'
+        reviewed=(audit.get('current_audit') or {}).get('due_reviewed_no_price_periods',0)
+        out['message'] = str(out.get('message','')) + ('｜R22 到期證據已核實（含無價格不可計算）／H206 已核實' if reviewed else '｜R14 同交易日原價績效／H206 已核實')
     # H260-R1: expose the actual H206 coverage deficit without changing
     # the denominator, guessing missing prices, or clearing AI warnings.
     if 'H206_PENDING' in (audit.get('issues') or []):
@@ -118,7 +118,15 @@ def apply_audit(result, audit):
     source=(audit.get('market_review') or {}).get('snapshot_source')
     if source in ('LOCAL','LOCAL_NEWER','REMOTE_MAIN_VERIFIED','REMOTE_UNAVAILABLE','REMOTE_UNVERIFIED'):
         out['message']+='｜H260R20 H206_SOURCE '+source
-    pending=(audit.get('current_audit') or {}).get('due_missing_periods')
+    remote_diag=(audit.get('market_review') or {}).get('remote_diagnostic') or {}
+    reason=remote_diag.get('reason')
+    import re
+    if isinstance(reason,str) and re.fullmatch(r'REMOTE_[A-Z0-9_]{1,40}',reason):
+        out['message']+='｜H260R22 H206_REASON '+reason
+    reviewed=c.get('due_reviewed_no_price_periods'); unresolved=c.get('unresolved_due_periods')
+    if all(type(x) is int and x>=0 for x in (reviewed,unresolved,total)) and reviewed+unresolved==total:
+        out['message']+=f'｜H260R22 NDAY reviewed_no_price {reviewed} unresolved {unresolved}'
+    pending=unresolved if type(unresolved) is int and type(reviewed) is int and reviewed+unresolved==total else total
     pending=str(pending) if type(pending) is int and pending>=0 else 'UNKNOWN'
     out['message']+='｜H259R14 DEP '+('READY' if audit.get('status')=='READY' else 'PENDING')+'／N日待補 '+pending+'／H206 '+('VERIFIED' if audit.get('market_ready') is True else 'PENDING')
     return out

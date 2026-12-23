@@ -212,6 +212,13 @@ def h206_recovery_route(candidate, published, target):
     pub_ok=bool(sealed is not None and not any(sealed.values()) and published.get('status')=='MARKET_READY')
     if gaps is None:return {'ready':False,'route':'','reason':'CURRENT_PAIR_UNVERIFIED','deficits':{}}
     if any(gaps.values()):
+        # R22: publish the verified *current* deficit first if main is still
+        # on a prior day. R19 permits partial diagnostic publication, so
+        # continuously repairing H190 against yesterday's published gap is
+        # no longer appropriate. The next quality sweep repairs coverage.
+        if (sealed is None and candidate.get('expected_day')==target
+                and candidate.get('status')=='PARTIAL_OR_STALE'):
+            return {'ready':False,'route':'H206','reason':'CURRENT_GAP_PUBLICATION_PENDING','deficits':gaps}
         return {'ready':False,'route':'H190','reason':'PAIR_COVERAGE_PENDING','deficits':gaps}
     if candidate.get('status')!='MARKET_READY':
         return {'ready':False,'route':'','reason':'CURRENT_PAIR_NOT_READY','deficits':gaps}

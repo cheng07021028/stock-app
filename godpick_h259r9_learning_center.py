@@ -117,7 +117,8 @@ def execute(action, *, maintenance_confirmed=False):
             from godpick_h259r12_research_audit import current_audit, market_review
             current = current_audit(rows, BASE_DIR)
             market = market_review(BASE_DIR, latest=current.get('calendar',{}).get('latest') if current.get('status')=='AUDITED' else None)
-            return finish({'ok':True,'warning':current.get('status')!='AUDITED' or bool(current.get('due_missing_periods')) or any(k not in ('VERIFIED','NOT_DUE') for c in current.get('counts',{}).values() for k in c) or market.get('status')!='SEALED_RESEARCH_ONLY',
+            from godpick_h260_r19_evidence import raw_evidence_resolved
+            return finish({'ok':True,'warning':not raw_evidence_resolved(current,current.get('calendar',{}).get('latest')) or market.get('status')!='SEALED_RESEARCH_ONLY',
                 'message':'R12 本機官方封存即時核對；不重新抓行情、不寫模型、不補績效。權威核實仍依原流程。行情缺口請至10模組回補。',
                 'details':{**authority,'current_audit':current,'market_review':market}})
         if action == 'sample_audit':
@@ -327,7 +328,7 @@ def render(st):
         current = details.get('current_audit') or {}
         if current:
             st.markdown('**R12｜目前到期及證據核對**')
-            st.write({'核對狀態':current.get('status'),'日曆':current.get('calendar'),'已到期待補週期':current.get('due_missing_periods'),'尚未到期週期':current.get('not_due_periods'),'其他待核週期':current.get('unknown_periods')})
+            st.write({'核對狀態':current.get('status'),'日曆':current.get('calendar'),'已到期無完整價格週期':current.get('due_missing_periods'),'歷史無價格已核實（不可計算）':current.get('due_reviewed_no_price_periods'),'真正待補週期':current.get('unresolved_due_periods'),'尚未到期週期':current.get('not_due_periods'),'其他待核週期':current.get('unknown_periods')})
             if current.get('counts'):
                 st.caption('VERIFIED＝當前封存已核；NOT_DUE＝未到期；QUOTE_PENDING＝缺原始行情；PROOF_PENDING＝已到期待補證；BASE_PENDING＝缺基準價；其他狀態須先核實身分／日曆。週期筆數非獨立股票數。')
                 _diagnostic_table(st,[{'週期':n,'狀態':k,'筆數':v} for n,c in current['counts'].items() for k,v in c.items()])
