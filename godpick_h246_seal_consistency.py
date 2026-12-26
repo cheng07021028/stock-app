@@ -3,6 +3,7 @@
 Atomic git fast-forward publishes payload and state in one commit. No forced push.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 import hashlib, json, os, re, subprocess, tempfile, time
 from datetime import datetime, time as clock_time
 from pathlib import Path
@@ -153,7 +154,7 @@ def run_check(result07,root,*,view=None,history_loader=None,allow_write=None):
 
 def check_eod(root,day,*,now,checker,view=None):
     """Keep H117/H138 evidence checks; read newly published official files from main only."""
-    if now.tzinfo is None or now.astimezone(TW).date()!=day or day.weekday()>=5:return checker(root,day,now=now)
+    if now.tzinfo is None or now.astimezone(TW).date()!=day or not is_session(day):return checker(root,day,now=now)
     if now.astimezone(TW).time()<clock_time(18,15):return {'status':'WAIT_FOR_H117_OFFICIAL_EOD_WINDOW','confirmed':False}
     original=checker(root,day,now=now)
     if original.get('status')=='EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':return original

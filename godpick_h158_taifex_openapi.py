@@ -5,6 +5,7 @@ Handles API CSV fallback, validates dates, contract, institution and numeric uni
 A partial response is research context only and is never claimed as complete.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import datetime, timedelta
 from io import StringIO
@@ -67,7 +68,7 @@ def _recent(d: str, now: datetime | None = None) -> bool:
         return False
     # A weekend can legitimately use the preceding Friday. A longer data outage
     # is never silently called fresh, even when the HTTP request succeeds.
-    return now.date() - timedelta(days=4) <= day <= now.date()
+    return (is_session(day) and day <= now.date() and (day >= now.date() - timedelta(days=4) or (day == previous_session(now.date()-timedelta(days=1)) and has_announced_closure(day,now.date()))))
 
 
 def _records(response: Any) -> list[dict[str, Any]]:

@@ -2,6 +2,7 @@
 """H258: official calendar observation receipts and bounded tracking preflight.
 No synthetic sessions, recommendation writes, or guessed weekday holidays.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import datetime, timedelta, time as clock
 from pathlib import Path
 import threading
@@ -45,12 +46,14 @@ def record(root,payload):
 
 def status(root,now):
     """Read-only cutoff validation. No weekday absence certified as a holiday."""
-    now=now.astimezone(ar.TZ);root=Path(root);target=cutoff(now);m=target.isoformat()[:7]
+    now=now.astimezone(ar.TZ);root=Path(root);target=cutoff(now);m=previous_session(target).isoformat()[:7]
     out={'cutoff':target.isoformat(),'month':m,'latest':'','observed_at':'','reason':'H190_CALENDAR_PENDING','ready':False}
     try:
         v=ar._read(root/'calendar'/(m+'.json'));obs=_time(v['observed_at']);days=v['days']
         if v['version']!=ar.VERSION or v['month']!=m or v['source_url']!=ar.CAL_URL or obs>now or not days or len(days)!=len(set(days)) or any(ar._day(d)!=d or d[:7]!=m or d>obs.date().isoformat() for d in days):return out
         # If today belongs to a new month, the cutoff month must be finalized.
+        expected=previous_session(target)
+        holiday_span=has_announced_closure(expected,target)
         if m<now.date().isoformat()[:7] and obs.date().isoformat()[:7]<=m:
             return {**out,'reason':'H190_CALENDAR_MONTH_UNFINALIZED'}
         try:
@@ -59,14 +62,11 @@ def status(root,now):
         except (OSError,ValueError,KeyError,TypeError):pass
         latest=max((d for d in days if d<=target.isoformat()),default='')
         out.update(latest=latest,observed_at=obs.isoformat())
-        if cutoff(obs)<target:return {**out,'reason':'H190_CALENDAR_STALE'}
+        if cutoff(obs)<(expected if holiday_span else target):return {**out,'reason':'H190_CALENDAR_STALE'}
         if not latest:return out
-        if target.weekday()<5 and latest!=target.isoformat():return {**out,'reason':'H190_TODAY_CALENDAR_NOT_CONFIRMED'}
-        # Weekend absence is not a holiday roster; require the preceding Friday
-        # to avoid accepting a stale official response that omits a weekday.
-        if target.weekday()>=5:
-            friday=target-timedelta(days=target.weekday()-4)
-            if latest<friday.isoformat():return {**out,'reason':'H190_TODAY_CALENDAR_NOT_CONFIRMED'}
+        if latest!=expected.isoformat():return {**out,'reason':'H190_TODAY_CALENDAR_NOT_CONFIRMED'}
+        if any(is_announced_closed(d) for d in days):return {**out,'reason':'H190_CALENDAR_CLOSURE_CONFLICT'}
+        if holiday_span:out['closure_basis']='H260R23_PUBLISHED_CLOSURE'
         return {**out,'ready':True,'reason':'VERIFIED'}
     except (OSError,ValueError,KeyError,TypeError):return out
 
@@ -100,7 +100,7 @@ def refresh(project,*,http=None,now=None,timeout=10,parallel_markets=False):
     Collect missing latest official quotes independently; never replace existing bars.
     """
     live=now is None;now=(now or datetime.now(ar.TZ)).astimezone(ar.TZ)
-    root=Path(project)/'data/h190';target=cutoff(now);m=target.isoformat()[:7]
+    root=Path(project)/'data/h190';target=cutoff(now);m=previous_session(target).isoformat()[:7]
     with _LOCK:
         key=(str(root.resolve()),target.isoformat());tick=time.monotonic()
         if tick-_ATTEMPTS.get(key,-1e20)<COOLDOWN:return {**latest_quote_status(root,now),'refresh':'COOLDOWN','requests':0,'errors':{}}

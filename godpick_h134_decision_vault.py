@@ -6,6 +6,7 @@ point-in-time integrity. GitHub file creation/readback is tamper-evident, NOT
 immutable storage or a trading permission. No persistence without explicit click.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
@@ -189,7 +190,7 @@ def build_snapshot(frame: pd.DataFrame, *, research_day: date, source: str,
                   else 'DIRECT_MANUAL_SCAN_NOT_INDEPENDENTLY_TIMESTAMPED' if source == 'DIRECT_MANUAL_PAGE07_H126'
                   else 'SCHEDULED_SCAN_NOT_INDEPENDENTLY_TIMESTAMPED' if source == 'SCHEDULED_PAGE07_H126'
                   else 'SAME_DAY_SESSION_NOT_INDEPENDENTLY_TIMESTAMPED')
-    if research_day.weekday() >= 5:
+    if not is_session(research_day):
         pit_status = 'NON_TRADING_DAY_NOT_PIT'
     payload = {**stable, 'decision_fingerprint_sha256': fingerprint,
                'captured_at_tw': now_tw.isoformat(timespec='seconds'),

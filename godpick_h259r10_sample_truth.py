@@ -2,8 +2,9 @@
 No raw candidate or simulated outcome is promoted to production execution weights.
 No history, authority, recommendation, or schedule mutation.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from godpick_h250r2_nday import TZ, text, number, positive, PERIODS
 from godpick_h258r22_reference_audit import excluded_from_learning
 
@@ -36,9 +37,7 @@ def mature(start,end,n,now):
     if not start or not end or not start<end<=now.date():return False
     # Existing learning maturity policy: business-day lower bound, NOT a fresh
     # exchange calendar proof. Executable fields must also be receipt-bearing.
-    delta=(end-start).days
-    weeks,rem=divmod(delta,7)
-    return weeks*5+sum((start.weekday()+i)%7<5 for i in range(1,rem+1))>=n
+    return sum(is_session(start+timedelta(days=i)) for i in range(1,(end-start).days+1))>=n
 
 def actual_return(row):
     v=number(row.get('實際報酬%'))

@@ -2,6 +2,7 @@
 A historical close is never assigned today's date; market collisions fail closed.
 No network, no changes to historical recommendation identity or quote archives.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import date, datetime, time
 import math
 from pathlib import Path
@@ -69,7 +70,7 @@ def quote_rejection(price,day,quote_time,old_day,old_time,rec_day,today,*,now_ti
     if rec_day and day<rec_day:
         if rec_day==today and day==verified_completed_day:
             try:
-                if date.fromisoformat(today).weekday()>=5:
+                if not is_session(date.fromisoformat(today)):
                     return 'WAIT_NEW_TRADE'
             except (ValueError, TypeError):
                 pass

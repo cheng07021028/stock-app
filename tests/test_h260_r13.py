@@ -35,7 +35,7 @@ def test_weekend_3708_same_friday_evidence(master,monkeypatch,day,old):
     assert w[0].loc[w[0].code.eq('3708'),['market','name']].values.tolist()==[['上市','上緯投控']]
     assert f'H260R13 CLOCK as_of {day} quote_day {FRIDAY}' in safe_tracking_message('stock_master',r['message'])
 
-@pytest.mark.parametrize('as_of,expected',[(FRIDAY,FRIDAY),(SAT,FRIDAY),(SUN,FRIDAY),(MON,MON),(dt.date(2027,1,2),dt.date(2027,1,1))])
+@pytest.mark.parametrize('as_of,expected',[(FRIDAY,FRIDAY),(SAT,FRIDAY),(SUN,FRIDAY),(MON,MON),(dt.date(2027,1,2),dt.date(2026,12,31))])
 def test_clock_does_not_walk_back_unverified_sessions(master,as_of,expected):
     assert master._master_evidence_day(as_of)==expected
 

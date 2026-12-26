@@ -6,6 +6,7 @@ permission and actual out-of-sample trade performance. A heartbeat is never a
 recommendation, and a research ranking is never a hit-rate estimate.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import date, datetime, timedelta
 from typing import Any, Mapping
@@ -32,12 +33,8 @@ def _as_date(v: Any) -> date | None:
 def expected_finished_session(now: datetime | None = None) -> date:
     """Conservative business-day reference, not a Taiwan exchange holiday calendar."""
     t = (now or datetime.now(_TW)).astimezone(_TW)
-    d = t.date()
-    if t.weekday() < 5 and t.hour < 17:
-        d -= timedelta(days=1)
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
-    return d
+    from datetime import time
+    return expected_session(t, time(17))
 
 
 def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = None) -> dict[str, Any]:
@@ -57,11 +54,9 @@ def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = N
     # or silently treat yesterday's TAIFEX as current after the release window.
     t = (now or datetime.now(_TW)).astimezone(_TW)
     wanted = expected_finished_session(now)
-    previous = t.date() - timedelta(days=1)
-    while previous.weekday() >= 5:
-        previous -= timedelta(days=1)
-    margin_expected = t.date() if t.weekday() < 5 and (t.hour, t.minute) >= (21, 30) else previous
-    taifex_expected = t.date() if t.weekday() < 5 and (t.hour, t.minute) >= (16, 30) else previous
+    from datetime import time
+    margin_expected = expected_session(t, time(21,30))
+    taifex_expected = expected_session(t, time(16,30))
     margin_day = _as_date(margin.get('TWSE融資券資料日期'))
     pcr_day = _as_date(tai.get('TAIFEX_PCR資料日期'))
     fut_day = _as_date(tai.get('TAIFEX期貨資料日期'))
@@ -87,8 +82,8 @@ def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = N
         tpex_count=min(tpex_count,len(valid_rows))
     margin_aligned=(not strict or (margin_day==tpex_day==margin_expected and _as_date(coverage.get('TPEx資料日'))==tpex_day))
     good = bool(margin_aligned and count >= 100 and tpex_count >= 30 and official and margin_day and pcr_day and fut_day
-                and margin_day >= margin_expected
-                and pcr_day >= taifex_expected and fut_day >= taifex_expected)
+                and margin_day == margin_expected
+                and pcr_day == taifex_expected and fut_day == taifex_expected)
     missing = []
     if count < 100:
         missing.append(f'融資券個股樣本 {count}<100')
@@ -103,7 +98,7 @@ def context_evidence(context: Mapping[str, Any] | None, now: datetime | None = N
         ('PCR', pcr_day, taifex_expected),
         ('外資臺指期', fut_day, taifex_expected),
     ]:
-        if d is None or d < required:
+        if d is None or d != required:
             missing.append(f'{label}資料日 {d.isoformat() if d else "未知"}，預期至少 {required.isoformat()}')
     return {
         'verified': good,
@@ -143,6 +138,14 @@ def evaluate_operational_readiness(settings: Mapping[str, Any] | None,
         data = data if isinstance(data, Mapping) else {}
         ok = (str(data.get('last_status') or '') == 'SUCCESS'
               and (_as_date(data.get('last_success_at')) or date.min) >= refer)
+        # Preserve historical failed receipts; use prior actual success only
+        # if the newer attempt was on an announced closure, not a real session.
+        last_run = _as_date(data.get("last_run_at"))
+        last_success = _as_date(data.get("last_success_at"))
+        if (not ok and last_run and last_run > refer and not is_session(last_run)
+                and has_announced_closure(refer,last_run) and last_success == refer):
+            ok = True
+            advisories.append(f"{name}：休市日歷史回執保留；最近交易日成功仍有效，資料另行核實。")
         if not ok:
             missing_status.append(name)
     if missing_status:

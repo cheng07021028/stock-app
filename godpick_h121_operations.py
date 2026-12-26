@@ -5,6 +5,7 @@ Do not infer a holiday, genuine remote persistence, certified entitlements, or
 strategy advantage from a local checkout.  No changes to trading decisions.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import datetime, time
 from pathlib import Path
@@ -82,7 +83,7 @@ def inspect_repository(root: Path, *, now: datetime | None = None) -> dict[str, 
     last_complete = stats['last_complete_session']
     if last_complete and last_complete > now.date().isoformat():
         _append(issues, 'FUTURE_MARKET_DATE', '封存交易日超過目前日期', 'BLOCKED')
-    if now.weekday() < 5 and now.time() >= time(18, 15):
+    if is_session(now) and now.time() >= time(18, 15):
         if last_complete != now.date().isoformat():
             _append(issues, 'TODAY_OFFICIAL_EOD_NOT_VERIFIED',
                     '今天收盤資料尚未三市場一致；可能為休市／官方延遲，未經交易日曆驗證不得推定已完成')

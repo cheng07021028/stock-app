@@ -11,6 +11,7 @@
 - 不把缺資料當成 0 分，改用「資料完整度」與「官方因子資料狀態」標示。
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 import base64
 import datetime as dt
@@ -1357,7 +1358,7 @@ def _recent_weekdays(days: int = 10) -> list[str]:
     i = 0
     while len(out) < days and i < days * 4 + 7:
         d = today - dt.timedelta(days=i)
-        if d.weekday() < 5:
+        if is_session(d):
             out.append(d.strftime("%Y%m%d"))
         i += 1
     return out
@@ -1374,7 +1375,7 @@ def _recent_twse_t86_weekdays(days: int = 10, now: dt.datetime | None = None) ->
     now_tw = now.astimezone(TAIPEI_TZ) if isinstance(now, dt.datetime) and now.tzinfo else (now.replace(tzinfo=TAIPEI_TZ) if isinstance(now, dt.datetime) else _now_taipei())
     start = now_tw.date()
     timing_note = ""
-    if start.weekday() < 5:
+    if is_session(start):
         first_public_try = dt.datetime.combine(start, dt.time(18, 20), tzinfo=TAIPEI_TZ)
         if now_tw < first_public_try:
             timing_note = f"{start.strftime('%Y%m%d')} T86 尚在18:00首版公開同步緩衝；本輪先沿用前一交易日權威資料。"
@@ -1383,7 +1384,7 @@ def _recent_twse_t86_weekdays(days: int = 10, now: dt.datetime | None = None) ->
     i = 0
     while len(out) < days and i < days * 4 + 7:
         d = start - dt.timedelta(days=i)
-        if d.weekday() < 5:
+        if is_session(d):
             out.append(d.strftime("%Y%m%d"))
         i += 1
     return out, timing_note

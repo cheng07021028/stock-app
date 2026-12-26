@@ -3,6 +3,7 @@
 Public daily job uses H190 and prospective H194; actual H126 is compared only
 inside the originating export. No private records are published by this module.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import datetime, date, time, timedelta
 from pathlib import Path
 from collections import Counter
@@ -75,8 +76,8 @@ def build(root=ROOT,now=None):
     root=Path(root);now=perf.stamp(now or datetime.now(ar.TZ)); body={'version':VERSION,'asof':now.isoformat(),'day':'','previous_day':'','status':'DATA_PENDING','rows':[],'coverage':{},'errors':[],'prior_research':{},'trade_authority_changed':False,'basis':'原始收盤價變動；非除權息報酬。當前股票主檔；非歷史成分重建。'}
     market=perf.Market(root,now)
     if market.errors:body['errors'].extend(market.errors[:10]);return body
-    cutoff=now.date().isoformat() if now.time()>=time(18,15) and market.today_confirmed(now.date().isoformat()) else (now.date()-timedelta(days=1)).isoformat()
-    ds=[d for d in market.days if d<=cutoff]
+    cutoff=expected_session(now,time(18,15)).isoformat()
+    ds=[d for d in market.days if d<=cutoff and is_session(d) and (d!=now.date().isoformat() or market.today_confirmed(d))]
     if len(ds)<2:body['errors'].append('缺官方連續交易日曆');return body
     prev,d=ds[-2:];body.update(day=d,previous_day=prev)
     if market.span(prev,1)!=[prev,d]:body['errors'].append('交易日曆跨月缺口');return body
@@ -128,7 +129,7 @@ def build(root=ROOT,now=None):
     ready=len(body['coverage'])==2 and all(v['主檔一般股']>0 and v['雙日有價']*100>=v['主檔一般股']*95 for v in body['coverage'].values())
     # Current weekday freshness is conservative; holiday exceptions must be checked, never invented.
     expected=date.fromisoformat(cutoff)
-    while expected.weekday()>=5:expected-=timedelta(days=1)
+    while not is_session(expected):expected-=timedelta(days=1)
     body['expected_day']=expected.isoformat()
     body['status']='MARKET_READY' if ready and d==body['expected_day'] and not body['errors'] else 'PARTIAL_OR_STALE'
     return body
@@ -358,7 +359,7 @@ def render(root=ROOT):
     if not b:st.info('等待 H206 自動快照；尚未建立可比較證據。');return
     st.caption(f"行情 {b['day']}｜前交易日 {b['previous_day']}｜封存 {b['asof']}｜{b['status']}。原始收盤價，非投資報酬；不等於正式推薦。")
     now=datetime.now(ar.TZ);cutoff=now.date() if now.time()>=time(18,15) else now.date()-timedelta(days=1)
-    while cutoff.weekday()>=5:cutoff-=timedelta(days=1)
+    while not is_session(cutoff):cutoff-=timedelta(days=1)
     if b['status']!='MARKET_READY' or b['day']!=cutoff.isoformat():st.warning('部分／歷史快照；不可外推全市場或當作最新推薦。')
     try:
         from godpick_h257_decision import render as decision_render

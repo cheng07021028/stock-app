@@ -6,6 +6,7 @@ scheduled result is the same data contract as a manual button press.  No task
 clears caches/settings or deletes data.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -855,7 +856,7 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         if slot_day:
             from godpick_h138_unattended_bridge import verified_eod_with_recovery
             clock=datetime.now(TZ)
-            if clock.date().isoformat()!=slot_day or clock.strftime("%H:%M")<"18:15" or clock.weekday()>=5:
+            if clock.date().isoformat()!=slot_day or clock.strftime("%H:%M")<"18:15" or not is_session(clock):
                 return _report(False,"H259R8_PRE_SCAN_DATE_INVALID｜未執行推薦",started=t0)
             eod=verified_eod_with_recovery(BASE_DIR,clock.date(),now=clock)
             preflight_eod=eod
@@ -906,8 +907,8 @@ def task_auto_recommendation(cfg: dict[str, Any] | None = None) -> dict[str, Any
         if ok and not result["h138_auto_seal"].get("confirmed"):
             if result["h138_auto_seal"].get("status") == "MANUAL_RESEARCH_SCAN_EOD_NOT_DUE":
                 msg += "｜H258R26 人工研究掃描已完成；本輪非正式盤後封存時點，封存未確認（需另行盤後執行）"
-            elif result["h138_auto_seal"].get("eod_status") == "CLOSED_WEEKEND":
-                msg += "｜H138週末休市：無當日官方盤後可封存（掃描與封存分開；不冒充已確認）"
+            elif result["h138_auto_seal"].get("eod_status") in ("CLOSED_WEEKEND", "CLOSED_HOLIDAY"):
+                msg += "｜H138非交易日休市：無當日官方盤後可封存（掃描與封存分開；不冒充已確認）"
             else:
                 msg += "｜H138主管決策遠端封存尚未確認（與Page07掃描成功分開）"
                 if result["h138_auto_seal"].get("recovery_status")=="WAIT_FOR_OFFICIAL_EOD_1815":

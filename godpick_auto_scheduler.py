@@ -8,6 +8,7 @@ All settings/status/history are permanently persisted to runtime-data/Firestore
 through the existing durability service.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -468,7 +469,7 @@ def _h243_due_allowed(status, job, slot, now, cfg=None):
 
 
 def _h248_retry_candidates(cfg, status, now):
-    if not cfg.get("enabled") or (cfg.get("weekdays_only", True) and now.weekday() >= 5):
+    if not cfg.get("enabled") or (is_announced_closed(now) or (cfg.get("weekdays_only", True) and now.weekday() >= 5)):
         return []
     out=[]
     for job in _ordered_job_keys(cfg):
@@ -1038,9 +1039,10 @@ def run_due_jobs(*, now:datetime|None=None, force_all_enabled:bool=False, simula
         if not simulate:
             _persist_runtime(STATUS_FILE,status,"V191-H27 wake heartbeat｜scheduler disabled")
         return {"ok":True,"skipped":True,"message":_skip_msg,"executed":[],"settings":cfg,"status":status}
-    if cfg.get("weekdays_only",True) and now.weekday()>=5 and not force_all_enabled:
-        _skip_msg="今日為週末，依設定不執行自動交易資料工作。"
-        status["last_wakeup_result"]="SKIPPED_WEEKEND"
+    if (is_announced_closed(now) or (cfg.get("weekdays_only",True) and now.weekday()>=5)) and not force_all_enabled:
+        _holiday=is_announced_closed(now)
+        _skip_msg="今日為公告休市日，不執行自動交易資料工作。" if _holiday else "今日為週末，依設定不執行自動交易資料工作。"
+        status["last_wakeup_result"]="SKIPPED_HOLIDAY" if _holiday else "SKIPPED_WEEKEND"
         status["last_wakeup_message"]=_skip_msg
         status["updated_at"]=now_text(now)
         if not simulate:
@@ -1416,7 +1418,7 @@ def scheduler_wakeup_decision(settings:dict[str,Any]|None=None,status:dict[str,A
     now=(now or now_tw()).astimezone(TZ)
     due_jobs=[]
     completed=set(status.get("completed_run_keys",[]) or [])
-    if cfg.get("enabled") and (not cfg.get("weekdays_only",True) or now.weekday()<5):
+    if cfg.get("enabled") and (not is_announced_closed(now) and (not cfg.get("weekdays_only",True) or now.weekday()<5)):
         for job in _ordered_job_keys(cfg):
             jc=(cfg.get("jobs") or {}).get(job) or {}
             if not bool((jc or {}).get("enabled",False)):
@@ -1440,7 +1442,7 @@ def scheduler_wakeup_decision(settings:dict[str,Any]|None=None,status:dict[str,A
     recent_wakeup=bool(wake_age is not None and wake_age<=max(1,int(recent_wakeup_minutes)))
 
     enabled=bool(cfg.get("enabled"))
-    weekday_ok=not cfg.get("weekdays_only",True) or now.weekday()<5
+    weekday_ok=not is_announced_closed(now) and (not cfg.get("weekdays_only",True) or now.weekday()<5)
     should_dispatch=bool(enabled and weekday_ok and due_jobs and not active_healthy and not recent_wakeup)
     if not enabled:
         reason="scheduler_disabled"
@@ -1481,7 +1483,7 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
     configured_order=_ordered_job_keys(cfg)
     # H158: Page17 must not show Saturday/Sunday slots as "overdue" when the
     # actual central worker correctly returned SKIPPED_WEEKEND.
-    trading_day_today = bool(not cfg.get("weekdays_only", True) or now.weekday() < 5)
+    trading_day_today = bool(not is_announced_closed(now) and (not cfg.get("weekdays_only", True) or now.weekday() < 5))
 
     for job in configured_order:
         jc=(cfg.get("jobs") or {}).get(job) or {}
@@ -1496,9 +1498,9 @@ def next_run_rows(settings:dict[str,Any]|None=None,status:dict[str,Any]|None=Non
             if not _already_done(status,key) and _h243_due_allowed(status,job,latest_past,now,cfg) and (catch_up or now<=latest_past+timedelta(minutes=grace)):
                 overdue=True; overdue_slot=latest_past
         candidates=[]
-        for add in range(0,8):
+        for add in range(0,32):
             day=now+timedelta(days=add)
-            if cfg.get("weekdays_only",True) and day.weekday()>=5: continue
+            if is_announced_closed(day) or (cfg.get("weekdays_only",True) and day.weekday()>=5): continue
             for t in times:
                 dt=_slot_datetime(day,t)
                 if dt>now: candidates.append(dt)

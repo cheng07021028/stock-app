@@ -2,6 +2,7 @@
 """H191 research-only rankings, local official archive; no order or authority writes.
 Raw price returns, not adjusted performance. No missing-value imputation.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import date, datetime, timedelta, time
 from pathlib import Path
 from collections import defaultdict, Counter
@@ -210,7 +211,7 @@ def run(root=ROOT,now=None,top=20,min_amount=20_000_000):
     if not ready:ready=calendar_status(ar,now)['ready']
     # Without an authoritative holiday roster, do not certify a weekday gap.
     # Weekend research may use the last observed trading session, never relabel it.
-    if date.fromisoformat(cutoff).weekday()<5 and asof!=cutoff: ready=False
+    if asof!=previous_session(cutoff).isoformat(): ready=False
     durable=read_json(root/'godpick_tdcc_holder_snapshots.json',{})
     if not isinstance(durable,dict): durable={}
     tc=root/'data/cache/tdcc_holder_truth'; latest=read_json(tc/'latest.json',durable.get('latest',{}));prior=read_json(tc/'previous.json',durable.get('previous',{}))

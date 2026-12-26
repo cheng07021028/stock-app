@@ -7,6 +7,7 @@ scan authority and GitHub create-only readback have been independently checked
 by their respective *internal* validators. SHA alone is not independent PIT.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import date, datetime, time
 from pathlib import Path
@@ -35,8 +36,8 @@ def verified_eod(root: Path, day: date, *, now: datetime) -> dict[str, Any]:
     """Fail closed on missing EOD; weekdays alone cannot prove trading."""
     if now.tzinfo is None or now.astimezone(TW).date() != day:
         return _state('REJECTED_CLOCK_OR_DATE')
-    if day.weekday() >= 5:
-        return _state('CLOSED_WEEKEND')
+    if not is_session(day):
+        return _state('CLOSED_HOLIDAY' if is_announced_closed(day) else 'CLOSED_WEEKEND')
     if now.astimezone(TW).time() < time(15, 0):
         return _state('WAIT_FOR_MARKET_CLOSE')
     base = Path(root) / 'data' / 'h117' / 'daily'
@@ -252,9 +253,9 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
             return _state('SESSION_SCAN_ID_MISMATCH')
         # A scan that started before EOD must not become a final EOD decision
         # merely because the clock crossed the close during execution.
-        if day.weekday() >= 5 or start.time() < time(15,0):
+        if not is_session(day) or start.time() < time(15,0):
             return _state('MANUAL_RESEARCH_SCAN_EOD_NOT_DUE' if manual else 'SCHEDULED_RESEARCH_SCAN_EOD_NOT_DUE', scan_ok=True, seal_required=False,
-                          eod_status='CLOSED_WEEKEND' if day.weekday()>=5 else 'WAIT_FOR_MARKET_CLOSE',
+                          eod_status=('CLOSED_HOLIDAY' if is_announced_closed(day) else 'CLOSED_WEEKEND') if not is_session(day) else 'WAIT_FOR_MARKET_CLOSE',
                           run_id=ctx['run_id'], research_day=day.isoformat())
     checker = eod_checker(Path(root or Path(__file__).resolve().parent), day, now=clock)
     if checker.get('status') != 'EOD_THREE_MARKETS_INTERNAL_HASH_VERIFIED':
@@ -262,7 +263,7 @@ def seal_scheduled_decision(result: dict, namespace: dict[str, Any], *,
         # delay from corrupt or missing-after-cutoff evidence. Do not waive the
         # latter, even for an early research scan crossing the cutoff.
         if ((manual or scheduled_research) and start.time()<time(18,15)
-                and clock.time()<time(18,15) and day.weekday()<5
+                and clock.time()<time(18,15) and is_session(day)
                 and checker.get('status')=='EOD_NOT_VERIFIED'
                 and checker.get('recovery_status')=='WAIT_FOR_OFFICIAL_EOD_1815'):
             return _state('MANUAL_RESEARCH_SCAN_EOD_NOT_DUE' if manual else 'SCHEDULED_RESEARCH_SCAN_EOD_NOT_DUE',

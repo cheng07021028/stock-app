@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from godpick_system_health_service import load_schedule_settings
 from official_factor_service import build_official_factor_cache
@@ -50,7 +51,7 @@ def _should_run_now(cfg: dict, now_tw: datetime) -> tuple[bool, str]:
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" or os.getenv("OFFICIAL_FACTOR_FORCE_RUN") == "1":
         return True, "Manual/forced run. Time gate skipped."
 
-    if bool(cfg.get("weekdays_only", True)) and now_tw.weekday() >= 5:
+    if bool(cfg.get("weekdays_only", True)) and not is_session(now_tw):
         return False, f"Skip weekend by setting. now_tw={now_tw.strftime('%Y-%m-%d %H:%M')}"
 
     times = _normalize_times(cfg.get("times"))

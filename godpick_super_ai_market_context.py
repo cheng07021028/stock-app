@@ -12,6 +12,7 @@ Official sources are preferred:
 The cache is persisted through the V183 durability coordinator.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import datetime, timedelta
 from io import StringIO
@@ -100,9 +101,9 @@ def _last_completed_trade_date(now: datetime | None = None) -> datetime:
     d = dt
     # During a trading day use previous business day for end-of-day credit data;
     # after 21:30 allow today's margin publication to be attempted.
-    if d.weekday() < 5 and (d.hour < 21 or (d.hour == 21 and d.minute < 30)):
+    if is_session(d) and (d.hour < 21 or (d.hour == 21 and d.minute < 30)):
         d -= timedelta(days=1)
-    while d.weekday() >= 5:
+    while not is_session(d):
         d -= timedelta(days=1)
     return d
 

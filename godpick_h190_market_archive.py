@@ -6,6 +6,7 @@ payloads are immutable, digest checked, market-specific and calendar aligned.
 A download timestamp is never substituted for a historical publication date.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import date, datetime, timedelta, time as clock
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -341,6 +342,9 @@ def collect_session(root=ROOT, *, http=None, now=None, timeout=12, pause=1.2):
     day=now.date().isoformat();month=day[:7]
     health={'version':VERSION,'day':day,'observed_at':now.isoformat(),'status':'BEFORE_CAPTURE_WINDOW',
             'calendar_confirmed':False,'markets':{},'requests':0,'new_files':0,'errors':{},'trade_authority_changed':False}
+    if not is_session(now):
+        health['status']='SKIPPED_HOLIDAY' if is_announced_closed(now) else 'SKIPPED_WEEKEND'
+        return health
     if now.time()<clock(18,15):return health
     if http is None:
         import requests

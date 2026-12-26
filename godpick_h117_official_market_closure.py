@@ -5,6 +5,7 @@ This service NEVER creates trading instructions or rewrites immutable H116 decis
 Uses ONLY end-of-day market trade dates carried by TWSE/TPEx, not fetch-time dates.
 """
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import date, datetime, time, timezone, timedelta
 from pathlib import Path
@@ -219,7 +220,7 @@ def h260_verified_h190_source(archive_root, source, day, *, now):
     Do not use the calendar's close as an OHLC benchmark. Local digest is not PIT attestation.
     """
     from godpick_h190_market_archive import _read, _seal, VERSION as H190_VERSION, MIN_ROWS, URLS
-    if source not in URLS or now.tzinfo is None or now.astimezone(TZ).date().isoformat()!=day or now.astimezone(TZ).time()<time(18,15) or now.astimezone(TZ).weekday()>=5:
+    if source not in URLS or now.tzinfo is None or now.astimezone(TZ).date().isoformat()!=day or now.astimezone(TZ).time()<time(18,15) or not is_session(now.astimezone(TZ)):
         raise ValueError('ARCHIVE_CLOCK_OR_SOURCE_INVALID')
     root=Path(archive_root).resolve(); path=root/'daily'/source/(day+'.json.gz')
     if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file():
@@ -258,7 +259,7 @@ def h260_reuse_archive(fetched, *, archive_root, now):
     """Repair only missing/stale stocks; retain original official-source failures for audit."""
     if archive_root is None or now.tzinfo is None: return fetched
     now=now.astimezone(TZ); day=now.date().isoformat()
-    if now.time()<time(18,15) or now.weekday()>=5: return fetched
+    if now.time()<time(18,15) or not is_session(now): return fetched
     sources=dict(fetched.get('sources',{})); errors=dict(fetched.get('errors',{}))
     if any(v.get('day','')>day for v in sources.values()): return fetched
     attempts=dict(fetched.get('archive_attempts',{}))
@@ -299,7 +300,7 @@ def repair_partial_sources(fetched, *, now, http=None, timeout=8, clock=None):
         return fetched
     if now.tzinfo is None: return fetched
     now=now.astimezone(TZ); day=now.date().isoformat()
-    if now.time()<time(18,15) or now.weekday()>=5: return fetched
+    if now.time()<time(18,15) or not is_session(now): return fetched
     sources=dict(fetched.get('sources',{})); errors=dict(fetched.get('errors',{}))
     if any(v.get('day','')>day for v in sources.values()): return fetched
     initial={src:sources.get(src,{}).get('day','MISSING') for src in MARKET_URLS}

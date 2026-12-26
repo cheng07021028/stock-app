@@ -1957,7 +1957,8 @@ _TWSE_CLOSED_2026 = {
 
 
 def _twse_closed_dates() -> set[str]:
-    out = set(_TWSE_CLOSED_2026)
+    from godpick_market_calendar import closed_dates
+    out = set(closed_dates())
     try:
         cfg = Path("godpick_twse_holidays.json")
         if cfg.exists():
@@ -2028,7 +2029,7 @@ def _latest_completed_twse_session(now_tw=None) -> pd.Timestamp:
     except Exception:
         today = pd.Timestamp(date.today())
         candidate = today - pd.Timedelta(days=1)
-        while candidate.weekday() >= 5:
+        while not is_session(candidate):
             candidate -= pd.Timedelta(days=1)
         return candidate.normalize()
 

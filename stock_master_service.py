@@ -1,5 +1,6 @@
 
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from godpick_h258r8_credentials import setting as _r8_setting
 
 import base64
@@ -556,7 +557,7 @@ def _master_evidence_day(as_of):
     On weekends require the preceding Friday, not an arbitrary stale date.
     Do not infer a weekday holiday from a missing official response.
     """
-    return as_of - dt.timedelta(days=max(0, as_of.weekday()-4))
+    return previous_session(as_of)
 
 
 def _master_roster_floor(as_of):
@@ -565,7 +566,10 @@ def _master_roster_floor(as_of):
     the existing three-calendar-day parser limit. No holiday inference.
     """
     previous = as_of - dt.timedelta(days=1)
-    previous -= dt.timedelta(days=max(0, previous.weekday()-4))
+    previous = previous_session(previous)
+    # Only announced closures extend the ordinary three-day publication window.
+    if has_announced_closure(previous, as_of):
+        return previous
     return max(previous, as_of-dt.timedelta(days=3))
 
 
@@ -820,7 +824,8 @@ def _parse_tpex_roster(text, mode, *, csv_source=False, today=None):
     if days:
         if len(days) != 1: raise _RosterRejected("DATE_INVALID")
         if any(day > today for day in days): raise _RosterRejected("DATE_FUTURE")
-        if any((today-day).days > 3 for day in days): raise _RosterRejected("DATE_STALE")
+        floor = _master_roster_floor(today)
+        if any((today-day).days > 3 and not (day >= floor and has_announced_closure(day, today)) for day in days): raise _RosterRejected("DATE_STALE")
     if len(rows) < _MASTER_MIN[mode]:
         raise _RosterRejected("LOW_COUNT")
     out = _normalize_master_df(pd.DataFrame(rows))

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from godpick_h258r8_credentials import setting as _r8_setting
 from godpick_scheduler_wakeup_service import dispatch_with_preflight as _r6_dispatch_preflight
 
@@ -500,10 +501,10 @@ if callable(load_auto_scheduler_settings):
                 st.info("GitHub Actions 共享並行群組正在執行或排隊（中央／人工分列）；runtime-data 的最後喚醒時間仍是舊的批次紀錄。"
                         "H168 已辨識到真實 Worker，不能僅因 heartbeat 尚未更新就判斷外部喚醒故障。")
             elif _wake_age_min is not None:
-                if _wake_age_min <= 35 and _last_wakeup_result == "SKIPPED_WEEKEND":
+                if _wake_age_min <= 35 and _last_wakeup_result in ("SKIPPED_WEEKEND", "SKIPPED_HOLIDAY"):
                     st.success(
                         f"GitHub/中央排程喚醒正常：最後可驗證喚醒約 {_wake_age_min:.0f} 分鐘前；"
-                        "今日為週末，依『僅交易日週一～週五執行』設定不執行交易資料工作。這不是排程故障。"
+                        "今日為非交易日，不執行交易資料工作。這不是交易工作故障。"
                     )
                 elif _wake_age_min <= 35 and _last_wakeup_result == "SKIPPED_DISABLED":
                     st.info(f"外部喚醒器正常：最後喚醒約 {_wake_age_min:.0f} 分鐘前，但中央自動排程總開關目前停用。")
@@ -513,6 +514,8 @@ if callable(load_auto_scheduler_settings):
                     st.info("H243已核實Worker最近喚醒，但尚未取得終態；不將舊heartbeat直接判為Windows喚醒故障。")
                 elif _h243_probe_age is not None and _h243_probe_age<=70 and _h243_probe.get("phase")=="FINISH":
                     st.warning("H243 Worker已有終態但業務heartbeat尚未更新，請檢查獨立喚醒憑據的restore／due／verify階段，而非重複派送。")
+                elif _now_tw is not None and not is_session(_now_tw) and (_auto_cfg.get("weekdays_only",True) or is_announced_closed(_now_tw)):
+                    st.info(f"非交易日無到期交易工作；最後 heartbeat 約 {_wake_age_min:.0f} 分鐘前。喚醒通道尚未核實，下一交易日仍需檢查。")
                 else:
                     st.warning(
                         f"中央排程 heartbeat 已約 {_wake_age_min:.0f} 分鐘未更新。"

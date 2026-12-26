@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """H199: prospective research-weight proposals, never production weights or trade authority."""
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from collections import defaultdict, Counter
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
@@ -14,7 +15,7 @@ ROOT=Path(__file__).resolve().parent
 
 def expected_day(now):
     d=now.date() if now.time()>=time(18,15) else now.date()-timedelta(days=1)
-    while d.weekday()>=5:d-=timedelta(days=1)
+    while not is_session(d):d-=timedelta(days=1)
     return d.isoformat()
 
 def neutral():return {s:1.0 for s in STRATEGIES}

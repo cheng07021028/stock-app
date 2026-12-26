@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Official HTML fallback; schema, date and arithmetic evidence, never positional guess."""
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import datetime, timedelta
 from io import StringIO
 import re
@@ -19,9 +20,9 @@ FUT_REPORT_URL=FUT_URL+'Excel'
 def expected(now=None):
     t=(now or datetime.now(TZ)).astimezone(TZ)
     day=t.date()
-    if t.hour*60+t.minute<990 or day.weekday()>=5:
+    if t.hour*60+t.minute<990 or not is_session(day):
         day-=timedelta(days=1)
-    while day.weekday()>=5: day-=timedelta(days=1)
+    while not is_session(day): day-=timedelta(days=1)
     return day.isoformat()
 
 

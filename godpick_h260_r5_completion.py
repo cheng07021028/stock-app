@@ -1,4 +1,5 @@
 """H260-R5: evidence-bound normal waiting, never a formal seal or trade grant."""
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 import re
@@ -70,10 +71,12 @@ def research_wait(details):
     else: return False
     if eod=='CLOSED_WEEKEND':
         if day.weekday()<5:return False
+    elif eod=='CLOSED_HOLIDAY':
+        if not is_announced_closed(day):return False
     elif eod=='WAIT_FOR_MARKET_CLOSE':
-        if day.weekday()>=5 or start.time()>=time(15):return False
+        if not is_session(day) or start.time()>=time(15):return False
     elif eod=='WAIT_FOR_OFFICIAL_EOD_1815':
-        if day.weekday()>=5 or start.time()>=time(18,15):return False
+        if not is_session(day) or start.time()>=time(18,15):return False
     else: return False
     counts=('universe_count','candidate_count','display_count','record_added')
     if any(type(d.get(k)) is not int or d[k]<0 for k in counts):return False

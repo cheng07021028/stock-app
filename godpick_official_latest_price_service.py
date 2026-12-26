@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -248,7 +249,7 @@ def fetch_latest_official_market_snapshot(
 
     for offset in range(0, lookback_days + 1):
         d = end - timedelta(days=offset)
-        if d.weekday() >= 5:
+        if not is_session(d):
             continue
         if not twse_rows:
             attempts += 1

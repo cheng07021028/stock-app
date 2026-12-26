@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parent
 # Include the full launch chain, not data or user settings. Other release files
 # can be checked separately using the existing complete manifest verifier.
 REQUIRED=frozenset({
-    'godpick_h258r23_deploy_guard.py', 'godpick_h249_queue.py',
+    'godpick_h258r23_deploy_guard.py', 'godpick_h249_queue.py', 'godpick_market_calendar.py',
     'godpick_h259_r8_completion.py','godpick_h259r15_shadow_baseline.py','godpick_h248_retry_policy.py','godpick_h166_operational_readiness.py',
     'godpick_h168_worker_live.py','stock_master_service.py','pages/9_股票主檔更新.py','godpick_h258r9_execution.py',
     'godpick_h258r13_direct.py','godpick_h250r5_manual.py',

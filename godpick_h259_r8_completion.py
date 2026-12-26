@@ -1,6 +1,7 @@
 """Separate successful decision sealing from learning readiness and aggregate warnings.
 No network, writes, trade authority, historical backdating or inferred success.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import date, datetime
 import re
 
@@ -39,7 +40,7 @@ def sealed_decision(details):
     day = str(s.get('research_day') or ''); run = str(s.get('run_id') or '')
     try:
         parsed = date.fromisoformat(day)
-        if parsed.weekday() >= 5: return {}
+        if not is_session(parsed): return {}
     except ValueError: return {}
     trigger = ctx.get('trigger')
     source = {'V191中央自動排程':'SCHEDULED_PAGE07_H126','H258-R21獨立人工14項':'DIRECT_MANUAL_PAGE07_H126'}.get(trigger)
@@ -167,7 +168,7 @@ def record_scheduled_seal(job_state, result, row, *, force=False, simulate=False
 def saved_seal_day(value):
     s=mapping(value); day=str(s.get('day') or '')
     try:
-        if date.fromisoformat(day).weekday()>=5: return ''
+        if not is_session(date.fromisoformat(day)): return ''
     except ValueError: return ''
     if (s.get('version')==VERSION and s.get('confirmed') is True
         and s.get('source_type')=='SCHEDULED_PAGE07_H126'

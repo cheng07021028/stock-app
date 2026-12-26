@@ -4,6 +4,7 @@ import argparse,json,subprocess,sys
 from datetime import datetime,timedelta,time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from godpick_h213_quality_gate import WORKFLOWS,VERSION
 from godpick_h194_performance import stamp,ar
 
@@ -17,7 +18,7 @@ def due(runs,now):
 
 def dispatch(report,now,*,invoke=subprocess.run):
     now=stamp(now);obs=stamp(report['asof'])
-    if report.get('version')!=VERSION or report.get('trade_authority_changed') is not False or obs>now or now-obs>timedelta(minutes=10) or obs.date()!=now.date() or now.weekday()>=5:return [{'status':'REPORT_STALE_OR_OUTSIDE_WINDOW'}]
+    if report.get('version')!=VERSION or report.get('trade_authority_changed') is not False or obs>now or now-obs>timedelta(minutes=10) or obs.date()!=now.date() or not is_session(now):return [{'status':'REPORT_STALE_OR_OUTSIDE_WINDOW'}]
     if not time(18,15)<=now.time()<time(23,35):
         proof=report.get('h260r18_prior_pair') or {};r=proof.get('route')
         if not (time(8)<=now.time()<time(18,15) and proof.get('version')=='H260-R18' and proof.get('verified') is True

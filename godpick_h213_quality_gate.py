@@ -3,6 +3,7 @@
 Monthly and daily market reports may have different trading scopes: evidence is
 quarantined, never injected into H190 solely because prices agree.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from collections import Counter, defaultdict
 from datetime import datetime, date, time, timedelta
 from pathlib import Path
@@ -231,7 +232,7 @@ def recovery_plan(now,day,checks):
     No request after midnight, no guessed holiday, no authority mutation.
     """
     now=perf.stamp(now)
-    if now.weekday()>=5:return []
+    if not is_session(now):return []
     if time(8)<=now.time()<time(18,15):
         proof=checks.get('h260r18_prior_pair') or {}
         if (checks.get('archive_ok') and checks.get('calendar') and checks.get('both_quotes')
@@ -279,7 +280,7 @@ def quality(root=ROOT,now=None,*,technical=None,market_report=None,recovery_repo
     from godpick_h209_rolling_backtest import read_signals
     from godpick_h211_counterevidence import read_history
     from godpick_h195_command_center import VERSION as JV,REL as JR
-    root=Path(root);now=perf.stamp(now or datetime.now(ar.TZ));b=market_report if market_report is not None else build(root,now);h=recovery_report if recovery_report is not None else run(root,now,technical=technical,market_report=b);m=perf.Market(root,now);day=b['day'];today=now.date().isoformat();obs=m.cal_observed.get(today[:7]);closed=bool(obs and obs.date().isoformat()==today and obs.time()>=time(18,15) and today not in m.days);target=today if now.time()>=time(18,15) and now.weekday()<5 and not closed else day;checks={'archive_ok':not m.errors,'calendar':m.today_confirmed(target) if target==today else target in m.days,'both_quotes':bool(target) and all(m.quotes(x,target) for x in URLS)};errors=[]
+    root=Path(root);now=perf.stamp(now or datetime.now(ar.TZ));b=market_report if market_report is not None else build(root,now);h=recovery_report if recovery_report is not None else run(root,now,technical=technical,market_report=b);m=perf.Market(root,now);day=b['day'];today=now.date().isoformat();obs=m.cal_observed.get(today[:7]);closed=bool(obs and obs.date().isoformat()==today and obs.time()>=time(18,15) and today not in m.days);target=today if now.time()>=time(18,15) and is_session(now) and not closed else day;checks={'archive_ok':not m.errors,'calendar':m.today_confirmed(target) if target==today else target in m.days,'both_quotes':bool(target) and all(m.quotes(x,target) for x in URLS)};errors=[]
     try:
         ss,_=perf.read_ledger(root);checks['H194']=any(k[0]==target and perf.stamp(v['created_at'])<=now for k,v in ss.items())
         s2=read_signals(root,now);checks['H209']=any(s['source']=='H209' and s['signal_day']==target for s in s2)

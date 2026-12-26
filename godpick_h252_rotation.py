@@ -3,6 +3,7 @@
 Turnover share is traded activity, not net capital inflow. Current master is not
 point-in-time historical membership. Use only an exact common seven-session panel.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from collections import defaultdict, Counter
 from datetime import datetime, timedelta, time
 from pathlib import Path
@@ -20,7 +21,7 @@ BASIS='七個連續交易日、前後各三日原價變動及成交額占比；�
 
 def expected_day(now):
     d=now.date() if now.time()>=time(18,15) else now.date()-timedelta(days=1)
-    while d.weekday()>=5:d-=timedelta(days=1)
+    while not is_session(d):d-=timedelta(days=1)
     return d.isoformat() # conservative on holidays; never promote stale data
 
 def valid(q):

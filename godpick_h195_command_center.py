@@ -2,6 +2,7 @@
 """H195 read-only consolidated research publication. No trading authority writes.
 Daily job computes once from H193; page 7 and Excel only read sealed snapshot.
 """
+from godpick_market_calendar import is_session, previous_session, expected_session, is_announced_closed, has_announced_closure
 from datetime import datetime, date, time, timedelta
 from pathlib import Path
 from functools import lru_cache
@@ -27,7 +28,7 @@ FIELDS.extend(h211.FIELDS)
 def stamp(v): return perf.stamp(v)
 def expected_day(now):
     d=now.date() if now.time()>=time(18,15) else now.date()-timedelta(days=1)
-    while d.weekday()>=5:d-=timedelta(days=1)
+    while not is_session(d):d-=timedelta(days=1)
     return d.isoformat() # conservative weekday cutoff; not official holiday proof
 
 def clean(v):
