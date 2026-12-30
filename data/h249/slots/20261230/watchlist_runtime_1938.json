@@ -1,1 +1,1 @@
-{"attempts":[{"owner":"52768705513.1","started_at":"2026-12-30T22:26:09+08:00","state":"STARTED"}],"version":"V191-H249-DURABLE-QUEUE-1"}
+{"attempts":[{"finished_at":"2026-12-30T22:26:11+08:00","owner":"52768705513.1","return_event_id":"7099b5f5b3004461852a2ba7f2f637cc","started_at":"2026-12-30T22:26:09+08:00","state":"RETURNED","status":"SUCCESS"}],"version":"V191-H249-DURABLE-QUEUE-1"}
